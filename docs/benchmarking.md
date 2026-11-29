@@ -497,12 +497,13 @@ not offered-arrival/N4 queue latency. Plain runs omit the per-call clocks,
 sample array and latency fields. Match payloads, caller bound and binary;
 report the observed arm's overhead against both surrounding plain controls.
 
-Both public SDKs also offer opt-in persistent gRPC transaction leases. Go uses
+All three public SDKs offer opt-in persistent gRPC transaction leases. Go uses
 `DialTransactionStreams(target, N, ...)` or
 `NewClientWithTransactionStreams(conn, retry, N)`; C++ uses
-`Client::DialTransactionStreams(target, N, retry)`. N is 1..64. Existing Dial
-remains unary. These factories retain the complete ordinary control/admin API;
-only ApplyTransaction uses the public `Control.TransactionChannel` RPC.
+`Client::DialTransactionStreams(target, N, retry)`; Python uses
+`Client(target, transaction_streams=N)`. N is 1..64. Ordinary dial remains unary.
+The rest of the control and admin API is unchanged; only transactions use
+the public `Control.TransactionChannel` RPC.
 The benchmark flags are Go `-transaction-streams N` and C++
 `--transaction-streams N`; zero/default selects unary. Match stream leases to
 the bounded callers when comparing transports. C++ stage measurements still
@@ -512,7 +513,7 @@ Each stream has one unacknowledged frame. A frame carries 1..64 independent
 ApplyTransactionRequests, a per-stream correlation ID and a remaining budget
 shared by the frame; the response has one result per transaction, in order.
 The Go client combines the commits already queued behind a busy stream, without
-a timer; C++ sends one transaction per frame. Parallel callers beyond the
+a timer; C++ and Python send one transaction per frame. Parallel callers beyond the
 streams queue. The existing gRPC message limit also bounds each frame's wire size.
 Native processing retains admission, epochs, atomicity, replay, events, and
 per-transaction typed status/details. The budget starts when the native service
@@ -537,6 +538,68 @@ dependencies, operation mix and counter actions differ. Keep plain runs as
 the reference for separately sampled arms, and qualify packets, reporting,
 restart and the intended resident population before publishing an equipment
 rate. None of these benchmarks makes a 100K PFCP-session claim.
+
+## Matched C++, Go and Python SDK comparison
+
+`tests/perf/sdk_comparison.py` starts a fresh, worker-free daemon on a
+separate core and seeds eight `ExactMatch` keys. Every transaction replaces
+one existing key, alternating between gates 1 and 2. All three SDKs use
+the same protobuf payloads and public transaction methods, over Unix gRPC
+for live rows. No packet traffic, prepared bytes, or bulk RPCs.
+
+| Mode | Measured work |
+|---|---|
+| `build` | Default request ID, transaction construction, type checks and packing the same key and value into the operation's two `Any` messages. No RPC or full request serialization in the timed block. |
+| `unary` | One synchronous caller; build, pack, unary round trip and receipt checks. |
+| `stream` | Same caller and workload on a warmed persistent stream; one transaction per frame. |
+| `parallel-single` / `parallel-batch` | Go only: eight callers, disjoint keys, one persistent stream in both arms. The single-frame control waits directly for the lease rather than enqueueing for coalescing. Both arms count real outgoing frames. |
+
+The runner excludes schema lookup, graph setup, seeding and 32 warm-up
+operations per caller. It preserves the raw per-round observations and
+rotates client order. Throughput is accepted transactions divided by block
+wall time. Live p50 and p99 are caller-observed build-plus-commit latency
+(receipt checks happen after the individual clock stops). Live timings
+include gRPC and daemon work; subtracting rows does not isolate SDK cost.
+Use the parallel comparison to measure Go's coalescing policy, not to
+compare languages. CI runs a small smoke case without timing thresholds.
+
+From the repository root, with the standalone Python SDK wheel installed
+and the release tree's dependency library path set:
+
+```sh
+mkdir -p build/run
+ninja -C "$build" tests/perf/sdk_comparison core/bessd
+GOWORK=off go -C sdk/go test -c -o "$PWD/build/run/sdk-comparison-go" ./bess
+"$python" tests/perf/sdk_comparison.py \
+  --daemon "$build/core/bessd" --cpp "$build/tests/perf/sdk_comparison" \
+  --go build/run/sdk-comparison-go --client-cpu 16 --daemon-cpu 17 \
+  --rounds 4 --count 512 --build-count 32768 >build/run/sdk-comparison.json
+```
+
+Select CPUs on separate physical cores. Use an isolated host for a
+performance claim; pinned CPUs on a shared desktop are a smoke comparison,
+not a capacity or regression baseline.
+
+### Shared-host reference
+
+Four rounds on an Intel Core i9-13900H, balanced power profile, CPUs 16
+and 17, one-minute load average 1.86. C++ and bessd: GCC 16.2.1 release,
+`-march=x86-64-v3`; Go 1.27.2; Python 3.11.16, `grpcio` 1.83.1.
+Build rows used 32,768 iterations; each live row used 512 transactions per
+round. Values are medians of the per-round statistics.
+
+| SDK | Build + pack, µs/tx | Unary tx/s | Unary p50 / p99, µs | Single-frame stream tx/s | Stream p50 / p99, µs |
+|---|---:|---:|---:|---:|---:|
+| C++ | 8.33 | 2,897 | 340 / 411 | 4,268 | 230 / 307 |
+| Go | 3.55 | 3,585 | 261 / 793 | 5,537 | 172 / 301 |
+| Python | 21.35 | 2,027 | 484 / 562 | 2,029 | 483 / 611 |
+
+With eight Go callers on one stream, coalescing reduced actual outgoing
+frames from 512 to 128 in every round. Median throughput went from 5,453
+to 12,608 tx/s; median p99 went from 3.10 to 1.80 ms. Python's unary and
+stream throughput were effectively tied in this sample. These are
+shared-host wall-clock observations; no hardware-counter or capacity
+claim is made.
 
 ## The firewall table
 

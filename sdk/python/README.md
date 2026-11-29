@@ -11,9 +11,9 @@ writes it again:
 
 * **one request id per logical transaction**, kept across retries, so a retry
   is the same transaction and not a second one;
-* **a lost answer is a `TransportError`, not a guess**: the request id
-  survives it, and `get_transaction` reports what the daemon recorded for that
-  id (its `known` flag says whether it recorded anything at all);
+* **a lost answer is resolved before retry**: the SDK asks `get_transaction`
+  for the request ID under the original epoch. If the attempt budget runs
+  out without a definite answer, `TransportError` keeps the ID for later recovery;
 * **the daemon epoch**, so an outcome lost to a restart is reported as unknown
   rather than as "never ran";
 * **typed resources**, checked before anything is sent;
@@ -71,9 +71,8 @@ supplies the protobuf type; the daemon rejects malformed or invalid values.
 `bess.Client(address, transaction_streams=N)` opts into `TransactionChannel`
 with 1–64 persistent streams. Parallel callers lease streams; each frame
 carries one transaction. Close the client to cancel its streams. There is
-no unary fallback. A lost or mismatched acknowledgement raises
-`TransportError` with the request ID; call `get_transaction` to resolve it
-as with unary commits.
+no unary fallback. A lost or mismatched acknowledgement follows the same
+request-ID recovery as a unary commit.
 
 Errors: `InvalidRequestError`, `ConflictError`, `RejectedError` (with the
 failing operations), `BusyError`, `TransportError` (with the request id to
@@ -94,9 +93,10 @@ fail them.
 CI builds and uploads a standalone wheel, then runs the unit tests against
 that wheel. The GCC lane also installs it and runs `tests/live_client.py`
 against its built `bessd`: a committed reply is dropped, recovered by request
-ID, and checked again after a daemon restart. It also checks stream recovery
-and parallel callers. To run it locally, install the wheel, set `BESSD` to the
-absolute path of the daemon, and run `python sdk/python/tests/live_client.py -v`.
+ID, and checked again after a daemon restart. It also checks stream recovery,
+parallel callers, and the same `sdk/conformance/cases.json` cases as Go and C++.
+To run it locally, install the wheel, set `BESSD` to the absolute path of the
+daemon, and run `python sdk/python/tests/live_client.py -v`.
 
 ## Regenerate the wire code
 

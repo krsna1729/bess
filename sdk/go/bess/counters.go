@@ -85,8 +85,13 @@ func (e *GapError) Error() string {
 // stream instead. The watch starts live: a crossing reported before it started
 // is not delivered.
 func (c *Client) WatchCounters(ctx context.Context, module string) (<-chan CounterCrossing, <-chan error) {
+	return c.WatchCountersFrom(ctx, module, 0, 0)
+}
+
+// WatchCountersFrom resumes a typed counter watch from a saved sequence and epoch.
+func (c *Client) WatchCountersFrom(ctx context.Context, module string, from, epoch uint64) (<-chan CounterCrossing, <-chan error) {
 	ctx, cancel := context.WithCancel(ctx)
-	events, inner := c.WatchEvents(ctx, 0, 0, CounterThresholdType)
+	events, inner := c.WatchEvents(ctx, from, epoch, CounterThresholdType)
 	out := make(chan CounterCrossing)
 	errc := make(chan error, 1)
 	go func() {

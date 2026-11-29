@@ -84,6 +84,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
+      - name: Enforce control SDK feature parity
+        run: |
+          python3 -B tools/test_check_sdk_parity.py
+          python3 tools/check_sdk_parity.py
       - name: Regenerate and compare
         run: |
           tools/gen_go_sdk.sh
@@ -284,7 +288,7 @@ jobs:
         with:
           name: bess-python-wheel
           path: ${{ runner.temp }}/python-wheel
-      - name: Live Python SDK recovery with the installed wheel
+      - name: Live Python SDK conformance and recovery with the installed wheel
         if: matrix.name == 'gcc'
         run: |
           python3 -m venv "$RUNNER_TEMP/bess-python"
@@ -296,6 +300,20 @@ jobs:
           export LD_LIBRARY_PATH="$dpdk_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           cd "$RUNNER_TEMP"
           "$python" "$GITHUB_WORKSPACE/sdk/python/tests/live_client.py" -v
+
+      - name: Smoke-test the three SDK benchmark drivers (not a speed gate)
+        if: matrix.name == 'gcc'
+        run: |
+          GOWORK=off go -C sdk/go test -c -o "$RUNNER_TEMP/sdk-comparison-go" ./bess
+          dpdk_pc="$(python3 tools/bootstrap_dpdk.py --variant gcc --print-pkg-config-path)"
+          dpdk_lib="$(PKG_CONFIG_PATH="$dpdk_pc" pkg-config --variable=libdir libdpdk)"
+          export LD_LIBRARY_PATH="$dpdk_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python="$RUNNER_TEMP/bess-python/bin/python"
+          read -r client daemon < <("$python" -c 'import os; print(*sorted(os.sched_getaffinity(0))[:2])')
+          "$python" tests/perf/sdk_comparison.py \
+            --daemon build/gcc/core/bessd --cpp build/gcc/tests/perf/sdk_comparison \
+            --go "$RUNNER_TEMP/sdk-comparison-go" --client-cpu "$client" --daemon-cpu "$daemon" \
+            --count 32 --build-count 32 --rounds 1
 
       - name: Upload test log on failure
         # --print-errorlogs keeps a failed test's last 100 lines; a live test

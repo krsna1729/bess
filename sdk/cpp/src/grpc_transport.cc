@@ -34,6 +34,25 @@ class GrpcEventStream final : public EventStream {
   std::unique_ptr<grpc::ClientReader<pb::Event>> reader_;
 };
 
+class GrpcResourceStream final : public ResourceStream {
+ public:
+  GrpcResourceStream(pb::Control::Stub *stub, Deadline deadline, const pb::ReadResourceRequest &req) {
+    ctx_.set_deadline(deadline);
+    reader_ = stub->ReadResource(&ctx_, req);
+  }
+  bool Read(pb::ResourcePage *page) override { return reader_->Read(page); }
+  grpc::Status Finish(Trailers *trailers) override {
+    auto status = reader_->Finish();
+    if (!status.ok()) CopyTrailers(ctx_, trailers);
+    return status;
+  }
+  void Cancel() override { ctx_.TryCancel(); }
+
+ private:
+  grpc::ClientContext ctx_;
+  std::unique_ptr<grpc::ClientReader<pb::ResourcePage>> reader_;
+};
+
 class GrpcTransportImpl final : public Transport {
  public:
   explicit GrpcTransportImpl(const std::shared_ptr<grpc::Channel> &channel, size_t stream_limit = 0)
@@ -71,6 +90,8 @@ class GrpcTransportImpl final : public Transport {
   BESS_SDK_GRPC_UNARY(stub_, GetSchema)
   BESS_SDK_GRPC_UNARY(stub_, ListMetrics)
   BESS_SDK_GRPC_UNARY(stub_, GetPipeline)
+  BESS_SDK_GRPC_UNARY(stub_, ResetResources)
+  BESS_SDK_GRPC_UNARY(stub_, GetResourceStatus)
   BESS_SDK_GRPC_UNARY(stub_, ValidatePipeline)
   BESS_SDK_GRPC_UNARY(stub_, DiffPipeline)
   BESS_SDK_GRPC_UNARY(stub_, PlanPipeline)
@@ -90,6 +111,11 @@ class GrpcTransportImpl final : public Transport {
                                            grpc::Status *status) override {
     *status = grpc::Status::OK;
     return std::make_unique<GrpcEventStream>(stub_.get(), req);
+  }
+
+  std::unique_ptr<ResourceStream> ReadResource(
+      Deadline deadline, const pb::ReadResourceRequest &req) override {
+    return std::make_unique<GrpcResourceStream>(stub_.get(), deadline, req);
   }
 
  private:

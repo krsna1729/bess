@@ -29,11 +29,13 @@ class InvalidRequestError(Error):
 class OpFailure:
     """One operation's failure inside a rejected transaction."""
 
-    __slots__ = ("index", "error")
+    __slots__ = ("index", "error", "replacement", "object")
 
-    def __init__(self, index, error):
+    def __init__(self, index, error, replacement=-1, object=-1):
         self.index = index
         self.error = error
+        self.replacement = replacement
+        self.object = object
 
     def __repr__(self):
         return f"OpFailure(index={self.index}, error={self.error!r})"
@@ -64,6 +66,10 @@ class ConflictError(Error):
         super().__init__(message)
         self.record = record
         self.after_unknown_attempt = after_unknown_attempt
+
+
+class PipelineConflictError(ConflictError):
+    """The graph or resource generation no longer matches the expected version."""
 
 
 class BusyError(Error):

@@ -18,17 +18,19 @@ class PipelineVersion(NamedTuple):
 
     generation: int
     daemon_epoch: int
-    resource_generation: int = 0
+    resource_generation: Optional[int] = None
 
 
 class PipelineSnapshot:
     """A pipeline as the daemon has it, with the version it was read at."""
 
-    __slots__ = ("pipeline", "version")
+    __slots__ = ("pipeline", "version", "workers", "metadata")
 
-    def __init__(self, pipeline, version):
+    def __init__(self, pipeline, version, workers=(), metadata=None):
         self.pipeline = pipeline
         self.version = version
+        self.workers = list(workers)
+        self.metadata = metadata
 
     def __repr__(self):
         return (
@@ -46,14 +48,17 @@ class Resource:
     makes a wrong resource a client-side error rather than a daemon error.
     """
 
-    __slots__ = ("name", "key_type", "value_type", "kind", "requires_paused_workers")
+    __slots__ = ("name", "key_type", "value_type", "kind", "requires_paused_workers",
+                 "daemon_epoch")
 
-    def __init__(self, name, key_type="", value_type="", kind="", requires_paused_workers=False):
+    def __init__(self, name, key_type="", value_type="", kind=0, requires_paused_workers=False,
+                 daemon_epoch=0):
         self.name = name
         self.key_type = key_type
         self.value_type = value_type
         self.kind = kind
         self.requires_paused_workers = requires_paused_workers
+        self.daemon_epoch = daemon_epoch
 
     def __repr__(self):
         return f"Resource({self.name!r}, {self.key_type} -> {self.value_type})"
@@ -70,6 +75,16 @@ class PipelineBuilder:
         self._pipeline = v2.Pipeline()
         if pipeline is not None:
             self._pipeline.CopyFrom(pipeline)
+
+    def port(self, name, driver, arg=None):
+        spec = v2.Port(name=name, driver=driver)
+        if arg is not None:
+            spec.arg.Pack(arg)
+        return self.port_spec(spec)
+
+    def port_spec(self, spec):
+        self._pipeline.ports.append(spec)
+        return self
 
     def module(self, name, mclass, arg=None):
         """Adds a module. `arg` is a protobuf message packed into an Any."""
@@ -90,10 +105,16 @@ class PipelineBuilder:
         entry.skip_default_hooks = skip_default_hooks
         return self
 
-    def worker(self, wid, core, scheduler=""):
+    def chain(self, *names):
+        for upstream, downstream in zip(names, names[1:]):
+            self.connect(upstream, downstream)
+        return self
+
+    def worker(self, wid, core=None, scheduler=""):
         entry = self._pipeline.workers.add()
         entry.wid = wid
-        entry.core = core
+        if core is not None:
+            entry.core = core
         if scheduler:
             entry.scheduler = scheduler
         return self
@@ -139,23 +160,42 @@ class PipelineBuilder:
             entry.share = share
         return self
 
+    def _listed(self, name):
+        for resource in self._pipeline.resources:
+            if resource.name == name:
+                return resource
+        return self._pipeline.resources.add(name=name)
+
+    def resource(self, name):
+        """Lists a resource so an apply converges its contents, even if empty."""
+        self._listed(name)
+        return self
+
+    def entry(self, name, key, value):
+        entry = self._listed(name).entries.add()
+        entry.key.Pack(key)
+        entry.value.Pack(value)
+        return self
+
+    def setting(self, name, value):
+        entries = self._listed(name).entries
+        del entries[:]
+        entries.add().value.Pack(value)
+        return self
+
     def remove(self, name):
-        """Removes a module, its connections and its task placements by name."""
-        kept = [m for m in self._pipeline.modules if m.name != name]
-        del self._pipeline.modules[:]
-        self._pipeline.modules.extend(kept)
-
-        connections = [
-            c
-            for c in self._pipeline.connections
-            if c.upstream != name and c.downstream != name
-        ]
-        del self._pipeline.connections[:]
-        self._pipeline.connections.extend(connections)
-
-        tasks = [t for t in self._pipeline.tasks if t.module != name]
-        del self._pipeline.tasks[:]
-        self._pipeline.tasks.extend(tasks)
+        """Removes a named object and its connections, tasks, and resources."""
+        for field, matches in (
+            (self._pipeline.ports, lambda p: p.name == name),
+            (self._pipeline.modules, lambda m: m.name == name),
+            (self._pipeline.traffic_classes, lambda t: t.name == name),
+            (self._pipeline.connections, lambda c: name in (c.upstream, c.downstream)),
+            (self._pipeline.tasks, lambda t: name in (t.module, t.parent)),
+            (self._pipeline.resources, lambda r: r.name.startswith(name + "/")),
+        ):
+            for i in range(len(field) - 1, -1, -1):
+                if matches(field[i]):
+                    del field[i]
         return self
 
     def build(self) -> v2.Pipeline:

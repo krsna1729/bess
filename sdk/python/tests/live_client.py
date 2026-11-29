@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Run against a built daemon from outside the SDK tree, using its wheel."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -13,9 +14,11 @@ from pathlib import Path
 import grpc
 from google.protobuf import descriptor_pool, message_factory
 
-from bess import Client, Encoded, PipelineBuilder, TransportError
+from bess import Client, Encoded, PipelineBuilder, RetryPolicy, TransportError
 from bess.client import Transport
 from bess.controlv2 import control_v2_pb2 as v2
+
+from conformance import Driver
 
 
 class LostReply(grpc.RpcError):
@@ -121,14 +124,13 @@ class LiveClientTest(unittest.TestCase):
             with self.daemon(work) as address, Client(transport=DropReply(address)) as client:
                 resource, settings = self.source(client)
                 tx = client.transaction(snapshot=False).set(resource, settings(pkt_size=96, burst=0))
-                with self.assertRaises(TransportError) as err:
-                    tx.commit()
-                request_id = err.exception.request_id
+                replay = tx.commit()
+                request_id = tx.request_id
                 known, record, epoch = client.get_transaction(request_id)
                 self.assertTrue(known)
                 self.assertEqual(v2.TransactionRecord.OUTCOME_APPLIED, record.outcome)
                 self.assertEqual(request_id, record.request_id)
-                replay = tx.commit()
+                self.assertIs(replay, tx.commit())
                 self.assertTrue(replay.replayed)
                 self.assertEqual(record.generation, replay.generation)
                 snapshot = client.get_pipeline(include_resources=True, resources=[resource.name])
@@ -148,12 +150,11 @@ class LiveClientTest(unittest.TestCase):
                 resource, settings = self.source(client)
                 tx = client.transaction(snapshot=False).set_encoded(
                     resource, Encoded(settings(pkt_size=96).SerializeToString()))
-                with self.assertRaises(TransportError) as err:
-                    tx.commit()
-                known, record, _ = client.get_transaction(err.exception.request_id)
+                replay = tx.commit()
+                known, record, _ = client.get_transaction(tx.request_id)
                 self.assertTrue(known)
                 self.assertEqual(v2.TransactionRecord.OUTCOME_APPLIED, record.outcome)
-                replay = tx.commit()
+                self.assertIs(replay, tx.commit())
                 self.assertTrue(replay.replayed)
                 self.assertEqual(record.generation, replay.generation)
 
@@ -172,7 +173,7 @@ class LiveClientTest(unittest.TestCase):
     def test_malformed_busy_acknowledgement_is_not_retried(self):
         with tempfile.TemporaryDirectory(prefix="bess-py-") as tmp, self.daemon(Path(tmp)) as address:
             with Client(transport=DropReply(address, corrupt_frame=True),
-                        transaction_streams=1) as client:
+                        transaction_streams=1, retry=RetryPolicy(attempts=1)) as client:
                 resource, settings = self.source(client)
                 tx = client.transaction(snapshot=False).set(resource, settings(pkt_size=96))
                 with self.assertRaises(TransportError) as err:
@@ -180,6 +181,20 @@ class LiveClientTest(unittest.TestCase):
                 known, record, _ = client.get_transaction(err.exception.request_id)
                 self.assertTrue(known)
                 self.assertEqual(v2.TransactionRecord.OUTCOME_APPLIED, record.outcome)
+
+    def test_shared_sdk_conformance(self):
+        cases = Path(__file__).resolve().parents[2] / "conformance" / "cases.json"
+        with tempfile.TemporaryDirectory(prefix="bess-py-") as tmp, self.daemon(Path(tmp)) as address:
+            with Client(address) as client:
+                driver = Driver(self, client, "em/rules")
+                arg = driver.message("bess.pb.ExactMatchArg", {
+                    "fields": [{"offset": 26, "num_bytes": 4}, {"offset": 30, "num_bytes": 4}],
+                })
+                setting = driver.message("bess.pb.ExactMatchSettings", {"default_gate": 3})
+                installed = PipelineBuilder().module("em", "ExactMatch", arg).setting("em/settings", setting)
+                client.apply_pipeline(installed.build())
+                for case in json.loads(cases.read_text())["cases"]:
+                    driver.run(case)
 
 
 if __name__ == "__main__":

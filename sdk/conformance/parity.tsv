@@ -1,0 +1,57 @@
+# Capability | C++ | Go | Python | shared step | justification for missing SDK or shared step
+# RPC keys are service-qualified. Commas list equivalent entry points or helpers.
+Control.GetPipeline|Client.Pipeline|Client.Pipeline,WithResources,WithMetadata|Client.get_pipeline|pipeline|
+Control.ReadResource|Client.ReadResource|Client.ReadResource|Client.read_resource|resource_pages|
+Control.ResetResources|Client.ResetResources|Client.ResetResources|Client.reset_resources|resource_reset|
+Control.ValidatePipeline|Client.ValidatePipeline|Client.ValidatePipeline|Client.validate_pipeline|pipeline|
+Control.DiffPipeline|Client.DiffPipeline|Client.DiffPipeline|Client.diff_pipeline|pipeline|
+Control.PlanPipeline|Client.PlanPipeline|Client.PlanPipeline|Client.plan_pipeline|pipeline|
+Control.ApplyPipeline|Client.ApplyPipeline|Client.ApplyPipeline,WithExpectedVersion|Client.apply_pipeline|pipeline|
+Control.ApplyTransaction|Transaction.Commit|Transaction.Commit|Transaction.commit|commit|
+Control.TransactionChannel|Client.DialTransactionStreams|DialTransactionStreams,NewClientWithTransactionStreams|Client.__init__:transaction_streams||The three-way benchmark smoke checks live stream receipts. Frame coalescing is an implementation choice, not part of the individual transaction contract.
+Control.GetTransaction|Client.GetTransaction|Client.GetTransaction|Client.get_transaction|transaction_status|
+Control.ListMetrics|Client.Metrics|Client.Metrics|Client.metrics|metrics|
+Control.GetCapabilities|Client.Capabilities|Client.Capabilities|Client.capabilities|capabilities|
+Control.GetSchema|Client.Schema|Client.Schema|Client.schema|schema|
+Control.WatchEvents|Client.WatchEvents|Client.WatchEvents|Client.watch_events|watch|
+Control.ListTransactionResources|Client.Resources,Client.Resource|Client.Resources,Client.Resource|Client.resources,Client.resource|resource|
+Control.InvokeAction|Client.InvokeAction|Client.InvokeAction|Client.invoke_action|action|
+Control.GetResourceStatus|Client.ResourceStatus|Client.ResourceStatus|Client.resource_status|resource_status|
+Admin.ImportPlugin|Client.ImportPlugin|Client.ImportPlugin|Client.import_plugin||Loading a platform-specific compiled plugin needs a separate daemon and plugin fixture.
+Admin.UnloadPlugin|Client.UnloadPlugin|Client.UnloadPlugin|Client.unload_plugin||Unloading needs a previously loaded plugin and must not alter the shared fixture.
+Admin.GetPortStatus|Client.Ports|Client.Ports|Client.port_status||The common conformance fixture has no ports to exercise filtering or counters.
+Admin.GetPacketPools|Client.PacketPools|Client.PacketPools|Client.packet_pools||Pool sizes and placement come from daemon startup and host topology, not the common fixture.
+Admin.SetCapture|Client.SetCapture|Client.SetCapture|Client.set_capture||Capture needs packet I/O and an output fixture, separate from the control tests.
+Admin.PauseWorkers|Client.PauseWorkers|Client.PauseWorkers|Client.pause_workers||Worker lifecycle tests need a fixture that can change the worker state independently.
+Admin.ResumeWorkers|Client.ResumeWorkers|Client.ResumeWorkers|Client.resume_workers||Worker lifecycle tests need a fixture that can change the worker state independently.
+Admin.Shutdown|Client.Shutdown|Client.Shutdown|Client.shutdown||Shutting down the common daemon would prevent the remaining drivers and packet checks from running.
+sdk.supports|Client.Supports|Client.Supports|Client.supports|supports|
+sdk.watch_counters|Client.WatchCounters|Client.WatchCounters,Client.WatchCountersFrom|Client.watch_counters||Parsing, gaps and filtering are tested with synthetic events; ExactMatch does not generate quota crossings.
+sdk.epoch|Client.DaemonEpoch|Client.DaemonEpoch|Client.daemon_epoch||Stored epoch is exercised by restart and stale-resource tests outside the shared single-daemon case list.
+sdk.dial|Client.Dial|Dial|Client.dial,Client.__init__||All shared drivers must already dial successfully to run their first step.
+sdk.borrow_transport|Client.Client|NewClient|Client.__init__:transport||Transport ownership and injection use language-specific test doubles, not daemon behavior.
+sdk.close|-|Client.Close|Client.close||C++ closes streams and releases the channel through RAII; an explicit Close method is not needed.
+sdk.raw_control|-|Client.Control|-||The Go escape hatch is retained for existing callers that share their generated Control stub; C++ and Python callers can construct a generated stub directly. New features still require SDK parity.
+sdk.retry_defaults|-|DefaultRetryPolicy|-||C++ and Python express the defaults through RetryPolicy construction, not a standalone function.
+sdk.new_transaction|Client.NewTransaction|Client.Transaction,WithExpectedGeneration,WithSnapshot,WithRequestID|Client.transaction,Transaction.__init__|commit|
+sdk.request_id|Transaction.request_id|-|-||Go and Python expose the request ID as data (RequestID and request_id); this inventory checks methods, not fields.
+sdk.upsert|Transaction.Upsert|Transaction.Upsert|Transaction.upsert|commit|
+sdk.erase|Transaction.Erase|Transaction.Erase|Transaction.erase|commit|
+sdk.set|Transaction.Set|Transaction.Set|Transaction.set||The common transaction resource is a map; setting a singleton needs a different resource.
+sdk.upsert_encoded|Transaction.UpsertEncoded|Transaction.UpsertEncoded|Transaction.upsert_encoded||Prepared input is checked in SDK packing tests; the common cases supply typed protobuf messages.
+sdk.erase_encoded|Transaction.EraseEncoded|Transaction.EraseEncoded|Transaction.erase_encoded||Prepared input is checked in SDK packing tests; the common cases supply typed protobuf messages.
+sdk.set_encoded|Transaction.SetEncoded|Transaction.SetEncoded|Transaction.set_encoded||Prepared singleton input is checked outside the common map fixture.
+sdk.replace_scope|Transaction.ReplaceScope|Transaction.ReplaceScope|Transaction.replace_scope||ExactMatch does not implement scope replacement; the builder contract is checked in SDK tests.
+sdk.erase_scope|Transaction.EraseScope|Transaction.EraseScope|Transaction.erase_scope||ExactMatch does not implement scope erasure; the builder contract is checked in SDK tests.
+sdk.pipeline_builder|PipelineBuilder.PipelineBuilder|NewPipeline|PipelineBuilder.__init__|pipeline|
+sdk.port|PipelineBuilder.Port,PipelineBuilder.PortSpec|PipelineBuilder.Port,PipelineBuilder.PortSpec|PipelineBuilder.port,PipelineBuilder.port_spec||The common graph fixtures have no ports or driver dependencies.
+sdk.module|PipelineBuilder.Module|PipelineBuilder.Module|PipelineBuilder.module|pipeline|
+sdk.connect|PipelineBuilder.Connect,PipelineBuilder.Chain|PipelineBuilder.Connect,PipelineBuilder.Chain|PipelineBuilder.connect,PipelineBuilder.chain|pipeline|
+sdk.worker|PipelineBuilder.Worker|PipelineBuilder.Worker,PipelineBuilder.AutoWorker|PipelineBuilder.worker||Worker placement depends on core availability and is not changed by the shared driver.
+sdk.traffic_class|PipelineBuilder.TrafficClass|PipelineBuilder.TrafficClass|PipelineBuilder.traffic_class||The common driver does not change scheduling or traffic classes on its shared daemon.
+sdk.task|PipelineBuilder.Task|PipelineBuilder.Task|PipelineBuilder.task||The common driver does not move tasks on its shared daemon.
+sdk.remove|PipelineBuilder.Remove|PipelineBuilder.Remove|PipelineBuilder.remove|pipeline|
+sdk.desired_resource|PipelineBuilder.Resource|PipelineBuilder.Resource|PipelineBuilder.resource|pipeline|
+sdk.desired_entry|PipelineBuilder.Entry|PipelineBuilder.Entry|PipelineBuilder.entry|pipeline|
+sdk.desired_setting|PipelineBuilder.Setting|PipelineBuilder.Setting|PipelineBuilder.setting|pipeline|
+sdk.build|PipelineBuilder.Build|PipelineBuilder.Build|PipelineBuilder.build|pipeline|

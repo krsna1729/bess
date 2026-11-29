@@ -75,6 +75,8 @@ type transactionStreams struct {
 	queue        chan *transactionSlot
 	pending      chan struct{} // queued plus active requests, reserved before encoding
 	pendingBytes atomic.Int64
+	// Benchmark control: keep the same lease and wire path but do not coalesce waiters.
+	singleFrames bool
 }
 
 type queuedTransaction struct {
@@ -168,6 +170,18 @@ func (t *transactionStreams) apply(ctx context.Context, request *pb.ApplyTransac
 		q.claimed.Store(true)
 		return t.drive(s, q)
 	default:
+	}
+	if t.singleFrames {
+		select {
+		case s := <-t.idle:
+			return t.drive(s, q)
+		case <-ctx.Done():
+			t.release(q)
+			return nil, nil, &notSent{status.FromContextError(ctx.Err()).Err()}
+		case <-t.ctx.Done():
+			t.release(q)
+			return nil, nil, &notSent{status.FromContextError(t.ctx.Err()).Err()}
+		}
 	}
 	q.slot = &transactionSlot{}
 	q.slot.request.Store(q)

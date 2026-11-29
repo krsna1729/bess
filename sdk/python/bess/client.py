@@ -87,11 +87,10 @@ class ScopeObject(NamedTuple):
 _ERROR_DETAIL_TRAILER = "bess-error-bin"
 
 
-def _version(response):
+def _version(response, include_resources=False):
     """The PipelineVersion a control answer reports."""
-    return PipelineVersion(
-        response.generation, response.daemon_epoch, response.resource_generation
-    )
+    resources = response.resource_generation if include_resources else None
+    return PipelineVersion(response.generation, response.daemon_epoch, resources)
 
 
 def _new_request_id():
@@ -187,7 +186,7 @@ def _translate_detail(detail, message, request_id):
     return errors.TransportError(message, request_id=request_id, code=code)
 
 
-def _applied(response):
+def _applied(response, request):
     """`Applied` for a response whose record says APPLIED, else a typed error.
 
     The record's outcome is the authority, not the operations' statuses: a
@@ -199,10 +198,17 @@ def _applied(response):
         # Only STATUS_FAILED caused the rejection ("this operation caused the
         # rejection"); a NOT_APPLIED operation was skipped because of another
         # one and stays in record.ops for a caller to read.
+        positions = itertools.chain(
+            itertools.repeat((-1, -1), len(request.ops)),
+            ((i, j if j < len(scope.objects) else -1)
+             for i, scope in enumerate(request.replace_scopes)
+             for j in range(len(scope.objects) + 1)),
+            itertools.repeat((-1, -1)),
+        )
         failures = [
-            errors.OpFailure(index=i, error=r.error)
-            for i, r in enumerate(record.ops)
-            if r.status == v2.TransactionOpResult.STATUS_FAILED
+            errors.OpFailure(i, op.error, replacement, obj)
+            for i, (op, (replacement, obj)) in enumerate(zip(record.ops, positions))
+            if op.status == v2.TransactionOpResult.STATUS_FAILED
         ]
         raise errors.RejectedError(
             f"{len(failures)} of {len(record.ops)} operations were not applied",
@@ -210,7 +216,7 @@ def _applied(response):
             failures=failures,
         )
     if record.outcome == v2.TransactionRecord.OUTCOME_CONFLICT:
-        raise errors.ConflictError("the dataplane generation moved; nothing was tried")
+        raise errors.ConflictError("the dataplane generation moved; nothing was tried", record=record)
     if record.outcome == v2.TransactionRecord.OUTCOME_BUSY:
         raise errors.BusyError("readers did not quiesce; nothing was tried")
     if record.outcome != v2.TransactionRecord.OUTCOME_APPLIED:
@@ -228,20 +234,18 @@ class Transaction:
     second one.
     """
 
-    def __init__(self, client, snapshot=True, request_id=""):
+    def __init__(self, client, snapshot=False, request_id="", expected_generation=None):
         self._client = client
         self._ops = []
         self._scopes = []
         self.request_id = request_id or _new_request_id()
-        self._version = None
+        self._expected_generation = expected_generation
+        self._result = None
         if snapshot:
-            snap = client.get_pipeline()
-            self._version = snap.version
-        # The epoch is fixed when the transaction is built, not when it is sent:
-        # daemon_epoch is "the epoch the request was built under", so a
-        # re-commit after a restart must be refused (EPOCH_MISMATCH) rather than
-        # accepted under whatever epoch the daemon now reports.
-        self._epoch = client._epoch or client.get_pipeline().version.daemon_epoch
+            response = client._call("GetPipeline", v2.GetPipelineRequest())
+            if expected_generation is None:
+                self._expected_generation = response.resource_generation
+        self._epoch = client.daemon_epoch or client.get_pipeline().version.daemon_epoch
 
     def _resource(self, resource, *, singleton=False):
         if isinstance(resource, str):
@@ -251,6 +255,9 @@ class Transaction:
         if (resource.kind == v2.TransactionResource.KIND_SINGLETON) != singleton:
             kind = "singleton" if singleton else "map"
             raise errors.InvalidRequestError(f"{resource.name} is not a {kind} resource")
+        if resource.daemon_epoch and resource.daemon_epoch != self._epoch:
+            raise errors.StaleResourceError(
+                f"{resource.name} belongs to daemon epoch {resource.daemon_epoch}, not {self._epoch}")
         return resource
 
     @staticmethod
@@ -332,6 +339,10 @@ class Transaction:
 
     def commit(self, consistency=None):
         """Sends the transaction and returns `Applied`, or raises typed errors."""
+        if self._result is not None:
+            return self._result
+        if self._client.daemon_epoch != self._epoch:
+            raise errors.StaleResourceError("transaction belongs to an earlier daemon epoch")
         if not len(self):
             raise errors.InvalidRequestError("a transaction needs at least one operation")
         request = v2.ApplyTransactionRequest()
@@ -339,31 +350,15 @@ class Transaction:
         request.ops.extend(self._ops)
         request.replace_scopes.extend(self._scopes)
         request.daemon_epoch = self._epoch
-        if self._version is not None:
-            # The dataplane transaction generation, which is NOT the pipeline's:
-            # a pipeline change moves `generation`, a resource change moves
-            # `resource_generation`, and the daemon refuses the request unless
-            # the latter is still what this transaction was built against.
-            request.expected_generation = self._version.resource_generation
+        if self._expected_generation is not None:
+            request.expected_generation = self._expected_generation
         if consistency is not None:
             request.consistency = consistency
 
-        # An OUTCOME_BUSY record means readers were slow to quiesce and nothing
-        # was tried; the proto asks the client to back off and retry, and the
-        # same request id keeps that a retry rather than a second transaction.
-        # _call's own busy retry is off so this loop is the one budget.
-        attempts = 0
-        backoff = self._client.retry.busy_backoff
-        while True:
-            attempts += 1
-            try:
-                return _applied(self._client._apply_transaction(request))
-            except errors.BusyError as busy:
-                if attempts >= self._client.retry.attempts:
-                    busy.attempts = attempts
-                    raise
-                self._client._sleep(backoff)
-                backoff *= 2
+        self._result = self._client._commit_transaction(request)
+        self._ops.clear()
+        self._scopes.clear()
+        return self._result
 
     def __len__(self):
         return len(self._ops) + len(self._scopes)
@@ -382,6 +377,7 @@ _EPOCH_REQUIRED = frozenset({
     "ResumeWorkers",
     "SetCapture",
     "Shutdown",
+    "ResetResources",
     "UnloadPlugin",
 })
 
@@ -405,14 +401,17 @@ class Client:
         elif channel is not None:
             self._transport = Transport(channel)
         elif addr is not None:
-            self._transport = Transport(grpc.insecure_channel(addr))
+            self._transport = Transport(grpc.insecure_channel(addr, options=[
+                ("grpc.max_send_message_length", 64 << 20),
+                ("grpc.max_receive_message_length", 64 << 20),
+            ]))
         else:
             raise ValueError("one of addr, channel or transport is required")
         self.retry = retry or RetryPolicy()
         self._sleep = sleep
         self._resources = None
         self._epoch = 0
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._streams = None
         if transaction_streams:
             try:
@@ -438,6 +437,80 @@ class Client:
     def __exit__(self, *_):
         self.close()
 
+    @property
+    def daemon_epoch(self):
+        """The last observed epoch; zero if the daemon has not answered yet."""
+        with self._lock:
+            return self._epoch
+
+    def _observe_epoch(self, epoch):
+        if epoch:
+            with self._lock:
+                if epoch != self._epoch:
+                    self._resources = None
+                    self._epoch = epoch
+
+    def _check_epoch(self, answered, expected):
+        self._observe_epoch(answered)
+        if answered and answered != expected:
+            raise errors.DaemonRestartedError(
+                f"daemon restarted from epoch {expected} to {answered}; outcome is unknown")
+
+    def _commit_transaction(self, request):
+        # Never resend an unanswered transaction until its replay log says
+        # it is unknown in the original epoch. A later rejection cannot rule
+        # out a prior send whose result could already have aged out.
+        unknown = None
+        resent_after_unknown = False
+        send = True
+        backoff = self.retry.busy_backoff
+        for attempt in range(1, self.retry.attempts + 1):
+            try:
+                if send:
+                    resent_after_unknown = resent_after_unknown or unknown is not None
+                    response = self._apply_transaction(request)
+                    self._check_epoch(response.daemon_epoch, request.daemon_epoch)
+                    if response.record.outcome == v2.TransactionRecord.OUTCOME_BUSY:
+                        if attempt < self.retry.attempts:
+                            self._sleep(backoff)
+                            backoff *= 2
+                            continue
+                        if unknown is not None:
+                            break
+                        raise errors.BusyError("readers did not quiesce", attempts=attempt)
+                else:
+                    known, record, epoch = self.get_transaction(request.request_id)
+                    self._check_epoch(epoch, request.daemon_epoch)
+                    if not known:
+                        send = True
+                        continue
+                    if record.request_id != request.request_id:
+                        continue
+                    response = v2.ApplyTransactionResponse(
+                        record=record, daemon_epoch=epoch, replayed=True)
+            except errors.TransportError as exc:
+                unknown = exc
+                send = False
+                continue
+            except errors.DaemonRestartedError:
+                raise
+            except errors.Error as exc:
+                if unknown is not None:
+                    raise unknown from exc
+                if isinstance(exc, errors.BusyError):
+                    exc.attempts = attempt
+                raise
+            if resent_after_unknown and response.record.outcome == v2.TransactionRecord.OUTCOME_REJECTED:
+                raise unknown
+            try:
+                return _applied(response, request)
+            except errors.ConflictError as exc:
+                exc.after_unknown_attempt = unknown is not None
+                raise
+        if unknown is not None:
+            raise unknown
+        raise errors.BusyError("no transaction attempt was available", attempts=self.retry.attempts)
+
     def _apply_transaction(self, request):
         if self._streams is None:
             return self._call("ApplyTransaction", request, request_id=request.request_id,
@@ -446,14 +519,14 @@ class Client:
         status = reply if reply.status_code else reply.results[0]
         if status.status_code:
             detail = status.error if status.HasField("error") else None
+            if detail is not None:
+                self._observe_epoch(detail.daemon_epoch)
             raise _translate_detail(detail, status.status_message, request.request_id)
-        response = status.transaction
-        self._epoch = response.daemon_epoch
-        return response
+        return status.transaction
 
     # -- the one call path: translate failures, retry only busy ------------
 
-    def _call(self, method, request, admin=False, request_id="", retry_busy=True):
+    def _call(self, method, request, admin=False, request_id="", retry_busy=False):
         # A request the daemon requires an epoch on must send one, or it is
         # refused with INVALID_ARGUMENT (control_v2.proto, D-106): send the
         # last one any answer reported, reading one first if none has yet.
@@ -474,7 +547,12 @@ class Client:
             except errors.Error:
                 raise
             except grpc.RpcError as rpc_error:
-                translated = _translate(rpc_error, request_id=request_id)
+                detail = _detail(rpc_error)
+                if detail is not None:
+                    self._observe_epoch(detail.daemon_epoch)
+                translated = _translate_detail(detail, str(rpc_error), request_id)
+                if method in ("ApplyPipeline", "ResetResources") and isinstance(translated, errors.ConflictError):
+                    translated = errors.PipelineConflictError(str(translated))
                 if isinstance(translated, errors.BusyError) and retry_busy and attempts < self.retry.attempts:
                     self._sleep(backoff)
                     backoff *= 2
@@ -487,13 +565,15 @@ class Client:
             # one any answer reported (control_v2.proto: "from any earlier
             # answer").
             epoch = getattr(response, "daemon_epoch", 0)
-            if epoch:
-                self._epoch = epoch
+            if method in _EPOCH_REQUIRED and method != "ApplyTransaction":
+                self._check_epoch(epoch, request.daemon_epoch)
+            else:
+                self._observe_epoch(epoch)
             return response
 
     # -- desired state -----------------------------------------------------
 
-    def get_pipeline(self, include_resources=False, resources=None):
+    def get_pipeline(self, include_resources=False, resources=None, include_metadata=False):
         """The daemon's pipeline and version.
 
         With `include_resources`, every resource's live entries come back too;
@@ -501,10 +581,12 @@ class Client:
         """
         request = v2.GetPipelineRequest()
         request.include_resources = include_resources
+        request.include_metadata = include_metadata
         if resources:
             request.resources.extend(resources)
         response = self._call("GetPipeline", request)
-        return PipelineSnapshot(response.pipeline, _version(response))
+        return PipelineSnapshot(response.pipeline, _version(response, include_resources),
+                                response.workers, response.metadata if include_metadata else None)
 
     def validate_pipeline(self, pipeline):
         """The daemon's canonical form of `pipeline`, and what each of its
@@ -518,13 +600,13 @@ class Client:
         request = v2.DiffPipelineRequest()
         request.pipeline.CopyFrom(pipeline)
         response = self._call("DiffPipeline", request)
-        return response.diff, _version(response)
+        return response.diff, _version(response, bool(pipeline.resources))
 
     def plan_pipeline(self, pipeline):
         request = v2.PlanPipelineRequest()
         request.pipeline.CopyFrom(pipeline)
         response = self._call("PlanPipeline", request)
-        return list(response.steps), _version(response)
+        return list(response.steps), _version(response, bool(pipeline.resources))
 
     def apply_pipeline(self, pipeline, expected=None):
         """Applies a pipeline. `expected` is a PipelineVersion to require."""
@@ -533,18 +615,21 @@ class Client:
         if expected is not None:
             request.expected_generation = expected.generation
             request.daemon_epoch = expected.daemon_epoch
+            if expected.resource_generation is not None:
+                request.expected_resource_generation = expected.resource_generation
         else:
             snap = self.get_pipeline()
             request.daemon_epoch = snap.version.daemon_epoch
-        response = self._call("ApplyPipeline", request)
+        response = self._call("ApplyPipeline", request, retry_busy=True)
         # A module the apply added or removed changes the resource listing.
-        self._resources = None
+        with self._lock:
+            self._resources = None
         return response
 
     # -- transactions ------------------------------------------------------
 
-    def transaction(self, snapshot=True, request_id=""):
-        return Transaction(self, snapshot=snapshot, request_id=request_id)
+    def transaction(self, snapshot=False, request_id="", *, expected_generation=None):
+        return Transaction(self, snapshot, request_id, expected_generation)
 
     def get_transaction(self, request_id):
         """What the daemon recorded for `request_id`: `(known, record, epoch)`.
@@ -559,6 +644,31 @@ class Client:
         response = self._call("GetTransaction", request, request_id=request_id)
         return response.known, response.record, response.daemon_epoch
 
+    def read_resource(self, resource, max_entries=0, timeout=None):
+        """Yield pages from one committed snapshot, without retry on failure."""
+        req = v2.ReadResourceRequest(resource=resource, max_entries=max_entries)
+        stream = None
+        try:
+            stream = self._transport.stream(
+                "ReadResource", req, timeout=self.retry.attempt_timeout if timeout is None else timeout)
+            for page in stream:
+                self._observe_epoch(page.daemon_epoch)
+                yield page
+        except grpc.RpcError as exc:
+            raise _translate(exc) from exc
+        finally:
+            if hasattr(stream, "cancel"):
+                stream.cancel()
+
+    def reset_resources(self, resources, expected_resource_generation=None, daemon_epoch=0):
+        request = v2.ResetResourcesRequest(resources=resources, daemon_epoch=daemon_epoch)
+        if expected_resource_generation is not None:
+            request.expected_resource_generation = expected_resource_generation
+        return self._call("ResetResources", request)
+
+    def resource_status(self):
+        return self._call("GetResourceStatus", v2.GetResourceStatusRequest())
+
     # -- discovery ---------------------------------------------------------
 
     def resources(self, refresh=False):
@@ -567,7 +677,8 @@ class Client:
                 response = self._call("ListTransactionResources", v2.ListTransactionResourcesRequest())
                 self._resources = {
                     r.name: Resource(
-                        r.name, r.key_type, r.value_type, r.kind, r.requires_paused_workers
+                        r.name, r.key_type, r.value_type, r.kind, r.requires_paused_workers,
+                        response.daemon_epoch,
                     )
                     for r in response.resources
                 }
@@ -593,9 +704,9 @@ class Client:
         return self._call("GetCapabilities", v2.GetCapabilitiesRequest())
 
     def supports(self, rpc):
-        """True if the daemon serves `rpc`, given by its full name
-        ("bess.pb.v2.Control/ApplyTransaction")."""
-        return rpc in self.capabilities().rpcs
+        """True if the daemon serves the short or full RPC name."""
+        rpcs = self.capabilities().rpcs
+        return rpc in rpcs or f"bess.pb.v2.Control/{rpc}" in rpcs or f"bess.pb.v2.Admin/{rpc}" in rpcs
 
     def schema(self):
         return self._call("GetSchema", v2.GetSchemaRequest())
@@ -623,8 +734,8 @@ class Client:
         request.path = path
         return self._call("UnloadPlugin", request, admin=True)
 
-    def port_status(self):
-        return self._call("GetPortStatus", v2.GetPortStatusRequest(), admin=True)
+    def port_status(self, *names):
+        return self._call("GetPortStatus", v2.GetPortStatusRequest(names=names), admin=True)
 
     def packet_pools(self):
         return self._call("GetPacketPools", v2.GetPacketPoolsRequest(), admin=True)
@@ -649,30 +760,49 @@ class Client:
         return self._call("Shutdown", v2.ShutdownRequest(), admin=True)
 
     def watch_events(self, types=None, timeout=None, from_sequence=0, daemon_epoch=0):
-        """Yields events until the stream ends or `timeout` expires.
-
-        A deadline the caller set is how a watch ends, so it is not an error:
-        the stream stops and the generator returns. Any other transport failure
-        is a typed error, like every other call's.
-
-        `from_sequence` resumes where an earlier stream stopped and
-        `daemon_epoch` says which epoch that sequence belongs to (0: any), so a
-        caller can continue after a dropped stream instead of missing events or
-        seeing them twice. The daemon starts such a stream with a "bess.restart"
-        event if it restarted since, which is how the gap becomes visible.
-        """
-        request = v2.WatchEventsRequest()
-        if types:
-            request.types.extend(types)
-        request.from_sequence = from_sequence
-        request.daemon_epoch = daemon_epoch
-        try:
-            for event in self._transport.stream("WatchEvents", request, timeout=timeout):
-                yield event
-        except grpc.RpcError as rpc_error:
-            if rpc_error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+        """Yield events and resume on transport loss within the same epoch."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        backoff = self.retry.busy_backoff
+        event_types = tuple(types or ())
+        while True:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
                 return
-            raise _translate(rpc_error) from rpc_error
+            request = v2.WatchEventsRequest(
+                types=event_types, from_sequence=from_sequence, daemon_epoch=daemon_epoch)
+            stream = None
+            try:
+                stream = self._transport.stream("WatchEvents", request, timeout=remaining)
+                for event in stream:
+                    if event.type == "bess.restart":
+                        self._observe_epoch(event.daemon_epoch)
+                        raise errors.DaemonRestartedError("daemon restarted during event watch")
+                    if daemon_epoch:
+                        self._check_epoch(event.daemon_epoch, daemon_epoch)
+                    daemon_epoch = event.daemon_epoch or daemon_epoch
+                    if event.type == "bess.start":
+                        from_sequence = event.sequence
+                        continue
+                    if event.type == "bess.gap":
+                        from_sequence = event.gap_to
+                    else:
+                        from_sequence = event.sequence + 1
+                    if event.type != "bess.progress":
+                        yield event
+            except grpc.RpcError as exc:
+                if timeout is not None and exc.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+                    return
+                if exc.code() not in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.INTERNAL,
+                                      grpc.StatusCode.UNKNOWN, grpc.StatusCode.CANCELLED,
+                                      grpc.StatusCode.RESOURCE_EXHAUSTED):
+                    raise _translate(exc) from exc
+            finally:
+                if hasattr(stream, "cancel"):
+                    stream.cancel()
+            pause = backoff if deadline is None else min(backoff, deadline - time.monotonic())
+            if pause > 0:
+                self._sleep(pause)
+            backoff = min(backoff * 2, 1)
 
     def watch_counters(self, module, timeout=None, from_sequence=0, daemon_epoch=0):
         """Yields the counter crossings `module` reports, as `CounterCrossing`s.
@@ -720,11 +850,6 @@ class Client:
                     module=module,
                     gap_from=event.gap_from,
                     gap_to=event.gap_to,
-                )
-            if event.type == "bess.restart":
-                raise errors.DaemonRestartedError(
-                    f"bess: the daemon restarted (epoch {event.daemon_epoch}), "
-                    f"so a watch of {module!r} must start again"
                 )
             if event.type != COUNTER_THRESHOLD or event.source != module:
                 continue

@@ -18,6 +18,14 @@ live_transaction_bench = executable(
   include_directories: include_directories('.'),
   dependencies: [bess_sdk_dep],
 )
+# Matched client-only and idle control-plane workloads (sdk_comparison.py).
+sdk_comparison = executable(
+  'sdk_comparison',
+  'sdk_comparison.cc',
+  implicit_include_directories: false,
+  include_directories: include_directories('.'),
+  dependencies: [bess_sdk_dep],
+)
 # How live_perf stops a round's bessd (daemon_stop.h), against a stand-in
 # daemon.
 perf_daemon_stop_test = executable(

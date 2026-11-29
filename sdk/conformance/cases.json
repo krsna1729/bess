@@ -147,6 +147,24 @@
         {"do": "pipeline", "base": "r1", "at_version_of": "r1", "want_error": "pipeline_conflict"},
         {"do": "pipeline", "remove": ["conf_em"]}
       ]
+    },
+    {
+      "name": "resource_pages_reset_and_occupancy",
+      "steps": [
+        {"do": "pipeline", "add": [["conf_pages", "ExactMatch", {"fields": [{"offset": 30, "num_bytes": 4}]}]],
+         "resources": {"conf_pages/rules": [
+           {"key": {"fields": [{"value_bin": "CgAAAQ=="}]}, "value": {"gate": 1}},
+           {"key": {"fields": [{"value_bin": "CgAAAg=="}]}, "value": {"gate": 2}}
+         ]}},
+        {"do": "pipeline", "with_resources": ["conf_pages/rules"], "as": "before"},
+        {"do": "resource_pages", "name": "conf_pages/rules", "want_entries": 2},
+        {"do": "resource_status", "name": "conf_pages/rules", "want_entries": 2},
+        {"do": "resource_reset", "name": "conf_pages/rules", "at_version_of": "before", "want_removed": 2},
+        {"do": "resource_reset", "name": "conf_pages/rules", "at_version_of": "before", "want_error": "pipeline_conflict"},
+        {"do": "resource_pages", "name": "conf_pages/rules", "want_entries": 0},
+        {"do": "resource_status", "name": "conf_pages/rules", "want_entries": 0},
+        {"do": "pipeline", "remove": ["conf_pages"]}
+      ]
     }
   ]
 }
