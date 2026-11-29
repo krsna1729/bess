@@ -146,6 +146,17 @@ at 1000 tx/s; 1879-1912 at 10000; 1894-1906 at max; 0 unexpected, 0 leaked,
 no hit-fraction drift; 289.8-324.1 us mean rejection latency). These are
 pins-on-a-shared-host numbers, not a quiet-host record.
 
+An isolated rerun on 2026-11-29 (`ac1a17ca`, with local SDK scope-erase
+changes; i9-13900H, release `x86-64-v3`, DPDK 25.11.3) used the same
+four rounds and process pins. `omarchy-benchmark --isolate --cpu 4-9
+--no-offline-siblings --turbo keep` reserved all three physical cores
+including their SMT siblings; turbo was off. It forwarded 6.15–6.20 Mpps
+at a 0.50 hit fraction, with up to 9154 tx/s and no busy answers. All
+15,271 injected transactions were rejected with no leaked upsert. The
+CPU reservation excludes normal scheduler work, not interrupts or
+firmware activity. This is an isolated observation, not a paired
+comparison with the shared-host run.
+
 ## Control RPC worker reuse: PR #149
 
 Measured 2026-11-08: clean parent `f5d94731` against merged `529e5374`,
