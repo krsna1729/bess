@@ -410,27 +410,29 @@ class Transaction {
   // Sets the singleton resource `r` to `value` (D-129).
   Result<void> Set(const Resource &r, const google::protobuf::Message &value);
 
-  // One entry a scope's new Version names: an upsert of key -> value on a map
-  // resource.
+  // A map entry to upsert or erase in a scope replacement. For an explicit
+  // erase, set erase and leave value null to get the observed erase result.
   struct Object {
     const Resource *resource = nullptr;
     const google::protobuf::Message *key = nullptr;
     const google::protobuf::Message *value = nullptr;
+    bool erase = false;
   };
   // Replaces a whole scope (D-050's ReplaceScope, D-213): the new Version
   // (scope, key, value) and the entries it names. The objects, the switch and
   // the retirement of the old Version's entries the new one drops are part of
-  // the transaction: all of it applies, or none. An object must be new to
-  // readers: one the old Version (or anything else) already names is
-  // refused, so change a shared entry with Upsert. A singleton has no scopes.
+  // the transaction: all of it applies, or none. An upserted object must be
+  // new to readers; change a shared entry with a plain Upsert.
+  // A singleton has no scopes.
   Result<void> ReplaceScope(const Resource &scope,
                             const google::protobuf::Message &key,
                             const google::protobuf::Message &value,
                             std::span<const Object> objects = {});
   // The deletion form: erases the scope; its Version's entries are retired
-  // in the same transaction.
+  // in the same transaction. Pass explicit object erases to read their results.
   Result<void> EraseScope(const Resource &scope,
-                          const google::protobuf::Message &key);
+                          const google::protobuf::Message &key,
+                          std::span<const Object> objects = {});
 
   // Applies every operation or none, each ReplaceScope and EraseScope with
   // its objects and retirements included. A committed transaction returns its
@@ -441,6 +443,8 @@ class Transaction {
   friend class Client;
   Transaction(Client *client, TransactionOptions options);
   Result<void> Bind(const Resource &r);
+  Result<void> PackScopeObjects(pb::ScopeReplacement &replacement,
+                               std::span<const Object> objects, bool erase_only);
 
   Client *client_;
   std::string request_id_;

@@ -197,11 +197,10 @@ the plain operations, every replacement's objects and scope switch, and the
 erases of the entries an old Version named that nothing names afterwards are
 reserved, checked and published together, so the transaction is applied
 whole or not at all, and BUSY and CONFLICT still mean nothing was tried. The
-objects publish first, the scope switches in one store, the retired entries
-go last; their ids stay retiring for a grace period. An object something
-already references is refused (changing it would show before the switch;
-change a shared entry with a plain upsert), and a key appears once in the
-whole transaction. The scope resource must provide scope-snapshot
+upserted objects publish first, the scope switches in one store, and erases
+go last; their ids stay retiring for a grace period. An upsert of an object
+already referenced is refused (change a shared entry with a plain upsert).
+A key appears once in the whole transaction. The scope resource must provide scope-snapshot
 consistency whatever the transaction asks; the transaction's consistency
 applies to its plain operations. A record lists the plain operations' results,
 then each replacement's objects and its scope, in the order the calls were
@@ -211,6 +210,12 @@ locate it in the caller's terms (`OpFailure` `replacement`/`object`, Go
 `EraseScope` calls (-1 for a plain operation) and the object's place in it (-1
 for its scope, where a refused retirement is reported, naming the key). Both
 refuse `ReplaceScope` and `EraseScope` on a singleton before sending.
+
+To get an object's final values, pass an explicit object erase to
+`ReplaceScope` or `EraseScope`: set Go `ScopeObject.Erase` or C++
+`Transaction::Object::erase` and omit its value. `EraseScope` accepts only
+object erases. The erase result's `observed` bytes are in the applied record
+at the object's position above; automatic retirements do not return them.
 
 ## Desired state
 

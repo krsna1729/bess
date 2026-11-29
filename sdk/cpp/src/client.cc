@@ -959,11 +959,26 @@ Result<void> Transaction::ReplaceScope(const Resource &scope,
     return std::unexpected(MakeError(ErrorKind::kInvalidRequest,
                                      "cannot pack the scope key or value"));
   }
+  if (auto ok = PackScopeObjects(replacement, objects, false); !ok) {
+    return ok;
+  }
+  scopes_.push_back(std::move(replacement));
+  return {};
+}
+
+Result<void> Transaction::PackScopeObjects(pb::ScopeReplacement &replacement,
+                                           std::span<const Object> objects,
+                                           bool erase_only) {
   for (const Object &object : objects) {
     if (object.resource == nullptr || object.key == nullptr ||
-        object.value == nullptr) {
+        (object.value == nullptr) != object.erase) {
       return std::unexpected(MakeError(
-          ErrorKind::kInvalidRequest, "a scope object needs a resource, key and value"));
+          ErrorKind::kInvalidRequest,
+          "a scope object needs a resource, key and a value only for upsert"));
+    }
+    if (erase_only && !object.erase) {
+      return std::unexpected(MakeError(ErrorKind::kInvalidRequest,
+                                       "EraseScope takes only object erases"));
     }
     if (auto ok = Bind(*object.resource); !ok) {
       return ok;
@@ -978,25 +993,28 @@ Result<void> Transaction::ReplaceScope(const Resource &scope,
         !ok) {
       return ok;
     }
-    if (auto ok = CheckType(*object.resource, "value", *object.value,
-                            object.resource->value_type);
-        !ok) {
-      return ok;
+    if (!object.erase) {
+      if (auto ok = CheckType(*object.resource, "value", *object.value,
+                              object.resource->value_type);
+          !ok) {
+        return ok;
+      }
     }
     pb::TransactionOp *entry = replacement.add_objects();
     entry->set_resource(object.resource->name);
+    entry->set_erase(object.erase);
     if (!entry->mutable_key()->PackFrom(*object.key) ||
-        !entry->mutable_value()->PackFrom(*object.value)) {
+        (!object.erase && !entry->mutable_value()->PackFrom(*object.value))) {
       return std::unexpected(MakeError(ErrorKind::kInvalidRequest,
                                        "cannot pack a scope object"));
     }
   }
-  scopes_.push_back(std::move(replacement));
   return {};
 }
 
 Result<void> Transaction::EraseScope(const Resource &scope,
-                                     const google::protobuf::Message &key) {
+                                     const google::protobuf::Message &key,
+                                     std::span<const Object> objects) {
   if (auto ok = Bind(scope); !ok) {
     return ok;
   }
@@ -1015,6 +1033,9 @@ Result<void> Transaction::EraseScope(const Resource &scope,
   if (!op->mutable_key()->PackFrom(key)) {
     return std::unexpected(MakeError(ErrorKind::kInvalidRequest,
                                      "cannot pack the scope key"));
+  }
+  if (auto ok = PackScopeObjects(replacement, objects, true); !ok) {
+    return ok;
   }
   scopes_.push_back(std::move(replacement));
   return {};

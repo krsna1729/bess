@@ -1211,20 +1211,20 @@ func (t *Transaction) Set(r Resource, value proto.Message) error {
 	return nil
 }
 
-// ScopeObject is one entry a scope's new Version names: an upsert of Key ->
-// Value on a map resource.
+// ScopeObject is a map entry to upsert or erase in a scope replacement.
+// Set Erase and leave Value nil to return the entry's observed erase result.
 type ScopeObject struct {
 	Resource Resource
 	Key      proto.Message
 	Value    proto.Message
+	Erase    bool
 }
 
 // ReplaceScope replaces a whole scope (D-050's ReplaceScope, D-213): the new
 // Version (scope, key, value) and the entries it names. The objects, the
 // switch and the retirement of the old Version's entries the new one drops
-// are part of the transaction: all of it applies, or none. An object must be
-// new to readers: one the old Version (or anything else) already names is
-// refused, so change a shared entry with Upsert.
+// are part of the transaction: all of it applies, or none. An upserted object
+// must be new to readers; change a shared entry with a plain Upsert.
 func (t *Transaction) ReplaceScope(scope Resource, key, value proto.Message, objects ...ScopeObject) error {
 	if err := t.upsertable(scope); err != nil {
 		return err
@@ -1243,32 +1243,16 @@ func (t *Transaction) ReplaceScope(scope Resource, key, value proto.Message, obj
 	if err := pack(replacement.Scope.Value, value); err != nil {
 		return &InvalidRequestError{Message: err.Error()}
 	}
-	for _, object := range objects {
-		if err := t.upsertable(object.Resource); err != nil {
-			return err
-		}
-		if err := checkType(object.Resource, "key", object.Key, object.Resource.KeyType); err != nil {
-			return err
-		}
-		if err := checkType(object.Resource, "value", object.Value, object.Resource.ValueType); err != nil {
-			return err
-		}
-		entry := &pb.TransactionOp{Resource: object.Resource.Name, Key: new(anypb.Any), Value: new(anypb.Any)}
-		if err := pack(entry.Key, object.Key); err != nil {
-			return &InvalidRequestError{Message: err.Error()}
-		}
-		if err := pack(entry.Value, object.Value); err != nil {
-			return &InvalidRequestError{Message: err.Error()}
-		}
-		replacement.Objects = append(replacement.Objects, entry)
+	if err := t.packScopeObjects(replacement, objects, false); err != nil {
+		return err
 	}
 	t.scopes = append(t.scopes, replacement)
 	return nil
 }
 
 // EraseScope is the deletion form: erases the scope; its Version's entries
-// are retired.
-func (t *Transaction) EraseScope(scope Resource, key proto.Message) error {
+// are retired. Pass explicit object erases to read their observed results.
+func (t *Transaction) EraseScope(scope Resource, key proto.Message, objects ...ScopeObject) error {
 	if err := t.erasable(scope); err != nil {
 		return err
 	}
@@ -1279,7 +1263,56 @@ func (t *Transaction) EraseScope(scope Resource, key proto.Message) error {
 	if err := pack(op.Key, key); err != nil {
 		return &InvalidRequestError{Message: err.Error()}
 	}
-	t.scopes = append(t.scopes, &pb.ScopeReplacement{Scope: op})
+	replacement := &pb.ScopeReplacement{Scope: op}
+	if err := t.packScopeObjects(replacement, objects, true); err != nil {
+		return err
+	}
+	t.scopes = append(t.scopes, replacement)
+	return nil
+}
+
+func (t *Transaction) packScopeObjects(replacement *pb.ScopeReplacement, objects []ScopeObject, eraseOnly bool) error {
+	if len(objects) == 0 {
+		return nil
+	}
+	ops := make([]*pb.TransactionOp, 0, len(objects))
+	packed := make([]packedOp, len(objects))
+	for i, object := range objects {
+		var err error
+		if object.Erase {
+			if object.Value != nil {
+				return &InvalidRequestError{Message: "a scope object erase takes no value"}
+			}
+			err = t.erasable(object.Resource)
+		} else {
+			if eraseOnly {
+				return &InvalidRequestError{Message: "EraseScope takes only object erases"}
+			}
+			err = t.upsertable(object.Resource)
+		}
+		if err != nil {
+			return err
+		}
+		if err := checkType(object.Resource, "key", object.Key, object.Resource.KeyType); err != nil {
+			return err
+		}
+		entry := &packed[i]
+		if err := pack(&entry.key, object.Key); err != nil {
+			return &InvalidRequestError{Message: err.Error()}
+		}
+		entry.op.Resource, entry.op.Key, entry.op.Erase = object.Resource.Name, &entry.key, object.Erase
+		if !object.Erase {
+			if err := checkType(object.Resource, "value", object.Value, object.Resource.ValueType); err != nil {
+				return err
+			}
+			if err := pack(&entry.value, object.Value); err != nil {
+				return &InvalidRequestError{Message: err.Error()}
+			}
+			entry.op.Value = &entry.value
+		}
+		ops = append(ops, &entry.op)
+	}
+	replacement.Objects = ops
 	return nil
 }
 
@@ -1399,7 +1432,14 @@ type packedOp struct {
 }
 
 func checkType(r Resource, what string, m proto.Message, want string) error {
-	if got := string(m.ProtoReflect().Descriptor().FullName()); got != want {
+	if m == nil {
+		return &InvalidRequestError{Message: fmt.Sprintf("%s of %s must be %s, not nil", what, r.Name, want)}
+	}
+	msg := m.ProtoReflect()
+	if !msg.IsValid() {
+		return &InvalidRequestError{Message: fmt.Sprintf("%s of %s must be %s, not nil", what, r.Name, want)}
+	}
+	if got := string(msg.Descriptor().FullName()); got != want {
 		return &InvalidRequestError{Message: fmt.Sprintf("%s of %s must be %s, not %s", what, r.Name, want, got)}
 	}
 	return nil
