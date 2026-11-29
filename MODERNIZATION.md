@@ -227,7 +227,7 @@ and 5; hardware status in `docs/compatibility.md`.
 | M24 reference appliances | done: R1-R5 installed-tree (R4 driven over the control API); R1 also links without bessd. R4 is a reduced session datapath (downlink, `PdrLikeRule{ue_ip, action}`, linear scan): the session-compiler appliance for real is the roadmap's P1 row 7, the UPF slice in the upf repo, and it is **not** covered by this row | D-086, D-094, D-095 |
 | M25 observability | done: metrics, events, pressure, DPDK tracing; histograms wait for a consumer | D-076, D-084, D-089 |
 | M26 release | done: metadata, SBOM, tarball, .deb, image; signing blocked on keys | D-075, D-087 |
-| M27 control SDK | done: C++ and Go; Python is first-class per D-146 and its clean-room rebuild is in progress; desired state, black-box recovery tests, a controller migrated | D-082, D-088, D-146 |
+| M27 control SDK | C++, Go and Python; Python has a standalone CI wheel with live recovery coverage, scope builders and persistent transaction streams | D-082, D-088, D-146, D-210 |
 | Plugin unload (roadmap 28.4) | done | D-090 |
 
 Appendix J, audited item by item (2026-10-05): the one gap (plugin unload lifetime) is closed by D-090; the
@@ -8840,7 +8840,7 @@ consumer-driven (D-008, §31.3 item 2).
   after reservation and must roll back (`docs/benchmarking.md`).
   Production streaming is public: `Control.TransactionChannel`
   carries 1..64 independent transactions per frame over 1..64 persistent
-  streams, driven by the Go and C++ SDKs (D-210). The proto in
+  streams, driven by the Go, C++ and Python SDKs (D-210). The proto in
   `protobuf/tests/ingress_bench.proto` remains benchmark-only.
 - **G1.3 — `GetSystem` / `GetCapabilities`: PARTIAL.** `GetCapabilities` (version,
   RPCs, plugin API, classes, plugins, ports, resources) and `GetSchema` (every
@@ -11031,8 +11031,8 @@ drive the design.
 | # | priority | deliverable | removes from OMEC | non-UPF consumers | status |
 |---|---|---|---|---|---|
 | 1 | P0 | **G1.2b transaction engine and providers**: reserve/publish, dependency ordering, reference safety, retirement (D-021); ExactMatch, WildcardMatch, Router and Meter (D-022–D-024, D-032) | manual ordering, best-effort rollback | routers, firewalls, NAT | complete |
-| 2 | P0 | **G1.2c unary transaction RPC:** `ApplyTransaction`, `GetTransaction`, `ListTransactionResources`, `request_id`, generations and daemon epoch (D-025) | per-rule RPC orchestration and timeout ambiguity | any controller | unary path complete; persistent streams complete (Go, C++ SDKs); Python SDK rebuild in progress (D-146) |
-| 3 | P0 | **Scope-snapshot publication:** one pointer store selects a complete old or new immutable policy version | overlapping PDR/FAR/QER modification windows | route-set replace, firewall policy swap | `ScopeTable`/`ScopeResource` and `CONSISTENCY_SCOPE_SNAPSHOT` complete with two test applications (D-050); the reference vSwitch's policy root is a shipped consumer (D-197); `ReplaceScope` is complete through the engine, the RPC (`ApplyTransactionRequest.replace_scopes`) and the C++/Go SDKs (`ReplaceScope`/`EraseScope`) |
+| 2 | P0 | **G1.2c unary transaction RPC:** `ApplyTransaction`, `GetTransaction`, `ListTransactionResources`, `request_id`, generations and daemon epoch (D-025) | per-rule RPC orchestration and timeout ambiguity | any controller | unary and persistent streams complete (Go, C++ and Python SDKs) |
+| 3 | P0 | **Scope-snapshot publication:** one pointer store selects a complete old or new immutable policy version | overlapping PDR/FAR/QER modification windows | route-set replace, firewall policy swap | `ScopeTable`/`ScopeResource` and `CONSISTENCY_SCOPE_SNAPSHOT` complete with two test applications (D-050); the reference vSwitch's policy root is a shipped consumer (D-197); scope replacements and erases are available through the engine, RPC and all three SDKs |
 | 4 | P1 | **Generic session vertical slice** (D-032): ExactMatch → K5 Meter → Router, with the meter and next-hop ids in the rule's result record (D-172, D-174), programmed in one transaction | controller-side ordering/rollback | session policy, firewall/QoS/forwarding chains | basic in-process and live-daemon slice complete; the full-chain live gate is complete through `live_transaction_bench --chain session` (5.97-6.01 Mpps at the 0.50 hit fraction; every injected transaction -- a valid rule upsert plus a rule naming a missing meter, refused by the reference check after both were reserved -- rejected and its upsert rolled back, 0 leaked; `docs/benchmarking.md`, 2026-11-28) |
 | 5 | P0 | **External plugin package** (`bess-dev`) with an explicit header contract | vendored BESS fork | out-of-tree module authors | curated 51-header source API and installed-plugin checks complete (D-037, D-041); no C++ ABI promise |
 | 6 | P1 | **K3.8 range backend** (arbitrary source/destination ranges and precedence), differential against scalar reference | Go ternary expansion and Cartesian products | ACL, firewall rules | complete (D-038) |
@@ -11218,7 +11218,7 @@ WildcardMatch lookups on small tables are +15..+31% (§31.3 item 1).
      deleted.
    **Pending:**
    `GetSystem` (G1.3). Done since 2026-10-01: the shipped scope consumer
-   (D-197); production streaming (Go and C++ SDKs over
+   (D-197); production streaming (Go, C++ and Python SDKs over
    `Control.TransactionChannel`); G1.4 stats/events on the shipped surfaces
    (`WatchEvents`/`EventHub`, `WatchCounters`, D-210 final values; D-211); the
    C++ SDK and bessctl (G1.6, G1.7; legacy commands pending).
