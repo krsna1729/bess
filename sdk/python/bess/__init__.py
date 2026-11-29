@@ -27,9 +27,11 @@ from .client import (
     Applied,
     Client,
     CounterCrossing,
+    Encoded,
     PipelineSnapshot,
     PipelineVersion,
     RetryPolicy,
+    ScopeObject,
     Transaction,
 )
 from .errors import (
@@ -54,6 +56,7 @@ __all__ = [
     "Client",
     "ConflictError",
     "CounterCrossing",
+    "Encoded",
     "DaemonRestartedError",
     "Error",
     "GapError",
@@ -63,6 +66,7 @@ __all__ = [
     "PipelineSnapshot",
     "PipelineVersion",
     "RejectedError",
+    "ScopeObject",
     "RetryPolicy",
     "StaleResourceError",
     "Transaction",
