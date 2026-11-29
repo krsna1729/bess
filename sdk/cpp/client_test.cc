@@ -435,7 +435,10 @@ TEST(SdkClient, ReplaceScopePacksTheScopeAndItsObjects) {
   pb::GetTransactionRequest key;
   key.set_request_id("k");
   pb::ListTransactionResourcesRequest value;
-  const Transaction::Object objects[] = {{&*r, &key, &value}};
+  pb::GetTransactionRequest old;
+  old.set_request_id("old");
+  const Transaction::Object objects[] = {{&*r, &key, &value},
+                                         {&*r, &old, nullptr, true}};
   Transaction tx = h.c->NewTransaction();
   ASSERT_TRUE(tx.ReplaceScope(*r, key, value, objects));
   ASSERT_TRUE(tx.Commit());
@@ -447,9 +450,16 @@ TEST(SdkClient, ReplaceScopePacksTheScopeAndItsObjects) {
   EXPECT_FALSE(replacement.scope().erase());
   EXPECT_EQ(replacement.scope().key().type_url(),
             "type.googleapis.com/" + kKeyType);
-  ASSERT_EQ(replacement.objects_size(), 1);
+  ASSERT_EQ(replacement.objects_size(), 2);
   EXPECT_EQ(replacement.objects(0).resource(), kResource);
   EXPECT_FALSE(replacement.objects(0).erase());
+  const auto &erased = replacement.objects(1);
+  EXPECT_EQ(erased.resource(), kResource);
+  EXPECT_TRUE(erased.erase());
+  EXPECT_FALSE(erased.has_value());
+  pb::GetTransactionRequest decoded;
+  ASSERT_TRUE(erased.key().UnpackTo(&decoded));
+  EXPECT_EQ(decoded.request_id(), "old");
 }
 
 TEST(SdkClient, EraseScopePacksAnEraseOfTheScopeAlone) {
@@ -471,6 +481,38 @@ TEST(SdkClient, EraseScopePacksAnEraseOfTheScopeAlone) {
   EXPECT_TRUE(replacement.scope().erase());
   EXPECT_FALSE(replacement.scope().has_value());
   EXPECT_EQ(replacement.objects_size(), 0);
+}
+
+TEST(SdkClient, EraseScopeCanEraseAnObjectExplicitly) {
+  Harness h(4);
+  h.f->applies = {Answer(kApplied, 1)};
+  auto r = h.c->Resource(kResource);
+  ASSERT_TRUE(r);
+  pb::GetTransactionRequest key, object;
+  key.set_request_id("scope");
+  object.set_request_id("counter");
+  Transaction tx = h.c->NewTransaction();
+  const Transaction::Object invalid[] = {{&*r, nullptr, nullptr, true}};
+  const auto refused = tx.EraseScope(*r, key, invalid);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().kind, ErrorKind::kInvalidRequest);
+  const Transaction::Object objects[] = {{&*r, &object, nullptr, true}};
+  ASSERT_TRUE(tx.EraseScope(*r, key, objects));
+  ASSERT_TRUE(tx.Commit());
+  ASSERT_EQ(h.f->sent.size(), 1u);
+  const auto &req = h.f->sent[0];
+  EXPECT_EQ(req.ops_size(), 0);
+  ASSERT_EQ(req.replace_scopes_size(), 1);
+  const auto &replacement = req.replace_scopes(0);
+  EXPECT_TRUE(replacement.scope().erase());
+  ASSERT_EQ(replacement.objects_size(), 1);
+  const auto &op = replacement.objects(0);
+  EXPECT_EQ(op.resource(), kResource);
+  EXPECT_TRUE(op.erase());
+  EXPECT_FALSE(op.has_value());
+  pb::GetTransactionRequest decoded;
+  ASSERT_TRUE(op.key().UnpackTo(&decoded));
+  EXPECT_EQ(decoded.request_id(), "counter");
 }
 
 // A singleton has no scopes: both calls refuse it, and nothing is sent.

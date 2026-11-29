@@ -358,9 +358,12 @@ func TestReplaceScopePacksTheScopeAndItsObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := &pb.GetTransactionRequest{RequestId: "k"}
+	eraseKey := &pb.GetTransactionRequest{RequestId: "old"}
 	value := &pb.ListTransactionResourcesRequest{}
 	tx := h.c.Transaction()
-	if err := tx.ReplaceScope(r, key, value, ScopeObject{Resource: r, Key: key, Value: value}); err != nil {
+	if err := tx.ReplaceScope(r, key, value,
+		ScopeObject{Resource: r, Key: key, Value: value},
+		ScopeObject{Resource: r, Key: eraseKey, Erase: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Commit(ctx); err != nil {
@@ -377,9 +380,11 @@ func TestReplaceScopePacksTheScopeAndItsObjects(t *testing.T) {
 	if replacement.Scope == nil || replacement.Scope.Resource != resource || replacement.Scope.Erase {
 		t.Fatalf("scope %+v", replacement.Scope)
 	}
-	if len(replacement.Objects) != 1 || replacement.Objects[0].Resource != resource {
+	if len(replacement.Objects) != 2 || replacement.Objects[0].Resource != resource ||
+		replacement.Objects[0].GetErase() || replacement.Objects[0].GetValue() == nil {
 		t.Fatalf("objects %+v", replacement.Objects)
 	}
+	checkScopeObjectErase(t, replacement.Objects[1], eraseKey)
 	if replacement.Scope.Key.GetTypeUrl() != "type.googleapis.com/"+keyType {
 		t.Fatalf("scope key type %q", replacement.Scope.Key.GetTypeUrl())
 	}
@@ -407,6 +412,48 @@ func TestEraseScopePacksAnEraseOfTheScopeAlone(t *testing.T) {
 	if replacement.Scope.GetResource() != resource || !replacement.Scope.GetErase() ||
 		replacement.Scope.GetValue() != nil || len(replacement.Objects) != 0 {
 		t.Fatalf("replacement %+v", replacement)
+	}
+}
+
+func TestEraseScopeCanEraseAnObjectExplicitly(t *testing.T) {
+	h := newHarness(&fake{applies: []step{answer(applied, 1)}}, 4)
+	ctx := context.Background()
+	r, err := h.c.Resource(ctx, resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := &pb.GetTransactionRequest{RequestId: "scope"}
+	object := &pb.GetTransactionRequest{RequestId: "counter"}
+	value := &pb.ListTransactionResourcesRequest{}
+	tx := h.c.Transaction()
+	as[*InvalidRequestError](t, tx.ReplaceScope(r, nil, value))
+	as[*InvalidRequestError](t, tx.ReplaceScope(r, key, nil))
+	as[*InvalidRequestError](t, tx.ReplaceScope(r, key, value, ScopeObject{Resource: r, Key: object}))
+	as[*InvalidRequestError](t, tx.EraseScope(r, key, ScopeObject{Resource: r, Erase: true}))
+	as[*InvalidRequestError](t, tx.EraseScope(r, key, ScopeObject{Resource: r, Key: object, Value: value, Erase: true}))
+	if err := tx.EraseScope(r, key, ScopeObject{Resource: r, Key: object, Erase: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	req := h.f.sent[0]
+	if len(req.GetOps()) != 0 || len(req.GetReplaceScopes()) != 1 {
+		t.Fatalf("unexpected request: %v", req)
+	}
+	replacement := req.GetReplaceScopes()[0]
+	if !replacement.GetScope().GetErase() || len(replacement.GetObjects()) != 1 {
+		t.Fatalf("unexpected replacement: %v", replacement)
+	}
+	checkScopeObjectErase(t, replacement.GetObjects()[0], object)
+}
+
+func checkScopeObjectErase(t *testing.T, op *pb.TransactionOp, want *pb.GetTransactionRequest) {
+	t.Helper()
+	var key pb.GetTransactionRequest
+	if op.GetResource() != resource || !op.GetErase() || op.GetValue() != nil ||
+		op.GetKey() == nil || op.GetKey().UnmarshalTo(&key) != nil || key.GetRequestId() != want.GetRequestId() {
+		t.Fatalf("explicit object erase: %v, want key %v and no value", op, want)
 	}
 }
 
