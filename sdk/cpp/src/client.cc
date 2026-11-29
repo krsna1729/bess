@@ -3,8 +3,10 @@
 #include "bess/sdk/client.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <format>
+#include <limits>
 #include <random>
 #include <stop_token>
 #include <thread>
@@ -429,6 +431,45 @@ Result<void> Client::WatchEvents(
   return {};
 }
 
+Result<void> Client::WatchCounters(
+    std::string_view module, uint64_t from, uint64_t epoch,
+    const std::function<bool(const CounterCrossing &)> &on_crossing, std::stop_token stop) {
+  static constexpr char kThreshold[] = "bess.counter_threshold";
+  std::optional<Error> failure;
+  auto watched = WatchEvents(from, epoch, {kThreshold}, [&](const pb::Event &e) {
+    if (e.type() == "bess.gap") {
+      failure = MakeError(ErrorKind::kGap, "counter watch crossed an event log gap");
+      failure->gap_from = e.gap_from();
+      failure->gap_to = e.gap_to();
+      return false;
+    }
+    if (e.type() != kThreshold || e.source() != module) {
+      return true;
+    }
+    auto field = [&](const char *name, uint64_t *value) {
+      const auto it = e.fields().find(name);
+      if (it == e.fields().end()) return false;
+      const auto &text = it->second;
+      const auto *end = text.data() + text.size();
+      const auto [ptr, ec] = std::from_chars(text.data(), end, *value);
+      return ec == std::errc{} && ptr == end;
+    };
+    CounterCrossing crossing{.source = e.source(), .sequence = e.sequence(), .time_ns = e.time_ns()};
+    uint64_t worker = 0;
+    if (!field("key", &crossing.key) || !field("value", &crossing.value) ||
+        !field("limit", &crossing.limit) ||
+        (e.fields().contains("worker") &&
+         (!field("worker", &worker) || worker > std::numeric_limits<int32_t>::max()))) {
+      failure = MakeError(ErrorKind::kInvalidRequest, "malformed counter crossing from " + e.source());
+      return false;
+    }
+    if (e.fields().contains("worker")) crossing.worker = static_cast<int32_t>(worker);
+    return on_crossing(crossing);
+  }, std::move(stop));
+  if (failure) return std::unexpected(std::move(*failure));
+  return watched;
+}
+
 // -- desired state --------------------------------------------------------------
 
 // A desired-state RPC. An answered refusal carries an ErrorDetail: CONFLICT
@@ -498,6 +539,55 @@ Result<PipelineSnapshot> Client::Pipeline(const PipelineQuery &query) {
                           .version = version,
                           .metadata = r->metadata(),
                           .workers = {r->workers().begin(), r->workers().end()}};
+}
+
+Result<void> Client::ReadResource(const pb::ReadResourceRequest &request,
+                                  const std::function<bool(const pb::ResourcePage &)> &on_page,
+                                  const std::stop_token &stop) {
+  if (stop.stop_requested()) return {};
+  auto stream = transport_->ReadResource(AttemptDeadline(), request);
+  if (!stream) {
+    return std::unexpected(MakeError(ErrorKind::kInvalidRequest, "ReadResource is not supported"));
+  }
+  std::stop_callback cancel(stop, [&] { stream->Cancel(); });
+  pb::ResourcePage page;
+  while (stream->Read(&page)) {
+    ObserveEpoch(page.daemon_epoch());
+    if (!on_page(page)) {
+      stream->Cancel();
+      Trailers ignored;
+      (void)stream->Finish(&ignored);
+      return {};
+    }
+  }
+  Trailers trailers;
+  const auto status = stream->Finish(&trailers);
+  if (status.ok() || stop.stop_requested()) return {};
+  if (NoAnswer(status, trailers)) return std::unexpected(TransportFailure(status.error_code()));
+  return std::unexpected(Translate(status, trailers));
+}
+
+Result<pb::ResetResourcesResponse> Client::ResetResources(pb::ResetResourcesRequest request) {
+  if (!request.daemon_epoch()) {
+    auto epoch = KnownEpoch();
+    if (!epoch) return std::unexpected(std::move(epoch.error()));
+    request.set_daemon_epoch(*epoch);
+  }
+  auto response = PipelineCall<pb::ResetResourcesResponse>(
+      [&](Deadline d, auto *out, Trailers *t) { return transport_->ResetResources(d, request, out, t); },
+      false, {}, request.daemon_epoch());
+  if (response) {
+    if (auto checked = CheckEpoch(response->daemon_epoch(), request.daemon_epoch()); !checked) {
+      return std::unexpected(std::move(checked.error()));
+    }
+  }
+  return response;
+}
+
+Result<pb::GetResourceStatusResponse> Client::ResourceStatus() {
+  return Unary<pb::GetResourceStatusResponse>([&](Deadline d, auto *out, Trailers *t) {
+    return transport_->GetResourceStatus(d, pb::GetResourceStatusRequest(), out, t);
+  });
 }
 
 Result<PipelineValidation> Client::ValidatePipeline(const pb::Pipeline &p) {
@@ -889,6 +979,37 @@ Result<void> Transaction::UpsertEncoded(const Resource &r, std::string_view key,
   op.mutable_value()->set_type_url("type.googleapis.com/" + r.value_type);
   op.mutable_value()->set_value(value.data(), value.size());
   ops_.push_back(std::move(op));
+  return {};
+}
+
+Result<void> Transaction::EraseEncoded(const Resource &r, std::string_view key) {
+  if (auto ok = Bind(r); !ok) {
+    return ok;
+  }
+  if (r.kind == pb::TransactionResource::KIND_SINGLETON) {
+    return std::unexpected(MakeError(
+        ErrorKind::kInvalidRequest, "resource \"" + r.name + "\" is a singleton: it is set, not erased"));
+  }
+  auto &op = ops_.emplace_back();
+  op.set_resource(r.name);
+  op.set_erase(true);
+  op.mutable_key()->set_type_url("type.googleapis.com/" + r.key_type);
+  op.mutable_key()->set_value(key.data(), key.size());
+  return {};
+}
+
+Result<void> Transaction::SetEncoded(const Resource &r, std::string_view value) {
+  if (auto ok = Bind(r); !ok) {
+    return ok;
+  }
+  if (r.kind != pb::TransactionResource::KIND_SINGLETON) {
+    return std::unexpected(MakeError(
+        ErrorKind::kInvalidRequest, "resource \"" + r.name + "\" is a map: Upsert its entries"));
+  }
+  auto &op = ops_.emplace_back();
+  op.set_resource(r.name);
+  op.mutable_value()->set_type_url("type.googleapis.com/" + r.value_type);
+  op.mutable_value()->set_value(value.data(), value.size());
   return {};
 }
 

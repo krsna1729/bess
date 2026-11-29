@@ -64,6 +64,8 @@ std::string KindName(ErrorKind kind) {
       return "stale_resource";
     case ErrorKind::kCancelled:
       return "cancelled";
+    case ErrorKind::kGap:
+      return "gap";
   }
   return "unknown";
 }
@@ -285,6 +287,54 @@ class Runner {
     }
     if (what == "action") {
       return DoAction(s, want_error);
+    }
+    const auto name = Var(Str(s, "name"));
+    if (what == "resource_pages") {
+      v2::ReadResourceRequest request;
+      request.set_resource(name);
+      request.set_max_entries(1);
+      int entries = 0;
+      std::optional<std::pair<uint64_t, uint64_t>> snapshot;
+      bool valid = true;
+      auto read = client_.ReadResource(request, [&](const v2::ResourcePage &p) {
+        const auto version = std::pair{p.daemon_epoch(), p.resource_generation()};
+        valid = p.resource() == name && p.entries_size() <= 1 && (!snapshot || *snapshot == version);
+        snapshot = version;
+        entries += p.entries_size();
+        return valid;
+      });
+      if (!read) return Expect(&read.error(), want_error, what);
+      if (!valid || entries != Field(s, "want_entries")->number_value()) {
+        return "incorrect page count or inconsistent resource snapshot";
+      }
+      return std::nullopt;
+    }
+    if (what == "resource_reset") {
+      v2::ResetResourcesRequest request;
+      request.add_resources(name);
+      if (Field(s, "at_version_of")) {
+        const auto &version = pipes_.at(Str(s, "at_version_of")).version;
+        if (!version.resource_generation) return "reset guard has no resource generation";
+        request.set_daemon_epoch(version.daemon_epoch);
+        request.set_expected_resource_generation(*version.resource_generation);
+      }
+      auto reset = client_.ResetResources(std::move(request));
+      if (Outcome failed = Expect(reset ? nullptr : &reset.error(), want_error, what)) return failed;
+      if (reset && reset->removed() != static_cast<uint64_t>(Field(s, "want_removed")->number_value())) {
+        return "wrong resource reset count";
+      }
+      return std::nullopt;
+    }
+    if (what == "resource_status") {
+      auto status = client_.ResourceStatus();
+      if (!status) return Expect(&status.error(), want_error, what);
+      for (const auto &row : status->resources()) {
+        if (row.name() == name &&
+            row.live() == static_cast<uint64_t>(Field(s, "want_entries")->number_value())) {
+          return std::nullopt;
+        }
+      }
+      return "wrong resource occupancy for " + name;
     }
     return "unknown step '" + what + "'";
   }

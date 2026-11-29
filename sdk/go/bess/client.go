@@ -319,6 +319,10 @@ func (t grpcTransport) pipeline(ctx context.Context, in proto.Message) (proto.Me
 		r, err = t.c.PlanPipeline(ctx, req, grpc.Trailer(&md))
 	case *pb.ApplyPipelineRequest:
 		r, err = t.c.ApplyPipeline(ctx, req, grpc.Trailer(&md))
+	case *pb.ResetResourcesRequest:
+		r, err = t.c.ResetResources(ctx, req, grpc.Trailer(&md))
+	case *pb.GetResourceStatusRequest:
+		r, err = t.c.GetResourceStatus(ctx, req, grpc.Trailer(&md))
 	default:
 		return nil, nil, fmt.Errorf("bess: not a pipeline request: %T", in)
 	}
@@ -649,6 +653,7 @@ type PipelineSnapshot struct {
 	Pipeline *pb.Pipeline
 	Version  PipelineVersion
 	Workers  []*pb.WorkerPlacement
+	Metadata *pb.MetadataReport
 }
 
 // PipelineQuery selects what Pipeline reads besides the topology (D-129).
@@ -663,10 +668,13 @@ func WithResources(names ...string) PipelineQuery {
 	}
 }
 
-// Control is the generated control client, for the calls this package has no
-// wrapper for (ReadResource's pages, ResetResources). It is nil on a Client
-// built by the package's tests from a fake transport. A mutating call must
-// name the daemon epoch it was built under; the wrappers here set it for you.
+// WithMetadata includes the metadata report from the last pipeline resolution.
+func WithMetadata() PipelineQuery {
+	return func(r *pb.GetPipelineRequest) { r.IncludeMetadata = true }
+}
+
+// Control returns the generated control client for callers that need raw gRPC
+// options. It is nil on a Client built by this package's tests with a fake.
 func (c *Client) Control() pb.ControlClient { return c.control }
 
 // Pipeline is the active pipeline as desired state.
@@ -689,6 +697,7 @@ func (c *Client) Pipeline(ctx context.Context, query ...PipelineQuery) (Pipeline
 		Pipeline: g.GetPipeline(),
 		Version:  v,
 		Workers:  g.GetWorkers(),
+		Metadata: g.GetMetadata(),
 	}, nil
 }
 
@@ -1060,6 +1069,39 @@ func (b *PipelineBuilder) Remove(name string) *PipelineBuilder {
 	b.p.Tasks = slices.DeleteFunc(b.p.Tasks, func(t *pb.TaskPlacement) bool {
 		return t.GetModule() == name || t.GetParent() == name
 	})
+	b.p.Resources = slices.DeleteFunc(b.p.Resources, func(r *pb.ResourceContents) bool {
+		return strings.HasPrefix(r.GetName(), name+"/")
+	})
+	return b
+}
+
+func (b *PipelineBuilder) listed(name string) *pb.ResourceContents {
+	for _, r := range b.p.Resources {
+		if r.GetName() == name {
+			return r
+		}
+	}
+	r := &pb.ResourceContents{Name: name}
+	b.p.Resources = append(b.p.Resources, r)
+	return r
+}
+
+// Resource lists a resource so an apply converges its contents, even if empty.
+func (b *PipelineBuilder) Resource(name string) *PipelineBuilder {
+	b.listed(name)
+	return b
+}
+
+// Entry adds a keyed entry to the manifest's resource contents.
+func (b *PipelineBuilder) Entry(name string, key, value proto.Message) *PipelineBuilder {
+	r := b.listed(name)
+	r.Entries = append(r.Entries, &pb.ResourceEntry{Key: b.pack(key), Value: b.pack(value)})
+	return b
+}
+
+// Setting replaces the singleton's desired value.
+func (b *PipelineBuilder) Setting(name string, value proto.Message) *PipelineBuilder {
+	b.listed(name).Entries = []*pb.ResourceEntry{{Value: b.pack(value)}}
 	return b
 }
 

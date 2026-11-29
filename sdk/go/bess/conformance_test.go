@@ -242,6 +242,50 @@ func (r *runner) step(s spec) error {
 		return r.pipeline(s, wantError)
 	case "action":
 		return r.action(s, wantError)
+	case "resource_pages":
+		name := r.vary(s.str("name"))
+		var entries int
+		var epoch, generation uint64
+		valid := true
+		err := r.client.ReadResource(r.ctx, &pb.ReadResourceRequest{Resource: name, MaxEntries: 1},
+			func(p *pb.ResourcePage) bool {
+				valid = p.GetResource() == name && len(p.GetEntries()) <= 1 &&
+					(epoch == 0 || (p.GetDaemonEpoch() == epoch && p.GetResourceGeneration() == generation))
+				epoch, generation = p.GetDaemonEpoch(), p.GetResourceGeneration()
+				entries += len(p.GetEntries())
+				return valid
+			})
+		if err != nil {
+			return err
+		}
+		if !valid || entries != int(s.num("want_entries")) {
+			return errors.New("incorrect page count or inconsistent resource snapshot")
+		}
+	case "resource_reset":
+		req := &pb.ResetResourcesRequest{Resources: []string{r.vary(s.str("name"))}}
+		if s.has("at_version_of") {
+			version := r.pipes[s.str("at_version_of")].version
+			req.DaemonEpoch, req.ExpectedResourceGeneration = version.DaemonEpoch, version.ResourceGeneration
+		}
+		reset, err := r.client.ResetResources(r.ctx, req)
+		if err := expect(err, wantError, what); err != nil || wantError != "" {
+			return err
+		}
+		if reset.GetRemoved() != uint64(s.num("want_removed")) {
+			return fmt.Errorf("removed %d entries", reset.GetRemoved())
+		}
+	case "resource_status":
+		result, err := r.client.ResourceStatus(r.ctx)
+		if err != nil {
+			return err
+		}
+		name := r.vary(s.str("name"))
+		for _, row := range result.GetResources() {
+			if row.GetName() == name && row.GetLive() == uint64(s.num("want_entries")) {
+				return nil
+			}
+		}
+		return fmt.Errorf("wrong resource occupancy for %s", name)
 	default:
 		return fmt.Errorf("unknown step '%s'", what)
 	}

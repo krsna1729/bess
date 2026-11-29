@@ -416,6 +416,36 @@ TEST(SdkClient, EncodedUpsertsRespectResourceShapeAndEpoch) {
   EXPECT_EQ(KindOf(tx.UpsertEncoded(other_epoch, {}, {})), ErrorKind::kStaleResource);
 }
 
+TEST(SdkClient, EncodedEraseAndSetMatchMessageOperations) {
+  Harness h(1);
+  h.f->applies = {Answer(kApplied, 1), Answer(kApplied, 1)};
+  auto map = h.c->Resource(kResource);
+  ASSERT_TRUE(map);
+  auto singleton = *map;
+  singleton.name = "source/settings";
+  singleton.kind = pb::TransactionResource::KIND_SINGLETON;
+  pb::GetTransactionRequest key;
+  key.set_request_id("key");
+  pb::ListTransactionResourcesRequest value;
+
+  auto plain = h.c->NewTransaction();
+  ASSERT_TRUE(plain.Erase(*map, key));
+  ASSERT_TRUE(plain.Set(singleton, value));
+  ASSERT_TRUE(plain.Commit());
+
+  auto encoded = h.c->NewTransaction();
+  EXPECT_EQ(KindOf(encoded.SetEncoded(*map, {})), ErrorKind::kInvalidRequest);
+  EXPECT_EQ(KindOf(encoded.EraseEncoded(singleton, {})), ErrorKind::kInvalidRequest);
+  ASSERT_TRUE(encoded.EraseEncoded(*map, key.SerializeAsString()));
+  ASSERT_TRUE(encoded.SetEncoded(singleton, {}));
+  ASSERT_TRUE(encoded.Commit());
+  ASSERT_EQ(h.f->sent.size(), 2u);
+  ASSERT_EQ(h.f->sent[1].ops_size(), 2);
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ(h.f->sent[1].ops(i).SerializeAsString(), h.f->sent[0].ops(i).SerializeAsString());
+  }
+}
+
 TEST(SdkClient, Applied) {
   Harness h(4);
   h.f->applies = {Answer(kApplied, 1)};
@@ -838,6 +868,42 @@ pb::Event Ev(std::string type, uint64_t seq, uint64_t epoch) {
   e.set_sequence(seq);
   e.set_daemon_epoch(epoch);
   return e;
+}
+
+TEST(SdkClient, CounterWatchParsesTheNamedModuleAndReportsGaps) {
+  Harness h(1);
+  auto crossing = Ev("bess.counter_threshold", 6, 1);
+  crossing.set_source("usage");
+  auto *fields = crossing.mutable_fields();
+  (*fields)["key"] = "7";
+  (*fields)["value"] = "100";
+  (*fields)["limit"] = "100";
+  (*fields)["worker"] = "3";
+  auto other = crossing;
+  other.set_source("other");
+  auto gap = Ev("bess.gap", 0, 1);
+  gap.set_gap_from(7);
+  gap.set_gap_to(9);
+  h.f->streams = {{other, crossing, gap}};
+  std::vector<uint64_t> keys;
+  auto result = h.c->WatchCounters("usage", 5, 1, [&](const bess::sdk::CounterCrossing &e) {
+    keys.push_back(e.key);
+    EXPECT_EQ(e.worker, 3);
+    EXPECT_EQ(e.value, 100u);
+    EXPECT_EQ(e.limit, 100u);
+    return true;
+  });
+  EXPECT_EQ(keys, std::vector<uint64_t>{7});
+  ASSERT_EQ(KindOf(result), ErrorKind::kGap);
+  EXPECT_EQ(result.error().gap_from, 7u);
+  EXPECT_EQ(result.error().gap_to, 9u);
+
+  (*crossing.mutable_fields())["worker"] = "2147483648";
+  h.f->streams = {{crossing}};
+  EXPECT_EQ(KindOf(h.c->WatchCounters("usage", 5, 1, [](const auto &) {
+    ADD_FAILURE() << "malformed crossing was delivered";
+    return false;
+  })), ErrorKind::kInvalidRequest);
 }
 
 TEST(SdkClient, WatchEventsResumesAfterTheLastEventAndReportsARestart) {

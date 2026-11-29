@@ -53,8 +53,8 @@ external controllers such as the UPF; the C++ SDK is the one the C++ bessctl
 **Counter watches.** A module that watches its own counters keeps the limits as
 one of its resources (the sample plugin's usage report keeps `<name>/quotas`),
 so arming one is a transaction like any other, and the crossings come back on
-the event stream. The Go and Python SDKs narrow that stream for you:
-`WatchCounters` and `watch_counters(module)` ask for the
+the event stream. C++, Go and Python provide `WatchCounters` or
+`watch_counters`, which narrow and optionally resume the stream for the
 `bess.counter_threshold` events one module reported and parse their fields into
 numbers, so a controller need not know the event's shape (`docs/plugin-api.md`
 states it). A crossing whose fields do not parse ends the watch with an error
@@ -68,7 +68,7 @@ Go `UpsertEncoded`, `SetEncoded` and `EraseEncoded` accept `bess.Encoded`
 protobuf wire bytes. Keep them immutable until Commit returns **and between
 retries of that transaction**. The stream driver takes its own encoded snapshot
 before asynchronous use, so a cancelled caller can reuse its inputs after return.
-C++ `Transaction::UpsertEncoded` copies key/value bytes into the transaction.
+C++ `UpsertEncoded`, `SetEncoded` and `EraseEncoded` copy bytes into the transaction.
 Python supports `upsert_encoded`, `set_encoded` and `erase_encoded` with
 `bess.Encoded` immutable bytes. All three use discovered resource types;
 malformed input is rejected atomically. Ordinary message operations remain
@@ -812,26 +812,55 @@ live gate, D-139) applies its pipeline as desired state and drives its rules
 as SDK transactions; it reads the gate counters and busy answers from the
 daemon's metrics.
 
+The three SDKs expose the same resource, pipeline, transaction, event and
+administration capabilities. This includes paged `ReadResource`, guarded
+`ResetResources`, resource occupancy and memory status, metadata and worker
+placement in pipeline snapshots, and desired-state entries and singleton
+settings. A lost transaction acknowledgement is resolved by request ID
+before resending; resource handles are bound to the daemon epoch.
+
+Parity does not require identical signatures or identical client internals:
+Go can coalesce queued transactions into a frame; the C++ and Python SDKs
+currently send one transaction per frame. Each transaction retains the same
+atomicity and recovery rules regardless of framing.
+
+### Parity gate
+
+`sdk/conformance/parity.tsv` maps every v2 Control and Admin RPC and every
+public facade method on `Client`, `Transaction` and `PipelineBuilder` to
+the same capability in all three SDKs. It also tracks Go's exported package
+functions. CI rejects unlisted RPCs and methods, missing entry points,
+and references to shared cases that no longer exist.
+
+When adding or changing behavior, update all three SDKs and put the
+consumer-visible contract in `sdk/conformance/cases.json`. Map the capability
+to its shared test step. If an SDK intentionally differs, mark it `-` and
+explain why. If the shared fixture cannot exercise the capability, explain
+that too. CI requires those justifications and review checks whether they
+are sufficient. Method inventory does not prove behavioral equivalence;
+the shared live tests are the behavioral check.
+
+See [the SDK comparison benchmark](benchmarking.md#matched-c-go-and-python-sdk-comparison)
+for build/pack, unary, single-transaction streams and Go coalescing.
+
 ### Conformance suite
 
-`sdk/conformance/cases.json` is run, case by case, by each SDK's driver against
-one live bessd (D-104), so the SDKs cannot drift: `sdk/cpp/conformance.cc`
-(`sdk_cpp_conformance`) and `sdk/go/bess/conformance_test.go`
-(`go test -tags live -run TestConformance`, one subtest per case).
-`tests/live/conformance_test.cc` creates an ExactMatch, runs both drivers
-(`$BESS_GO` or `go`; `BESS_SKIP_GO=1` skips Go), requires every case to pass
-in each, and checks that the rule each left behind steers packets. A behaviour
-both SDKs must share is a case there, not a test in one SDK.
+All three SDKs run `sdk/conformance/cases.json` against a live daemon.
+`tests/live/conformance_test.cc` runs the C++ and Go drivers and checks that
+the rule each left behind steers packets (`$BESS_GO` or `go`; `BESS_SKIP_GO=1`
+skips Go). The GCC lane runs the Python driver via `sdk/python/tests/live_client.py`
+using the standalone wheel. Add a shared case for common behavior rather than
+relying on a test in one SDK.
 
 A driver gets the daemon's address, the resource name (`$resource` in the
 cases; `$module` is its module, the part before `/`, and `$module/<table>`
 that module's other resources) and the cases. It builds every message from
 the daemon's `GetSchema` descriptors and protobuf JSON, as a client without
 generated code would.
-Cases run in order, each with its own labels; a case fails at its first failing
-step. Error kinds are named alike in both drivers: `invalid_request`,
-`conflict`, `rejected`, `busy`, `transport`, `pipeline_conflict`,
-`daemon_restarted`, `stale_resource`, `cancelled`. Every step has `"do"`; a
+Cases run in order, each with its own labels. Error kinds are named alike:
+`invalid_request`, `conflict`, `rejected`, `busy`, `transport`,
+`pipeline_conflict`, `daemon_restarted`, `stale_resource`, `cancelled`.
+Every step has `"do"`; a
 step with `"want_error"` passes only if it fails with that kind, otherwise only
 if it succeeds.
 
@@ -848,6 +877,9 @@ if it succeeds.
 | `transaction_status` | `of` or `request_id`, `want_known`, `want_outcome` | `GetTransaction` of commit `of`'s request id, or `request_id` |
 | `pipeline` | `base`, `with_resources`, `want_resources`, `add`, `chain`, `remove`, `resources`, `plan`, `want_plan_version_of`, `want_changes`, `at_version_of`, `want_generation_of`, `want_resource_ops`, `want_resource_generation_of`, `as` | below |
 | `action` | `module`, `action`, `arg`, `class` or `arg_type`, `want_answer` | `InvokeAction` (D-129) with `arg` (protobuf JSON) in `arg_type`, else in the argument type `class`'s schema gives the action (`ModuleClassSchema.actions`); the result, in protobuf JSON with the .proto field names, has the fields of `want_answer` with those values. A name the schema lists no action for (a command that went with the legacy service, D-140) takes its argument type from `arg_type`, since nothing else gives it |
+| `resource_pages` | `name`, `want_entries` | all entries across bounded pages from one epoch and resource generation |
+| `resource_reset` | `name`, `at_version_of`, `want_removed` | guard mass erase by the resource snapshot version and check the removed count |
+| `resource_status` | `name`, `want_entries` | table occupancy equals the expected number of live entries |
 
 **commit.** Each op is `{"op": "upsert", "key": {...}, "value": {...}}` or
 `{"op": "erase", "key": {...}}` in the resource's key and value types;
@@ -894,5 +926,3 @@ resources).
 - Resource capability and binding information in discovery.
 - A machine-readable error taxonomy beyond `ErrorDetail`'s codes: schema
   mismatch, unknown resource, unsupported capability, unknown after restart.
-- Streaming transactions (the protocol has no stream yet); they will follow
-  this contract.

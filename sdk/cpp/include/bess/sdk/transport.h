@@ -37,6 +37,14 @@ class EventStream {
   virtual void Cancel() = 0;
 };
 
+class ResourceStream {
+ public:
+  virtual ~ResourceStream() = default;
+  virtual bool Read(::bess::pb::v2::ResourcePage *page) = 0;
+  virtual grpc::Status Finish(Trailers *trailers) = 0;
+  virtual void Cancel() = 0;
+};
+
 class Transport {
  public:
   virtual ~Transport() = default;
@@ -53,6 +61,8 @@ class Transport {
   BESS_SDK_UNARY(GetSchema)
   BESS_SDK_UNARY(ListMetrics)
   BESS_SDK_UNARY(GetPipeline)
+  BESS_SDK_UNARY(ResetResources)
+  BESS_SDK_UNARY(GetResourceStatus)
   BESS_SDK_UNARY(ValidatePipeline)
   BESS_SDK_UNARY(DiffPipeline)
   BESS_SDK_UNARY(PlanPipeline)
@@ -73,6 +83,10 @@ class Transport {
   virtual std::unique_ptr<EventStream> WatchEvents(
       const ::bess::pb::v2::WatchEventsRequest &, grpc::Status *status) {
     *status = grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "WatchEvents");
+    return nullptr;
+  }
+  virtual std::unique_ptr<ResourceStream> ReadResource(
+      Deadline, const ::bess::pb::v2::ReadResourceRequest &) {
     return nullptr;
   }
 };

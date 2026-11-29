@@ -94,6 +94,8 @@ enum class ErrorKind {
   // The caller's stop token was requested before an outcome was known, and
   // nothing was left unanswered.
   kCancelled,
+  // The event log no longer holds part of a counter watch's resumed range.
+  kGap,
 };
 
 // One failing operation of a rejected transaction. `index` is its place in
@@ -124,6 +126,8 @@ struct Error {
   std::string resource;  // kStaleResource; empty: the transaction as a whole
   uint64_t from_epoch = 0;  // kDaemonRestarted: from; kStaleResource: bound
   uint64_t to_epoch = 0;    // kDaemonRestarted: to; kStaleResource: daemon
+  uint64_t gap_from = 0;  // kGap
+  uint64_t gap_to = 0;
 };
 
 template <typename T>
@@ -139,6 +143,16 @@ struct Applied {
   bool replayed = false;  // an earlier identical request's recorded outcome
   uint64_t daemon_epoch = 0;
   pb::TransactionRecord record;
+};
+
+struct CounterCrossing {
+  std::string_view source;  // valid for the duration of the watch callback
+  uint64_t key = 0;
+  uint64_t value = 0;
+  uint64_t limit = 0;
+  int32_t worker = -1;  // -1: the module's tick, not a worker
+  uint64_t sequence = 0;
+  uint64_t time_ns = 0;
 };
 
 // A transactional resource, its key and value message types, and the daemon
@@ -286,11 +300,22 @@ class Client {
                            const std::vector<std::string> &types,
                            const std::function<bool(const pb::Event &)> &on_event,
                            std::stop_token stop = {});
+  // A typed counter watch for one module; a gap or malformed crossing ends it.
+  Result<void> WatchCounters(std::string_view module, uint64_t from, uint64_t epoch,
+                             const std::function<bool(const CounterCrossing &)> &on_crossing,
+                             std::stop_token stop = {});
 
   // -- desired state --
   // The active pipeline; with `query.include_resources` its resources'
   // contents too, so it applies back as a no-op.
   Result<PipelineSnapshot> Pipeline(const PipelineQuery &query = {});
+  // Delivers a consistent resource snapshot one bounded page at a time.
+  Result<void> ReadResource(const pb::ReadResourceRequest &request,
+                            const std::function<bool(const pb::ResourcePage &)> &on_page,
+                            const std::stop_token &stop = {});
+  // Clears the named resources under the known epoch and optional generation.
+  Result<pb::ResetResourcesResponse> ResetResources(pb::ResetResourcesRequest request);
+  Result<pb::GetResourceStatusResponse> ResourceStatus();
   // The daemon's canonical form of `p` and what each of its modules would
   // promise (kInvalidRequest if invalid).
   Result<PipelineValidation> ValidatePipeline(const pb::Pipeline &p);
@@ -407,8 +432,12 @@ class Transaction {
                              std::string_view value);
   // Removes `key` from the map resource `r`.
   Result<void> Erase(const Resource &r, const google::protobuf::Message &key);
+  // Removes a map key already encoded as r.key_type. Bytes are copied.
+  Result<void> EraseEncoded(const Resource &r, std::string_view key);
   // Sets the singleton resource `r` to `value` (D-129).
   Result<void> Set(const Resource &r, const google::protobuf::Message &value);
+  // Sets a singleton value already encoded as r.value_type. Bytes are copied.
+  Result<void> SetEncoded(const Resource &r, std::string_view value);
 
   // A map entry to upsert or erase in a scope replacement. For an explicit
   // erase, set erase and leave value null to get the observed erase result.

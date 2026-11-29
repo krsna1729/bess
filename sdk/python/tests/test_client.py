@@ -8,6 +8,7 @@ tested rather than assumed.
 """
 
 import unittest
+from contextlib import closing
 
 import grpc
 
@@ -128,10 +129,10 @@ class ScriptedTest(unittest.TestCase):
     # -- the transaction discipline ---------------------------------------
 
     def test_one_request_id_survives_a_busy_retry(self):
-        """A busy answer is retried as the same transaction, not a new one."""
+        """A BUSY record is retried as the same transaction, not a new one."""
         client, transport = self.make_client(
             [
-                rpc_error(v2.ErrorDetail(code=v2.ErrorDetail.RESOURCE_BUSY)),
+                transaction_response("ignored", outcome=v2.TransactionRecord.OUTCOME_BUSY),
                 transaction_response("ignored"),
             ]
         )
@@ -145,15 +146,15 @@ class ScriptedTest(unittest.TestCase):
         self.assertEqual(tx.request_id, transport.requests[0].request_id)
         self.assertEqual(tx.request_id, transport.requests[1].request_id)
 
-    def test_busy_exhausts_the_attempt_budget(self):
+    def test_a_native_busy_refusal_is_not_retried(self):
         busy = rpc_error(v2.ErrorDetail(code=v2.ErrorDetail.RESOURCE_BUSY))
-        client, _ = self.make_client([busy, rpc_error(v2.ErrorDetail(code=v2.ErrorDetail.RESOURCE_BUSY))],
-                                     retry=RetryPolicy(attempts=2))
+        client, transport = self.make_client([busy], retry=RetryPolicy(attempts=2))
         tx = client.transaction(snapshot=False)
         tx.upsert("em0/rules", v2.GetPipelineRequest(), v2.GetPipelineResponse())
         with self.assertRaises(errors.BusyError) as caught:
             tx.commit()
-        self.assertEqual(2, caught.exception.attempts)
+        self.assertEqual(1, caught.exception.attempts)
+        self.assertEqual(["ApplyTransaction"], transport.methods)
 
     def test_a_lost_answer_keeps_the_request_id_for_recovery(self):
         """The transport error names the request id, so GetTransaction can answer."""
@@ -161,7 +162,7 @@ class ScriptedTest(unittest.TestCase):
             [
                 rpc_error(),
                 v2.GetTransactionResponse(),
-            ]
+            ], retry=RetryPolicy(attempts=1)
         )
         tx = client.transaction(snapshot=False)
         tx.upsert("em0/rules", v2.GetPipelineRequest(), v2.GetPipelineResponse())
@@ -172,6 +173,30 @@ class ScriptedTest(unittest.TestCase):
         client.get_transaction(caught.exception.request_id)
         self.assertEqual("GetTransaction", transport.methods[-1])
         self.assertEqual(tx.request_id, transport.requests[-1].request_id)
+
+    def test_lost_answer_is_recovered_before_resending(self):
+        applied = transaction_response("req-1")
+        found = v2.GetTransactionResponse(known=True, record=applied.record, daemon_epoch=3)
+        client, transport = self.make_client([rpc_error(), found])
+        tx = client.transaction(request_id="req-1")
+        tx.upsert("em0/rules", v2.GetPipelineRequest(), v2.GetPipelineResponse())
+        result = tx.commit()
+        self.assertTrue(result.replayed)
+        self.assertEqual(applied.record, result.record)
+        self.assertIs(result, tx.commit())
+        self.assertEqual(["ApplyTransaction", "GetTransaction"], transport.methods)
+
+    def test_rejection_found_after_an_unanswered_resend_preserves_uncertainty(self):
+        rejected = transaction_response("req-1", outcome=v2.TransactionRecord.OUTCOME_REJECTED)
+        client, _ = self.make_client([
+            rpc_error(), v2.GetTransactionResponse(daemon_epoch=3), rpc_error(),
+            v2.GetTransactionResponse(known=True, record=rejected.record, daemon_epoch=3),
+        ], retry=RetryPolicy(attempts=4))
+        tx = client.transaction(request_id="req-1")
+        tx.upsert("em0/rules", v2.GetPipelineRequest(), v2.GetPipelineResponse())
+        with self.assertRaises(errors.TransportError) as caught:
+            tx.commit()
+        self.assertEqual("req-1", caught.exception.request_id)
 
     def test_an_epoch_mismatch_is_reported_as_a_restart(self):
         detail = v2.ErrorDetail(code=v2.ErrorDetail.EPOCH_MISMATCH, message="epoch moved")
@@ -300,7 +325,7 @@ class ScriptedTest(unittest.TestCase):
             snapshot_response,
             transaction_response("req-1"),
         ])
-        tx = client.transaction(request_id="req-1")
+        tx = client.transaction(snapshot=True, request_id="req-1")
         tx.upsert("em0/rules", v2.GetPipelineRequest(), v2.GetPipelineResponse())
         tx.commit()
         self.assertEqual(11, transport.requests[-1].expected_generation)
@@ -351,8 +376,8 @@ class ScriptedTest(unittest.TestCase):
         epoch, since the transaction was built under it.
         """
         client, transport = self.make_client([
-            transaction_response("req-1", outcome=v2.TransactionRecord.OUTCOME_BUSY),
-            transaction_response("req-1"),
+            transaction_response("req-1", epoch=5, outcome=v2.TransactionRecord.OUTCOME_BUSY),
+            transaction_response("req-1", epoch=5),
         ], epoch=5)
         tx = client.transaction(snapshot=False, request_id="req-1")
         tx.upsert("em0/rules", v2.GetPipelineRequest(), v2.GetPipelineResponse())
@@ -393,15 +418,20 @@ class ScriptedTest(unittest.TestCase):
         self.assertEqual(2, transport.methods.count("ListTransactionResources"))
 
     def test_a_transaction_keeps_the_epoch_it_was_built_under(self):
-        """A re-commit after a restart must not slip past EPOCH_MISMATCH."""
+        """A stale handle or uncommitted transaction fails without writing."""
+        listing = v2.ListTransactionResourcesResponse(daemon_epoch=5)
+        listing.resources.add(name="em0/rules", key_type="bess.pb.v2.GetPipelineRequest",
+                              value_type="bess.pb.v2.GetPipelineResponse")
         client, transport = self.make_client(
-            [transaction_response("req-1"), transaction_response("req-1")], epoch=5)
-        tx = client.transaction(snapshot=False, request_id="req-1")
-        tx.upsert("em0/rules", v2.GetPipelineRequest(), v2.GetPipelineResponse())
-        tx.commit()
-        client._epoch = 9  # the daemon restarted between the two commits
-        tx.commit()
-        self.assertEqual([5, 5], [r.daemon_epoch for r in transport.requests])
+            [listing, pipeline_response(epoch=9)], epoch=5, seed_resources=False)
+        old = client.resource("em0/rules")
+        tx = client.transaction().erase(old, v2.GetPipelineRequest())
+        client.get_pipeline()
+        with self.assertRaises(errors.StaleResourceError):
+            tx.commit()
+        with self.assertRaises(errors.StaleResourceError):
+            client.transaction().erase(old, v2.GetPipelineRequest())
+        self.assertEqual(["ListTransactionResources", "GetPipeline"], transport.methods)
 
     def test_a_mismatched_type_is_a_client_side_error(self):
         """A key or value whose type is not the resource's never reaches the wire.
@@ -490,12 +520,15 @@ class ScriptedTest(unittest.TestCase):
         A transaction built without a snapshot has no version to take it from,
         so it must take the one the last answer reported.
         """
+        listing = v2.ListTransactionResourcesResponse(daemon_epoch=5)
+        listing.resources.add(name="em0/rules", key_type="bess.pb.v2.GetPipelineRequest",
+                              value_type="bess.pb.v2.GetPipelineResponse")
         client, transport = self.make_client(
-            [pipeline_response(epoch=5), transaction_response("req-1")], epoch=0)
+            [pipeline_response(epoch=5), listing, transaction_response("req-1", epoch=5)], epoch=0)
         tx = client.transaction(snapshot=False, request_id="req-1")
         tx.upsert("em0/rules", v2.GetPipelineRequest(), v2.GetPipelineResponse())
         tx.commit()
-        self.assertEqual(["GetPipeline", "ApplyTransaction"], transport.methods)
+        self.assertEqual(["GetPipeline", "ListTransactionResources", "ApplyTransaction"], transport.methods)
         self.assertEqual(5, transport.requests[-1].daemon_epoch)
 
     def test_invoke_action_sends_the_epoch(self):
@@ -507,17 +540,26 @@ class ScriptedTest(unittest.TestCase):
 
     def test_a_watch_failure_is_not_swallowed(self):
         failure = rpc_error(message="boom")
-        failure.code = lambda: grpc.StatusCode.UNAVAILABLE
+        failure.code = lambda: grpc.StatusCode.PERMISSION_DENIED
         client, _ = self.make_client([failure])
         with self.assertRaises(errors.Error):
             list(client.watch_events(timeout=1))
 
     def test_a_watch_resumes_from_a_sequence(self):
-        """from_sequence and daemon_epoch go on the request, so a stream resumes."""
-        client, transport = self.make_client([[v2.Event()]])
-        self.assertEqual(1, len(list(client.watch_events(from_sequence=7, daemon_epoch=3))))
-        self.assertEqual(7, transport.requests[-1].from_sequence)
-        self.assertEqual(3, transport.requests[-1].daemon_epoch)
+        """A disconnected watch resumes after the last progress marker."""
+        failure = rpc_error(message="down")
+        failure.code = lambda: grpc.StatusCode.UNAVAILABLE
+        client, transport = self.make_client([
+            [v2.Event(type="bess.start", sequence=7, daemon_epoch=3),
+             v2.Event(type="changed", sequence=7, daemon_epoch=3),
+             v2.Event(type="bess.progress", sequence=9, daemon_epoch=3)],
+            failure,
+            [v2.Event(type="changed", sequence=10, daemon_epoch=3)],
+        ])
+        with closing(client.watch_events(from_sequence=7, daemon_epoch=3)) as events:
+            self.assertEqual([7, 10], [next(events).sequence, next(events).sequence])
+        self.assertEqual([7, 10, 10], [r.from_sequence for r in transport.requests])
+        self.assertEqual([3, 3, 3], [r.daemon_epoch for r in transport.requests])
 
     def test_a_skipped_operation_is_not_a_failure(self):
         """Only STATUS_FAILED caused the rejection; NOT_APPLIED was skipped."""
@@ -542,8 +584,8 @@ class ScriptedTest(unittest.TestCase):
             counter_event("other", 1, key="1", value="2", limit="3"),
             counter_event("usage", 2, key="7", value="100", limit="100"),
             counter_event("usage", 3, key="9", value="50", limit="50", worker="3"),
-        ]])
-        seen = list(client.watch_counters("usage"))
+        ], watch_deadline()])
+        seen = list(client.watch_counters("usage", timeout=1))
         self.assertEqual(2, len(seen), "another module's crossing was delivered")
         self.assertEqual(("usage", 7, 100, 100, NO_WORKER, 2, 20), tuple(seen[0]))
         self.assertEqual(3, seen[1].worker, "a worker's own plane reported it")
@@ -582,8 +624,8 @@ class ScriptedTest(unittest.TestCase):
         client, _ = self.make_client([[
             counter_event("usage", 2, key="7", value="100", limit="100",
                           worker="2147483647"),
-        ]])
-        self.assertEqual([2**31 - 1], [c.worker for c in client.watch_counters("usage")])
+        ], watch_deadline()])
+        self.assertEqual([2**31 - 1], [c.worker for c in client.watch_counters("usage", timeout=1)])
 
         for field, value in (
             ("worker", "2147483648"),
@@ -612,7 +654,7 @@ class ScriptedTest(unittest.TestCase):
         self.assertEqual((3, 9), (caught.exception.gap_from, caught.exception.gap_to))
 
     def test_watch_counters_raises_on_a_restart(self):
-        """watch_events yields the restart raw; the helper must not pass it over."""
+        """The watch must surface a restart instead of passing it over."""
         client, _ = self.make_client([[v2.Event(type="bess.restart", daemon_epoch=2)]])
         with self.assertRaises(errors.DaemonRestartedError):
             list(client.watch_counters("usage"))
@@ -633,10 +675,16 @@ class ScriptedTest(unittest.TestCase):
 
     def test_watch_counters_forwards_the_resume_arguments(self):
         """from_sequence and daemon_epoch reach the request, as in watch_events."""
-        client, transport = self.make_client([[]])
-        list(client.watch_counters("usage", from_sequence=11, daemon_epoch=2))
+        client, transport = self.make_client([watch_deadline()])
+        list(client.watch_counters("usage", timeout=1, from_sequence=11, daemon_epoch=2))
         self.assertEqual(11, transport.requests[-1].from_sequence)
         self.assertEqual(2, transport.requests[-1].daemon_epoch)
+
+
+def watch_deadline():
+    deadline = grpc.RpcError("deadline")
+    deadline.code = lambda: grpc.StatusCode.DEADLINE_EXCEEDED
+    return deadline
 
 
 def counter_event(source, sequence, **fields):
