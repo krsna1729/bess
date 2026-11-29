@@ -6,10 +6,10 @@ adds no semantics of its own: resources are whatever modules registered
 adds is the part of the protocol that is easy to get wrong when every
 controller writes it again.
 
-Go (`github.com/krsna1729/bess/sdk/go/bess`) and C++ (`sdk/cpp`) are the
-clients today; Python (`sdk/python`) is the third, first-class per D-146, its
-clean-room rebuild in progress - same wire, same guarantees, its own error
-type. Go
+Go (`github.com/krsna1729/bess/sdk/go/bess`), C++ (`sdk/cpp`) and Python
+(`sdk/python`, D-146) are first-class clients over the same wire. The
+[Python SDK](../sdk/python/README.md) ships as a standalone wheel in CI.
+Go
 (`*ConflictError`, `*RejectedError`, `*BusyError`, `*TransportError`,
 `*DaemonRestartedError`, `*StaleResourceError`, `*InvalidRequestError`):
 
@@ -69,23 +69,26 @@ protobuf wire bytes. Keep them immutable until Commit returns **and between
 retries of that transaction**. The stream driver takes its own encoded snapshot
 before asynchronous use, so a cancelled caller can reuse its inputs after return.
 C++ `Transaction::UpsertEncoded` copies key/value bytes into the transaction.
-Both use discovered resource types; malformed input is rejected atomically.
-Ordinary message operations remain available.
+Python supports `upsert_encoded`, `set_encoded` and `erase_encoded` with
+`bess.Encoded` immutable bytes. All three use discovered resource types;
+malformed input is rejected atomically. Ordinary message operations remain
+available.
 
-Go and C++ optionally use the public `Control.TransactionChannel` bidi RPC:
+Go, C++ and Python optionally use the public `Control.TransactionChannel` bidi RPC:
 
 | Client | Factory | Ownership |
 |---|---|---|
 | Go | `DialTransactionStreams(target, N, ...)` | Owns connection and streams |
 | Go | `NewClientWithTransactionStreams(conn, retry, N)` | Borrows connection; Close cancels its streams only |
 | C++ | `Client::DialTransactionStreams(target, N, retry)` | Returns `Result<std::unique_ptr<Client>>`; owns connection and streams |
+| Python | `bess.Client(address, transaction_streams=N)` | Closes the channel and streams |
 
 N is 1..64 streams. Each stream has one outstanding frame of 1..64 independent
 transactions; each transaction is applied atomically on its own and answered
 by its own correlated result. The Go client sends every commit already queued
-behind a busy stream in its next frame, without waiting to fill it; C++ sends
-one transaction per frame. Existing Dial remains
-unary, and all other control/admin/action/snapshot/report APIs remain available
+behind a busy stream in its next frame, without waiting to fill it; C++ and
+Python send one transaction per frame. The default remains unary, and all
+other control/admin/action/snapshot/report APIs remain available
 over the ordinary channel. Opt-in requires the daemon's advertised
 `TransactionChannel` RPC; there is no silent unary fallback.
 

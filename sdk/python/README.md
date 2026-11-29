@@ -50,6 +50,31 @@ plan = client.plan_pipeline(snapshot.pipeline)
 response = client.apply_pipeline(snapshot.pipeline, expected=snapshot.version)
 ```
 
+Use `tx.set(resource, value)` for a singleton. A scope replacement stages its
+scope version and its objects in one transaction:
+
+```python
+retire = bess.ScopeObject(table, old_key, erase=True)
+insert = bess.ScopeObject(table, new_key, new_value)
+tx.replace_scope(scope, scope_key, version, retire, insert).commit()
+# To remove a scope: tx.erase_scope(scope, scope_key, retire).commit()
+```
+
+An explicit object erase can return final values in its result's `observed`
+field; implicit retirement has no operation result. Use a fresh transaction
+for each logical change.
+
+`bess.Encoded(message.SerializeToString())` prepares immutable protobuf
+bytes for `upsert_encoded`, `set_encoded`, or `erase_encoded`. The resource
+supplies the protobuf type; the daemon rejects malformed or invalid values.
+
+`bess.Client(address, transaction_streams=N)` opts into `TransactionChannel`
+with 1–64 persistent streams. Parallel callers lease streams; each frame
+carries one transaction. Close the client to cancel its streams. There is
+no unary fallback. A lost or mismatched acknowledgement raises
+`TransportError` with the request ID; call `get_transaction` to resolve it
+as with unary commits.
+
 Errors: `InvalidRequestError`, `ConflictError`, `RejectedError` (with the
 failing operations), `BusyError`, `TransportError` (with the request id to
 recover with), `StaleResourceError`, `DaemonRestartedError`. All derive from
@@ -65,6 +90,13 @@ The unit tests run against a scripted transport - no daemon, no network - and
 they carry the daemon's typed error the way the wire does (the
 `bess-error-bin` trailer), so a client that stopped reading the trailer would
 fail them.
+
+CI builds and uploads a standalone wheel, then runs the unit tests against
+that wheel. The GCC lane also installs it and runs `tests/live_client.py`
+against its built `bessd`: a committed reply is dropped, recovered by request
+ID, and checked again after a daemon restart. It also checks stream recovery
+and parallel callers. To run it locally, install the wheel, set `BESSD` to the
+absolute path of the daemon, and run `python sdk/python/tests/live_client.py -v`.
 
 ## Regenerate the wire code
 

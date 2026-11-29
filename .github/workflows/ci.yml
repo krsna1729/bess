@@ -116,8 +116,7 @@ jobs:
   # generator makes from protobuf/control_v2.proto (with protoc's own protobuf
   # version stamp normalized, so that one line no longer varies with the build
   # of the pin - every other byte is still the packager's protoc output, which
-  # is what this diff checks), and its unit tests run against a scripted
-  # transport - no daemon, no network.
+  # is what this diff checks). The standalone wheel is the artifact under test.
   python-sdk:
     name: Python SDK
     runs-on: ubuntu-24.04
@@ -134,9 +133,19 @@ jobs:
         run: |
           tools/gen_python_sdk.sh
           git diff --exit-code -- sdk/python/bess/controlv2
-      - name: Unit tests
-        working-directory: sdk/python
-        run: python3 -m unittest discover -s tests -t .
+      - name: Build and test the standalone wheel
+        run: |
+          python3 -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/python-wheel" ./sdk/python
+          python3 -m venv "$RUNNER_TEMP/bess-python"
+          python="$RUNNER_TEMP/bess-python/bin/python"
+          "$python" -m pip install "$RUNNER_TEMP/python-wheel/"*.whl grpcio==1.83.1 protobuf==7.36.1
+          cd "$RUNNER_TEMP"
+          "$python" -m unittest discover -s "$GITHUB_WORKSPACE/sdk/python/tests"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bess-python-wheel
+          path: ${{ runner.temp }}/python-wheel/*.whl
+          if-no-files-found: error
 
   # The lane table lives in tools/ci_profile.py (LANES, with the compiler
   # pins); pull requests run the gating pair and the sanitizer lanes, pushes
@@ -160,7 +169,7 @@ jobs:
 
   build-and-test:
     name: Meson (${{ matrix.name }})
-    needs: lanes
+    needs: [lanes, python-sdk]
     runs-on: ${{ matrix.os }}
     # Only the gating lanes (ubuntu-24.04 x86 gcc and clang) may block a merge.
     continue-on-error: ${{ matrix.experimental }}
@@ -265,6 +274,28 @@ jobs:
 
       - name: Run all Meson tests
         run: python3 tools/ci_profile.py test $LANE
+
+      - uses: actions/setup-python@v6
+        if: matrix.name == 'gcc'
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        if: matrix.name == 'gcc'
+        with:
+          name: bess-python-wheel
+          path: ${{ runner.temp }}/python-wheel
+      - name: Live Python SDK recovery with the installed wheel
+        if: matrix.name == 'gcc'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/bess-python"
+          python="$RUNNER_TEMP/bess-python/bin/python"
+          "$python" -m pip install "$RUNNER_TEMP/python-wheel/"*.whl grpcio==1.83.1 protobuf==7.36.1
+          export BESSD="$GITHUB_WORKSPACE/build/gcc/core/bessd"
+          dpdk_pc="$(python3 tools/bootstrap_dpdk.py --variant gcc --print-pkg-config-path)"
+          dpdk_lib="$(PKG_CONFIG_PATH="$dpdk_pc" pkg-config --variable=libdir libdpdk)"
+          export LD_LIBRARY_PATH="$dpdk_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          cd "$RUNNER_TEMP"
+          "$python" "$GITHUB_WORKSPACE/sdk/python/tests/live_client.py" -v
 
       - name: Upload test log on failure
         # --print-errorlogs keeps a failed test's last 100 lines; a live test

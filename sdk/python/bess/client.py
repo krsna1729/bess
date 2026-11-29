@@ -21,8 +21,10 @@ import uuid
 from typing import NamedTuple
 
 import grpc
+from google.protobuf.message import Message
 
 from . import errors
+from ._streams import StreamPool
 from .controlv2 import control_v2_pb2 as v2
 from .controlv2 import control_v2_pb2_grpc as v2grpc
 from .pipeline import PipelineSnapshot, PipelineVersion, Resource
@@ -61,6 +63,21 @@ class CounterCrossing(NamedTuple):
     worker: int
     sequence: int
     time_ns: int
+
+
+class Encoded(NamedTuple):
+    """An immutable protobuf payload; the resource supplies its type."""
+
+    data: bytes
+
+
+class ScopeObject(NamedTuple):
+    """One keyed upsert or explicit erase in a scope transaction."""
+
+    resource: Resource | str
+    key: Message
+    value: Message | None = None
+    erase: bool = False
 
 
 # The daemon attaches a failed call's typed ErrorDetail as this binary trailer
@@ -150,9 +167,12 @@ def _detail(error):
 
 def _translate(error, request_id=""):
     """Turns a gRPC failure into one of this SDK's typed errors."""
-    detail = _detail(error)
+    return _translate_detail(_detail(error), str(error), request_id)
+
+
+def _translate_detail(detail, message, request_id):
     code = detail.code if detail is not None else None
-    message = detail.message if detail is not None and detail.message else str(error)
+    message = detail.message if detail is not None and detail.message else message
 
     if code in _BUSY_CODES:
         return errors.BusyError(message or "the daemon is busy", detail=detail)
@@ -211,6 +231,7 @@ class Transaction:
     def __init__(self, client, snapshot=True, request_id=""):
         self._client = client
         self._ops = []
+        self._scopes = []
         self.request_id = request_id or _new_request_id()
         self._version = None
         if snapshot:
@@ -222,59 +243,101 @@ class Transaction:
         # accepted under whatever epoch the daemon now reports.
         self._epoch = client._epoch or client.get_pipeline().version.daemon_epoch
 
-    def _checked(self, resource, key, value=None):
-        """The resource's name, after checking the key and value types.
-
-        A `Resource` carries the daemon's own type names, so a mismatched
-        message is refused here rather than by the daemon after a round trip. A
-        resource named by string is looked up in the client's listing (one call
-        the first time) and an unknown name is refused the same way.
-        """
+    def _resource(self, resource, *, singleton=False):
         if isinstance(resource, str):
-            found = self._client.resources().get(resource)
-            if found is None:
-                # A listing read before a module was added would miss it, so one
-                # miss re-reads before the name is refused.
-                found = self._client.resources(refresh=True).get(resource)
-            if found is None:
-                raise errors.InvalidRequestError(f"no resource named {resource!r}")
-            name, key_type, value_type = found.name, found.key_type, found.value_type
-        else:
-            name, key_type, value_type = resource.name, resource.key_type, resource.value_type
-        if key_type and key.DESCRIPTOR.full_name != key_type:
+            resource = self._client.resource(resource)
+        if not isinstance(resource, Resource):
+            raise errors.InvalidRequestError("expected a resource or resource name")
+        if (resource.kind == v2.TransactionResource.KIND_SINGLETON) != singleton:
+            kind = "singleton" if singleton else "map"
+            raise errors.InvalidRequestError(f"{resource.name} is not a {kind} resource")
+        return resource
+
+    @staticmethod
+    def _pack(dest, resource, field, expected, message, encoded):
+        if encoded:
+            if not isinstance(message, Encoded) or not isinstance(message.data, bytes):
+                raise errors.InvalidRequestError(f"{resource.name} needs Encoded bytes for {field}")
+            if not expected:
+                raise errors.InvalidRequestError(f"{resource.name} has no declared {field} type")
+            dest.type_url = f"type.googleapis.com/{expected}"
+            dest.value = message.data
+            return
+        if not isinstance(message, Message):
+            raise errors.InvalidRequestError(f"{resource.name} needs a protobuf {field} message")
+        actual = message.DESCRIPTOR.full_name
+        if expected and actual != expected:
             raise errors.InvalidRequestError(
-                f"{name} takes a {key_type} key, not {key.DESCRIPTOR.full_name}")
-        if value is not None and value_type and value.DESCRIPTOR.full_name != value_type:
-            raise errors.InvalidRequestError(
-                f"{name} takes a {value_type} value, not {value.DESCRIPTOR.full_name}")
-        return name
+                f"{resource.name} takes a {expected} {field}, not {actual}")
+        dest.Pack(message)
+
+    def _operation(self, resource, key=None, value=None, *, erase=False,
+                   singleton=False, encoded=False):
+        resource = self._resource(resource, singleton=singleton)
+        op = v2.TransactionOp(resource=resource.name, erase=erase)
+        if not singleton:
+            self._pack(op.key, resource, "key", resource.key_type, key, encoded)
+        if not erase:
+            self._pack(op.value, resource, "value", resource.value_type, value, encoded)
+        return op
 
     def upsert(self, resource, key, value):
-        """Adds or replaces one entry. `key` and `value` are protobuf messages."""
-        op = v2.TransactionOp()
-        op.resource = self._checked(resource, key, value)
-        op.erase = False
-        op.key.Pack(key)
-        op.value.Pack(value)
-        self._ops.append(op)
+        """Adds or replaces one keyed entry."""
+        self._ops.append(self._operation(resource, key, value))
         return self
 
     def erase(self, resource, key):
-        """Removes one entry."""
-        op = v2.TransactionOp()
-        op.resource = self._checked(resource, key)
-        op.erase = True
-        op.key.Pack(key)
-        self._ops.append(op)
+        """Removes one keyed entry."""
+        self._ops.append(self._operation(resource, key, erase=True))
         return self
+
+    def set(self, resource, value):
+        """Sets a singleton resource without a key."""
+        self._ops.append(self._operation(resource, value=value, singleton=True))
+        return self
+
+    def upsert_encoded(self, resource, key, value):
+        """Upsert with prepared Encoded key and value bytes."""
+        self._ops.append(self._operation(resource, key, value, encoded=True))
+        return self
+
+    def erase_encoded(self, resource, key):
+        """Erase with a prepared Encoded key."""
+        self._ops.append(self._operation(resource, key, erase=True, encoded=True))
+        return self
+
+    def set_encoded(self, resource, value):
+        """Set a singleton with a prepared Encoded value."""
+        self._ops.append(self._operation(resource, value=value, singleton=True, encoded=True))
+        return self
+
+    def _scope(self, scope, key, value, objects, *, erase):
+        block = v2.ScopeReplacement(scope=self._operation(scope, key, value, erase=erase))
+        for obj in objects:
+            if not isinstance(obj, ScopeObject) or (erase and not obj.erase):
+                raise errors.InvalidRequestError(
+                    "scope erase accepts only explicit object erases" if erase
+                    else "scope replacement needs a ScopeObject")
+            block.objects.append(self._operation(obj.resource, obj.key, obj.value, erase=obj.erase))
+        self._scopes.append(block)
+        return self
+
+    def replace_scope(self, scope, key, value, *objects):
+        """Atomically replace a scope and apply its object operations."""
+        return self._scope(scope, key, value, objects, erase=False)
+
+    def erase_scope(self, scope, key, *objects):
+        """Erase a scope and optionally erase objects for their final values."""
+        return self._scope(scope, key, None, objects, erase=True)
 
     def commit(self, consistency=None):
         """Sends the transaction and returns `Applied`, or raises typed errors."""
-        if not self._ops:
+        if not len(self):
             raise errors.InvalidRequestError("a transaction needs at least one operation")
         request = v2.ApplyTransactionRequest()
         request.request_id = self.request_id
         request.ops.extend(self._ops)
+        request.replace_scopes.extend(self._scopes)
         request.daemon_epoch = self._epoch
         if self._version is not None:
             # The dataplane transaction generation, which is NOT the pipeline's:
@@ -294,10 +357,7 @@ class Transaction:
         while True:
             attempts += 1
             try:
-                response = self._client._call(
-                    "ApplyTransaction", request, request_id=self.request_id, retry_busy=False
-                )
-                return _applied(response)
+                return _applied(self._client._apply_transaction(request))
             except errors.BusyError as busy:
                 if attempts >= self._client.retry.attempts:
                     busy.attempts = attempts
@@ -306,7 +366,7 @@ class Transaction:
                 backoff *= 2
 
     def __len__(self):
-        return len(self._ops)
+        return len(self._ops) + len(self._scopes)
 
 
 # The requests the daemon requires a daemon_epoch on: zero is INVALID_ARGUMENT
@@ -336,7 +396,10 @@ class Client:
         applied = tx.commit()
     """
 
-    def __init__(self, addr=None, channel=None, transport=None, retry=None, sleep=time.sleep):
+    def __init__(self, addr=None, channel=None, transport=None, retry=None,
+                 sleep=time.sleep, *, transaction_streams=0):
+        if type(transaction_streams) is not int or not 0 <= transaction_streams <= 64:
+            raise errors.InvalidRequestError("transaction_streams must be an integer from 0 to 64")
         if transport is not None:
             self._transport = transport
         elif channel is not None:
@@ -350,12 +413,23 @@ class Client:
         self._resources = None
         self._epoch = 0
         self._lock = threading.Lock()
+        self._streams = None
+        if transaction_streams:
+            try:
+                if not self.supports("bess.pb.v2.Control/TransactionChannel"):
+                    raise errors.InvalidRequestError("daemon does not advertise TransactionChannel")
+                self._streams = StreamPool(self._transport, transaction_streams)
+            except Exception:
+                self.close()
+                raise
 
     @classmethod
     def dial(cls, addr, **kwargs):
         return cls(addr=addr, **kwargs)
 
     def close(self):
+        if self._streams is not None:
+            self._streams.close()
         self._transport.close()
 
     def __enter__(self):
@@ -363,6 +437,19 @@ class Client:
 
     def __exit__(self, *_):
         self.close()
+
+    def _apply_transaction(self, request):
+        if self._streams is None:
+            return self._call("ApplyTransaction", request, request_id=request.request_id,
+                              retry_busy=False)
+        reply = self._streams.call(request, self.retry.attempt_timeout)
+        status = reply if reply.status_code else reply.results[0]
+        if status.status_code:
+            detail = status.error if status.HasField("error") else None
+            raise _translate_detail(detail, status.status_message, request.request_id)
+        response = status.transaction
+        self._epoch = response.daemon_epoch
+        return response
 
     # -- the one call path: translate failures, retry only busy ------------
 

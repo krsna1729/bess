@@ -17,7 +17,9 @@ from bess.client import (
     NO_WORKER,
     Applied,
     Client,
+    Encoded,
     RetryPolicy,
+    ScopeObject,
     _translate,
 )
 from bess.controlv2 import control_v2_pb2 as v2
@@ -414,6 +416,66 @@ class ScriptedTest(unittest.TestCase):
         with self.assertRaises(errors.InvalidRequestError):
             tx.upsert("em0/rules", v2.GetPipelineRequest(), v2.GetPipelineRequest())
         self.assertEqual([], transport.methods, "nothing was sent")
+
+    def test_scope_and_singleton_operations_preserve_explicit_erases(self):
+        answer = transaction_response("scope", statuses=(v2.TransactionOpResult.STATUS_APPLIED,) * 6)
+        answer.record.ops[1].observed = b"final counter"
+        client, transport = self.make_client([answer])
+        tx = client.transaction(snapshot=False, request_id="scope")
+        key, value = v2.GetPipelineRequest(include_resources=True), v2.GetPipelineResponse()
+        table = client.resource("em0/rules")
+        singleton = Resource("s/config", "", table.value_type, v2.TransactionResource.KIND_SINGLETON)
+        scope = Resource("s/scopes", table.key_type, table.value_type)
+        other = Resource("other/rules", table.key_type, table.value_type)
+
+        for add in (lambda: tx.upsert(table, None, value),
+                    lambda: tx.upsert(table, key, None),
+                    lambda: tx.set(table, value),
+                    lambda: tx.erase(singleton, key),
+                    lambda: tx.replace_scope(scope, key, value, ScopeObject(table, key)),
+                    lambda: tx.erase_scope(scope, key, ScopeObject(table, key, value))):
+            with self.assertRaises(errors.InvalidRequestError):
+                add()
+
+        tx.set(singleton, value)
+        tx.replace_scope(scope, key, value, ScopeObject(table, key, erase=True),
+                         ScopeObject(table, v2.GetPipelineRequest(), value))
+        tx.erase_scope(scope, v2.GetPipelineRequest(), ScopeObject(other, key, erase=True))
+        applied = tx.commit()
+        request, = transport.requests
+        setting, = request.ops
+        self.assertFalse(setting.HasField("key"))
+        self.assertTrue(setting.value.Is(value.DESCRIPTOR))
+        replace, erase = request.replace_scopes
+        self.assertFalse(replace.scope.erase)
+        retire, add = replace.objects
+        self.assertTrue(retire.erase)
+        self.assertFalse(retire.HasField("value"))
+        self.assertEqual(key.SerializeToString(), retire.key.value)
+        self.assertTrue(add.value.Is(value.DESCRIPTOR))
+        self.assertTrue(erase.scope.erase)
+        self.assertTrue(erase.objects[0].erase)
+        self.assertEqual(b"final counter", applied.record.ops[1].observed)
+
+    def test_prepared_values_match_message_operations(self):
+        client, transport = self.make_client(
+            [transaction_response("message"), transaction_response("encoded")])
+        table = client.resource("em0/rules")
+        singleton = Resource("s/config", "", table.value_type, v2.TransactionResource.KIND_SINGLETON)
+        key = v2.GetPipelineRequest(include_resources=True)
+        value = v2.GetPipelineResponse(generation=3)
+        plain = client.transaction(snapshot=False, request_id="message")
+        plain.upsert(table, key, value).erase(table, v2.GetPipelineRequest()).set(singleton, value)
+        plain.commit()
+        tx = client.transaction(snapshot=False, request_id="encoded")
+        with self.assertRaises(errors.InvalidRequestError):
+            tx.upsert_encoded(table, Encoded(bytearray()), Encoded(b""))
+        ek, ev = Encoded(key.SerializeToString()), Encoded(value.SerializeToString())
+        tx.upsert_encoded(table, ek, ev).erase_encoded(table, Encoded(b""))
+        tx.set_encoded(singleton, ev)
+        tx.commit()
+        plain_request, encoded_request = transport.requests
+        self.assertEqual(plain_request.ops, encoded_request.ops)
 
     def test_a_watch_deadline_ends_the_stream(self):
         """A deadline the caller set is how a watch ends, not a failure."""
