@@ -15086,15 +15086,6 @@ protects session keys only; certificate signatures remain classical until the li
 default groups a peer without ML-KEM still negotiates a classical TLS 1.3 group: the hybrid is preferred, not
 required.
 
-**The 3GPP boundary.** The control API is internal to a UPF built on BESS (controller and bessd), not a 3GPP
-reference point. TS 33.210 6.2.1 requires TLS 1.2 support only where a 3GPP specification points to its TLS
-profile. The UPF's reference points do not use TLS. N3 is to be protected with IPsec, but TS 33.501 9.3 makes
-using cryptography on N3 the operator's decision. For N4 and N9, 9.9 requires NDS/IP (IPsec) unless security
-is provided by other means, e.g. physical security. The TLS 1.3 minimum therefore stays. A product that uses
-bessd's own API as its management interface falls under TS 33.117 4.2.3.2.4 and needs its own decision; that
-is a product-documentation boundary, not a change to this listener. Protecting N3, N4 and N9 is outside this
-decision.
-
 **Evidence.** `control_control_security_test`:
 
 - `OnlyUnixSocketsAndLoopbackAreLocal` checks 13 local URLs and 10 remote ones.
