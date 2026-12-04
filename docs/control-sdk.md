@@ -656,7 +656,10 @@ bessd --grpc_url=0.0.0.0:10514 \
   --grpc_tls_cert=server.pem --grpc_tls_key=server.key --grpc_tls_client_ca=clients-ca.pem
 ```
 
-- **TLS 1.3 only.** The listener rejects TLS 1.2. Key exchange follows the TLS
+- **TLS 1.3 only.** The listener rejects TLS 1.2 when bessd is built against
+  gRPC 1.61 or later. An older gRPC (Ubuntu 24.04 ships 1.51) cannot set a
+  minimum version: the listener accepts TLS 1.2 as well, and bessd logs a
+  warning at startup. Key exchange follows the TLS
   libraries' preference. When both ends support it, they negotiate the
   `X25519MLKEM768` hybrid post-quantum exchange. This was checked with bessd's
   OpenSSL 3.6 against OpenSSL `s_client`, Go's `crypto/tls` and Python grpcio

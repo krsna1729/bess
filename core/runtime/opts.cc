@@ -134,7 +134,8 @@ static const bool _p_dummy[[maybe_unused]] =
 DEFINE_string(
     grpc_tls_cert, "",
     "PEM certificate chain the gRPC listener presents; with --grpc_tls_key, "
-    "the listener speaks TLS 1.3 only. Re-read when the file changes");
+    "the listener speaks TLS 1.3 only (1.2 too if built with gRPC < 1.61). "
+    "Re-read when the file changes");
 DEFINE_string(grpc_tls_key, "", "PEM private key for --grpc_tls_cert");
 DEFINE_string(
     grpc_tls_client_ca, "",

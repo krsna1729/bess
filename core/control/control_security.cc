@@ -10,6 +10,7 @@
 #include <grpcpp/security/server_credentials.h>
 #include <grpcpp/security/tls_certificate_provider.h>
 #include <grpcpp/security/tls_credentials_options.h>
+#include <grpcpp/version_info.h>
 
 namespace bess::control {
 namespace {
@@ -17,6 +18,15 @@ namespace {
 // How often the listener reads its PEM files again, so a renewed certificate
 // or CA takes effect without a restart. A handshake uses the last good read.
 constexpr unsigned int kCertificateRefreshSeconds = 60;
+
+// TlsCredentialsOptions::set_min_tls_version appeared in gRPC 1.61.
+#if GRPC_CPP_VERSION_MAJOR > 1 || \
+    (GRPC_CPP_VERSION_MAJOR == 1 && GRPC_CPP_VERSION_MINOR >= 61)
+#define BESS_GRPC_HAS_MIN_TLS_VERSION 1
+constexpr bool kCanSetMinTlsVersion = true;
+#else
+constexpr bool kCanSetMinTlsVersion = false;
+#endif
 
 bool EqualsIgnoreCase(std::string_view a, std::string_view b) {
   if (a.size() != b.size()) {
@@ -115,7 +125,9 @@ std::shared_ptr<grpc::ServerCredentials> ServerCredentials(
                 tls.key, tls.cert, kCertificateRefreshSeconds);
   grpc::experimental::TlsServerCredentialsOptions options(provider);
   options.watch_identity_key_cert_pairs();
+#ifdef BESS_GRPC_HAS_MIN_TLS_VERSION
   options.set_min_tls_version(grpc_tls_version::TLS1_3);
+#endif
   if (tls.mutual()) {
     options.watch_root_certs();
     options.set_cert_request_type(
@@ -124,6 +136,10 @@ std::shared_ptr<grpc::ServerCredentials> ServerCredentials(
     options.set_cert_request_type(GRPC_SSL_DONT_REQUEST_CLIENT_CERTIFICATE);
   }
   return grpc::experimental::TlsServerCredentials(options);
+}
+
+bool RefusesTls12() {
+  return kCanSetMinTlsVersion;
 }
 
 std::string RefuseGrpcListener(std::string_view grpc_url, const ControlTls &tls,

@@ -44,12 +44,17 @@ std::string RefuseGrpcListener(std::string_view grpc_url, const ControlTls &tls,
 std::string RefuseHttpListener(std::string_view http_addr,
                                bool allow_insecure_remote);
 
-// The TLS listener's credentials, null for plaintext. TLS 1.3 only, reading
-// the files again every 60 s, and requiring and verifying a client
-// certificate when `tls.mutual()`. Starts gRPC's threads, so build it after
-// bessd forks; `RefuseGrpcListener` must have accepted `tls`.
+// The TLS listener's credentials, null for plaintext. TLS 1.3 only when
+// `RefusesTls12()`, reading the files again every 60 s, and requiring and
+// verifying a client certificate when `tls.mutual()`. Starts gRPC's threads,
+// so build it after bessd forks; `RefuseGrpcListener` must have accepted
+// `tls`.
 std::shared_ptr<grpc::ServerCredentials> ServerCredentials(
     const ControlTls &tls);
+
+// Whether the gRPC bessd was built against can set a minimum TLS version
+// (1.61 and later). Older ones (Ubuntu 24.04 ships 1.51) also accept TLS 1.2.
+bool RefusesTls12();
 
 }  // namespace bess::control
 

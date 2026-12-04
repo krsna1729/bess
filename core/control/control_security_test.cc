@@ -256,9 +256,12 @@ TEST(ControlSecurity, ServesOnlyClientsTheCaSigned) {
     EXPECT_NE(std::string::npos, out.find("CONNECTION ESTABLISHED")) << out;
   }
   {
+    // gRPC before 1.61 cannot set a minimum version: bessd warns that TLS 1.2
+    // is accepted, and this checks that warning is true.
     const auto [rc, out] = Shell(s_client + " -tls1_2");
-    EXPECT_EQ(std::string::npos, out.find("CONNECTION ESTABLISHED"))
-        << "TLS 1.2 accepted:\n"
+    EXPECT_EQ(bess::control::RefusesTls12(),
+              out.find("CONNECTION ESTABLISHED") == std::string::npos)
+        << "RefusesTls12() " << bess::control::RefusesTls12() << ":\n"
         << out;
   }
   if (Shell("openssl list -kem-algorithms | grep -q ML-KEM-768").first == 0) {

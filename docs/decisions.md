@@ -15060,10 +15060,13 @@ recorded traffic would remain readable later (harvest now, decrypt later).
   certificate from the client CA has the full API.
 - **TLS 1.3 only, through gRPC's TLS credentials.** `grpc::experimental::TlsServerCredentials` uses a
   `FileWatcherCertificateProvider`, which reads the files again every 60 s so certificates can rotate without
-  a restart. TLS 1.2 is refused. bessd does not set key-exchange groups, so the TLS library's defaults decide
-  them. OpenSSL 3.5 and later put `X25519MLKEM768` first, and gRPC 1.84 does not pin a classical curve.
-  Setting the groups explicitly would need gRPC 1.84's `set_key_exchange_groups`, which the CI distribution's
-  gRPC (1.51) does not have.
+  a restart. TLS 1.2 is refused when bessd is built against gRPC 1.61 or later, the first release with
+  `set_min_tls_version`. With an older gRPC (Ubuntu 24.04 and CI ship 1.51) the listener accepts TLS 1.2 as
+  well, still with a required and verified client certificate, and bessd logs a warning at startup;
+  `RefusesTls12()` reports which, and the test checks the warning is true. bessd does not set key-exchange
+  groups, so the TLS library's defaults decide them. OpenSSL 3.5 and later put `X25519MLKEM768` first, and
+  gRPC 1.84 does not pin a classical curve. Setting the groups explicitly would need gRPC 1.84's
+  `set_key_exchange_groups`, which the CI distribution's gRPC (1.51) does not have.
 - **Check before `-k`, build after the fork.** The refusals and the file checks create no gRPC object and run
   before the pidfile step. `-k` stops a running bessd there, so a refused restart leaves it serving, and the
   reason reaches the starting terminal. The credentials start gRPC's threads (its timer threads, and the

@@ -102,6 +102,11 @@ int main(int argc, char *argv[]) {
                  << ", beyond loopback without mutual TLS: whoever reaches it "
                     "controls this bessd (--allow_insecure_remote_control)";
   }
+  if (!tls.cert.empty() && !bess::control::RefusesTls12()) {
+    LOG(WARNING) << "this bessd's gRPC cannot set a minimum TLS version (1.61 "
+                    "and later can): the listener accepts TLS 1.2 as well as "
+                    "1.3";
+  }
 
   // Decision D-031 (docs/decisions.md).
   // Daemons keep a pidfile so -k can restart the same RPC endpoint. Distinct
