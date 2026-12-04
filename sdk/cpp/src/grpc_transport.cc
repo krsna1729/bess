@@ -124,33 +124,41 @@ class GrpcTransportImpl final : public Transport {
   std::unique_ptr<TransactionStreamPool> streams_;
 };
 
-std::shared_ptr<grpc::Channel> MakeChannel(const std::string &target) {
+std::shared_ptr<grpc::Channel> MakeChannel(const std::string &target,
+                                           std::shared_ptr<grpc::ChannelCredentials> credentials) {
   grpc::ChannelArguments args;
   args.SetMaxReceiveMessageSize(kMaxMessageBytes);
   args.SetMaxSendMessageSize(kMaxMessageBytes);
-  return grpc::CreateCustomChannel(target, grpc::InsecureChannelCredentials(), args);
+  if (!credentials) {
+    credentials = grpc::InsecureChannelCredentials();
+  }
+  return grpc::CreateCustomChannel(target, credentials, args);
 }
 
 }  // namespace
 
-std::shared_ptr<Transport> GrpcTransport(const std::string &target) {
-  return std::make_shared<GrpcTransportImpl>(MakeChannel(target));
+std::shared_ptr<Transport> GrpcTransport(const std::string &target,
+                                         std::shared_ptr<grpc::ChannelCredentials> credentials) {
+  return std::make_shared<GrpcTransportImpl>(MakeChannel(target, std::move(credentials)));
 }
 
-std::unique_ptr<Client> Client::Dial(const std::string &target,
-                                     RetryPolicy retry) {
-  return std::make_unique<Client>(GrpcTransport(target), retry);
+std::unique_ptr<Client> Client::Dial(const std::string &target, RetryPolicy retry,
+                                     std::shared_ptr<grpc::ChannelCredentials> credentials) {
+  return std::make_unique<Client>(GrpcTransport(target, std::move(credentials)), retry);
 }
 
 Result<std::unique_ptr<Client>> Client::DialTransactionStreams(
-    const std::string &target, int concurrency, RetryPolicy retry) {
+    const std::string &target, int concurrency, RetryPolicy retry,
+    std::shared_ptr<grpc::ChannelCredentials> credentials) {
   if (concurrency < 1 || concurrency > 64) {
     Error error;
     error.message = "transaction streams require 1..64 callers";
     return std::unexpected(std::move(error));
   }
   return std::make_unique<Client>(
-      std::make_shared<GrpcTransportImpl>(MakeChannel(target), concurrency), retry);
+      std::make_shared<GrpcTransportImpl>(MakeChannel(target, std::move(credentials)),
+                                          concurrency),
+      retry);
 }
 
 }  // namespace bess::sdk

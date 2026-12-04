@@ -34,7 +34,8 @@ Columns:
 | Resource page entries (ReadResource) | 4096 default, 65536 maximum | `kMaxPageEntries` (`control/api_v2.cc`), `ReadResourceRequest.max_entries` | Per request | The request's value is clamped to the maximum; a page is also bounded at 3 MiB of serialized message (about 70 MiB of entries was tested), a larger single entry travelling alone |
 | Default gRPC port | 10514 | `kDefaultPort` (`runtime/opts.cc`) | `--grpc_url` (or the deprecated `-p`) | — |
 | Default bind address | 127.0.0.1 | `kDefaultBindAddr` (`runtime/opts.cc`) | `-b` | — |
-| HTTP adapter (JSON API, events, `/metrics`, page; D-125) | off | `FLAGS_http_addr` (`runtime/opts.cc`) | `--http_addr HOST:PORT` (the host is required; only a loopback host keeps it local) | — |
+| HTTP adapter (JSON API, events, `/metrics`, page; D-125) | off | `FLAGS_http_addr` (`runtime/opts.cc`) | `--http_addr HOST:PORT` (the host is required; a host that is not a loopback literal needs `--allow_insecure_remote_control`, D-214) | bessd refuses to start |
+| gRPC TLS certificate refresh (D-214) | 60 s | `kCertificateRefreshSeconds` (`control/control_security.cc`) | No | A renewed certificate, key or client CA takes effect for handshakes after the next read; open connections keep their session |
 | HTTP request headers / body / concurrent connections / time to send a request | 64 KiB and 64 headers / 64 MiB / 64 / 10 s from accept | `kMaxHeaderBytes`, `kMaxHeaders`, `kMaxBodyBytes`, `kMaxConnections`, `kIoTimeout` (`control/http_server.cc`) | No | 431 (400 past 64 headers) / 413 / 503 / 408 |
 | Scheduler quiescent interval | 10 µs | `kDefaultQuiescentIntervalUs` (`scheduler.h`) | `BESS_QUIESCENT_INTERVAL_US` (µs, or `rounds`), read when a worker starts | — |
 | RCU retire high water | 4,096 pending retirements | `RcuDomain::kDefaultRetireHighWater` | No | the control thread reclaims, waiting for a grace period if needed; the packet path never waits |

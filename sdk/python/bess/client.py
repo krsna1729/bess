@@ -393,7 +393,9 @@ class Client:
     """
 
     def __init__(self, addr=None, channel=None, transport=None, retry=None,
-                 sleep=time.sleep, *, transaction_streams=0):
+                 sleep=time.sleep, *, transaction_streams=0, credentials=None):
+        """`credentials` (grpc.ssl_channel_credentials) dials `addr` over TLS
+        (D-214); without it, `addr` is plaintext."""
         if type(transaction_streams) is not int or not 0 <= transaction_streams <= 64:
             raise errors.InvalidRequestError("transaction_streams must be an integer from 0 to 64")
         if transport is not None:
@@ -401,10 +403,13 @@ class Client:
         elif channel is not None:
             self._transport = Transport(channel)
         elif addr is not None:
-            self._transport = Transport(grpc.insecure_channel(addr, options=[
+            options = [
                 ("grpc.max_send_message_length", 64 << 20),
                 ("grpc.max_receive_message_length", 64 << 20),
-            ]))
+            ]
+            self._transport = Transport(
+                grpc.secure_channel(addr, credentials, options=options) if credentials
+                else grpc.insecure_channel(addr, options=options))
         else:
             raise ValueError("one of addr, channel or transport is required")
         self.retry = retry or RetryPolicy()

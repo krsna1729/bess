@@ -646,15 +646,71 @@ its reader goes away.
 Not yet: an interactive shell. The Python bessctl and the legacy commands it
 used are gone (D-140): `bessctl` runs manifests and one-shot commands.
 
+## Transport security (D-214)
+
+bessd's control API accepts plaintext only on a unix socket or a loopback
+address. To serve gRPC anywhere else, enable mutual TLS:
+
+```sh
+bessd --grpc_url=0.0.0.0:10514 \
+  --grpc_tls_cert=server.pem --grpc_tls_key=server.key --grpc_tls_client_ca=clients-ca.pem
+```
+
+- **TLS 1.3 only.** The listener rejects TLS 1.2 when bessd is built against
+  gRPC 1.61 or later. An older gRPC (Ubuntu 24.04 ships 1.51) cannot set a
+  minimum version: the listener accepts TLS 1.2 as well, and bessd logs a
+  warning at startup. Key exchange follows the TLS
+  libraries' preference. When both ends support it, they negotiate the
+  `X25519MLKEM768` hybrid post-quantum exchange. This was checked with bessd's
+  OpenSSL 3.6 against OpenSSL `s_client`, Go's `crypto/tls` and Python grpcio
+  1.84 (its bundled BoringSSL offers it first). A library without ML-KEM (for
+  example OpenSSL 3.0) negotiates a classical group
+  instead. The hybrid exchange protects confidentiality against
+  harvest-now-decrypt-later collection; certificates and their signatures stay
+  classical.
+- **Client certificates.** When `--grpc_tls_client_ca` is set, every client must
+  present a certificate that CA signed. Any client with such a certificate has
+  full control: there are no per-method roles.
+- **Rotation.** bessd checks the three files again every 60 s. New handshakes use
+  the last good read; connections that are already open keep their session.
+- **Refused at startup.** bessd refuses to start in these cases:
+  - a non-loopback gRPC address without a client CA;
+  - a non-loopback `--http_addr` (HTTP has neither TLS nor authentication);
+  - a certificate without its key;
+  - a client CA without a server certificate;
+  - a missing or empty file.
+
+  `--allow_insecure_remote_control` accepts the first two cases and logs a
+  warning. With it, anyone who can reach the port controls bessd. bessd makes
+  these checks before `-k` stops a running bessd, so a refused restart leaves
+  the old one serving. A malformed PEM file, or a key that does not match its
+  certificate, is not detected at startup: bessd starts, and every handshake
+  fails.
+
+To dial a TLS listener, each SDK uses its own gRPC library's credentials:
+
+| Client | TLS dial |
+|---|---|
+| Go | `bess.Dial(target, grpc.WithTransportCredentials(credentials.NewTLS(cfg)))`, and the same option on `DialTransactionStreams`. Go's `crypto/tls` offers `X25519MLKEM768` by default. |
+| C++ | `Client::Dial(target, retry, grpc::SslCredentials(options))`, and the same last argument on `DialTransactionStreams`. |
+| Python | `Client(addr, credentials=grpc.ssl_channel_credentials(ca, key, cert))`. |
+| bessctl | `BESS_TLS_CA`, plus `BESS_TLS_CERT` and `BESS_TLS_KEY` for mutual TLS. A certificate and key are set together, and need `BESS_TLS_CA`; otherwise bessctl exits 2. |
+
+The server certificate must name the host the client dials. A gRPC client
+connecting through a unix socket names the server by the socket path, so TLS on
+a unix socket also needs the client's target-name override.
+
 ## HTTP (in bessd, D-125)
 
 Off by default. `bessd --http_addr 127.0.0.1:8080` (or `BESSD_HTTP_ADDR`)
 serves HTTP on its own threads, none of them a worker. The host is required:
-a loopback host keeps it on the machine, and any other (`0.0.0.0`, a routable
-address) serves the network with no authentication and no TLS, which bessd
-logs as a warning. Each request is a call on bessd's own gRPC server through
-an in-process channel, so HTTP and gRPC answer alike, under the same epoch
-rules (D-106), and there is one authorization point.
+a loopback host keeps it on the machine. Any other (`0.0.0.0`, a routable
+address) would serve the network with no authentication and no TLS, so
+bessd refuses to start unless `--allow_insecure_remote_control` is also
+given, and then logs a warning (D-214). Each request is a call on bessd's
+own gRPC server through an in-process channel, so HTTP and gRPC answer
+alike, under the same epoch rules (D-106), and there is one authorization
+point.
 
 | Route | What |
 |---|---|

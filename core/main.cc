@@ -12,21 +12,22 @@
 #include "utils/logging.h"
 #include <gflags/gflags.h>
 
-#include "dataplane/batch_tuning.h"
 #include "api_server.h"
 #include "bessctl/cli.h"
 #include "bessd.h"
 #include "cli_mode.h"
-#include "framework/plugin_loader.h"
+#include "control/control_security.h"
 #include "control/http_server.h"
+#include "dataplane/batch_tuning.h"
 #include "debug.h"
-#include "runtime/opts.h"
-#include "runtime/numa_placement.h"
-#include "runtime/malloc_policy.h"
-#include "runtime/simd_width.h"
+#include "framework/plugin_loader.h"
 #include "packet_pool.h"
-#include "runtime/startup.h"
 #include "port.h"
+#include "runtime/malloc_policy.h"
+#include "runtime/numa_placement.h"
+#include "runtime/opts.h"
+#include "runtime/simd_width.h"
+#include "runtime/startup.h"
 #include "utils/dpdk_memory.h"
 #include "utils/format.h"
 #include "version.h"
@@ -77,6 +78,36 @@ int main(int argc, char *argv[]) {
     grpc_url = bess::utils::Format("%s:%d", FLAGS_b.c_str(), FLAGS_p);
   }
 
+  // The control listeners' exposure and TLS files (D-214), checked before -k
+  // stops a running bessd, so a remote listener without mutual TLS, or a
+  // missing, empty or mismatched TLS file, fails this command with the reason
+  // on its terminal. The credentials themselves start gRPC's threads, so they
+  // are built after the fork, next to the listener.
+  const bess::control::ControlTls tls{FLAGS_grpc_tls_cert, FLAGS_grpc_tls_key,
+                                      FLAGS_grpc_tls_client_ca};
+  for (const std::string &error :
+       {bess::control::RefuseGrpcListener(grpc_url, tls,
+                                          FLAGS_allow_insecure_remote_control),
+        FLAGS_http_addr.empty()
+            ? std::string()
+            : bess::control::RefuseHttpListener(
+                  FLAGS_http_addr, FLAGS_allow_insecure_remote_control)}) {
+    if (!error.empty()) {
+      LOG(ERROR) << error;
+      return 1;
+    }
+  }
+  if (!bess::control::IsLocalGrpcUrl(grpc_url) && !tls.mutual()) {
+    LOG(WARNING) << "gRPC on " << grpc_url
+                 << ", beyond loopback without mutual TLS: whoever reaches it "
+                    "controls this bessd (--allow_insecure_remote_control)";
+  }
+  if (!tls.cert.empty() && !bess::control::RefusesTls12()) {
+    LOG(WARNING) << "this bessd's gRPC cannot set a minimum TLS version (1.61 "
+                    "and later can): the listener accepts TLS 1.2 as well as "
+                    "1.3";
+  }
+
   // Decision D-031 (docs/decisions.md).
   // Daemons keep a pidfile so -k can restart the same RPC endpoint. Distinct
   // endpoints get distinct default pidfiles; foreground PID 1 needs no file
@@ -96,7 +127,8 @@ int main(int argc, char *argv[]) {
   if (!FLAGS_http_addr.empty()) {
     http = std::make_unique<bess::control::HttpServer>();
     std::string error;
-    if (!http->Bind(FLAGS_http_addr, FLAGS_http_allowed_hosts, &error)) {
+    if (!http->Bind(FLAGS_http_addr, FLAGS_http_allowed_hosts,
+                    FLAGS_allow_insecure_remote_control, &error)) {
       LOG(ERROR) << error;
       return 1;
     }
@@ -183,7 +215,7 @@ int main(int argc, char *argv[]) {
   {
     ApiServer server;
 
-    server.Listen(grpc_url);
+    server.Listen(grpc_url, bess::control::ServerCredentials(tls));
     if (http) {
       server.ServeHttp(std::move(http));
     }

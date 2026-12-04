@@ -18,6 +18,10 @@
 
 #include "control_v2.pb.h"
 
+namespace grpc {
+class ChannelCredentials;
+}  // namespace grpc
+
 namespace bess::sdk {
 
 // The trailer that carries a failed call's ErrorDetail.
@@ -91,8 +95,10 @@ class Transport {
   }
 };
 
-// A transport over a gRPC channel to `target` (no TLS, BESS's message limits).
-std::shared_ptr<Transport> GrpcTransport(const std::string &target);
+// A transport over a gRPC channel to `target` with BESS's message limits;
+// `credentials` null: plaintext.
+std::shared_ptr<Transport> GrpcTransport(
+    const std::string &target, std::shared_ptr<grpc::ChannelCredentials> credentials = nullptr);
 
 }  // namespace bess::sdk
 

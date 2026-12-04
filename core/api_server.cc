@@ -33,15 +33,18 @@ void ApiServer::ServeHttp(std::unique_ptr<bess::control::HttpServer> http) {
   http_ = std::move(http);
 }
 
-void ApiServer::Listen(const std::string &addr) {
+void ApiServer::Listen(const std::string &addr,
+                       std::shared_ptr<grpc::ServerCredentials> credentials) {
   if (!builder_) {
     bess::control::PrepareControlServer();  // before the first builder
     builder_ = std::make_unique<grpc::ServerBuilder>();
   }
 
-  LOG(INFO) << "Server listening on " << addr;
+  LOG(INFO) << "Server listening on " << addr << (credentials ? " (TLS)" : "");
 
-  builder_->AddListeningPort(addr, grpc::InsecureServerCredentials());
+  builder_->AddListeningPort(addr, credentials
+                                       ? std::move(credentials)
+                                       : grpc::InsecureServerCredentials());
 }
 
 void ApiServer::Run() {

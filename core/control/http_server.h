@@ -55,13 +55,15 @@ class HttpServer {
 
   // Binds and listens on `address`, "HOST:PORT" (an IPv6 host in brackets;
   // port 0: any free one). The host is required: serving beyond loopback
-  // is spelled out (0.0.0.0, a routable address) and logged as a warning,
-  // since anyone who reaches the port controls the daemon.
+  // is spelled out (0.0.0.0, a routable address), refused unless
+  // `allow_remote` (D-214) and then logged as a warning, since anyone who
+  // reaches the port controls the daemon.
   // `allowed_hosts`: comma-separated names (no port) that requests may
   // also carry as Host, e.g. the DNS name of a non-loopback address.
-  // False, with `error` set, if the address is malformed or cannot be
-  // bound.
-  bool Bind(const std::string &address, const std::string &allowed_hosts, std::string *error);
+  // False, with `error` set, if the address is malformed, cannot be bound,
+  // or is not loopback without `allow_remote`.
+  bool Bind(const std::string &address, const std::string &allowed_hosts,
+            bool allow_remote, std::string *error);
   // The bound address ("127.0.0.1:8080"); valid after Bind.
   const std::string &address() const { return address_; }
   uint16_t port() const { return port_; }
