@@ -703,7 +703,7 @@ Reply Route(const Request &req, const std::shared_ptr<grpc::Channel> &channel) {
 HttpServer::~HttpServer() { Stop(); }
 
 bool HttpServer::Bind(const std::string &address, const std::string &allowed_hosts,
-                      std::string *error) {
+                      bool allow_remote, std::string *error) {
   const size_t colon = address.rfind(':');
   if (colon == std::string::npos || colon == 0 || colon + 1 == address.size()) {
     *error = "--http_addr '" + address +
@@ -741,6 +741,14 @@ bool HttpServer::Bind(const std::string &address, const std::string &allowed_hos
     sockaddr_storage bound{};
     socklen_t len = sizeof(bound);
     getsockname(fd, reinterpret_cast<sockaddr *>(&bound), &len);
+    if (!allow_remote && !IsLoopback(reinterpret_cast<const sockaddr *>(&bound))) {
+      close(fd);
+      freeaddrinfo(found);
+      *error = "--http_addr '" + address +
+               "' reaches beyond this machine, and HTTP has no authentication or TLS: "
+               "bind loopback, or pass --allow_insecure_remote_control";
+      return false;
+    }
     listen_fd_ = fd;
     address_ = FormatAddress(reinterpret_cast<const sockaddr *>(&bound), len);
     port_ = ntohs(bound.ss_family == AF_INET6

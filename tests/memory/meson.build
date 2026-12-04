@@ -77,6 +77,7 @@ test_memory_mb = {
   'control_api_v2_test': 344,
   'control_apply_pipeline_test': 280,
   'control_control_plane_test': 168,
+  'control_control_security_test': 200,
   'control_dataplane_transactions_test': 336,
   'control_maintenance_loop_test': 88,
   'control_metrics_exposition_test': 40,

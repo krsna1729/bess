@@ -129,13 +129,29 @@ DEFINE_int32(
 static const bool _p_dummy[[maybe_unused]] =
     google::RegisterFlagValidator(&FLAGS_p, &ValidateTCPPort);
 
+// D-214: gRPC over TLS 1.3; with a client CA, every client presents a
+// certificate the CA signed. The files are read again when they change.
+DEFINE_string(grpc_tls_cert, "",
+              "PEM certificate chain the gRPC listener presents; with --grpc_tls_key, "
+              "the listener speaks TLS 1.3 only. Re-read when the file changes");
+DEFINE_string(grpc_tls_key, "", "PEM private key for --grpc_tls_cert");
+DEFINE_string(grpc_tls_client_ca, "",
+              "PEM CA bundle; when set, every gRPC client must present a certificate "
+              "it signed (mutual TLS). Required to serve gRPC beyond loopback");
+// Off loopback, gRPC without mutual TLS and HTTP (which has neither) let
+// whoever reaches the port control bessd; refused unless this is set.
+DEFINE_bool(allow_insecure_remote_control, false,
+            "Serve gRPC beyond loopback without mutual TLS, or HTTP beyond loopback: "
+            "whoever reaches the port controls this bessd");
+
 // D-125: HTTP is off unless an address is named; the host is required, so
-// serving beyond loopback is always spelled out.
+// serving beyond loopback is always spelled out (and needs
+// --allow_insecure_remote_control, D-214).
 DEFINE_string(http_addr, "",
               "HOST:PORT for bessd's HTTP adapter (JSON API on /v2/, server-sent "
               "events, /metrics, a status page); empty (default): no HTTP. "
               "127.0.0.1:PORT keeps it local; any other host serves the network "
-              "without authentication");
+              "without authentication and needs --allow_insecure_remote_control");
 
 // Requests whose Host is none of these, localhost, an IP address or the
 // --http_addr host are refused: a web page that rebinds its DNS name to

@@ -376,7 +376,10 @@ type Client struct {
 	closeTransport context.CancelFunc
 }
 
-// Dial connects to bessd's gRPC endpoint (no TLS, like bessd).
+// Dial connects to bessd's gRPC endpoint, plaintext unless opts carries
+// grpc.WithTransportCredentials: credentials.NewTLS with the CA and, for
+// mutual TLS, a client certificate dials a TLS listener (D-214). Go's
+// crypto/tls offers the X25519MLKEM768 hybrid key exchange by default.
 func Dial(target string, opts ...grpc.DialOption) (*Client, error) {
 	opts = append([]grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),

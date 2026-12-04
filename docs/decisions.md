@@ -9256,7 +9256,8 @@ per-daemon effect independent of the tune, same instruction count) is noted, not
 
 ## D-125 HTTP inside bessd: protobuf-JSON, server-sent events, `/metrics`, a static page
 
-**Status:** accepted.
+**Status:** accepted. **Amended by D-214 (2026-12-03):** a non-loopback `--http_addr` is refused at startup
+unless `--allow_insecure_remote_control` is set; it is no longer only a warning.
 
 **Problem.** D-104 puts HTTP and the UI inside bessd, off or on localhost by default, so one process keeps one
 source of state and one authorization point. bessd served only gRPC: a browser, `curl` or a Prometheus scraper
@@ -15029,3 +15030,75 @@ id is skipped, the unheld one retired); `ConsistencyRpcTest.*` in `control_datap
 `AKeyNamedTwiceInOneRequestIsRefused`, `ReplaceScopeKeepsTheRequestedLevelForPlainOps`, through the real
 server with a scope resource that references meters); the `control_transaction_fuzz` model now predicts
 requests with `replace_scopes` (seven new corpus seeds). The plain path's cost was not measured.
+
+## D-214 The control listener: plaintext only on this machine, mutual TLS 1.3 beyond it
+
+**Status:** accepted (2026-12-03). Amends D-125.
+**Code:** `core/control/control_security.{h,cc}` (`IsLocalGrpcUrl`, `ServerCredentials`, `RefuseGrpcListener`),
+`core/main.cc`, `core/api_server.{h,cc}` (`Listen` takes credentials), `core/control/http_server.{h,cc}` (`Bind`
+takes `allow_remote`), `core/runtime/opts.{h,cc}` (`--grpc_tls_cert`, `--grpc_tls_key`, `--grpc_tls_client_ca`,
+`--allow_insecure_remote_control`), `sdk/cpp` (`Client::Dial`, `DialTransactionStreams` and `GrpcTransport`
+take channel credentials), `sdk/python/bess/client.py` (`credentials=`), `bessctl/main.cc` (`BESS_TLS_*`),
+`docs/control-sdk.md`, `docs/running-in-containers.md`.
+
+**Problem.** gRPC used `InsecureServerCredentials` on any address `--grpc_url` named, and HTTP served beyond
+loopback with only a warning. Both carry the whole control and administration API, so `--grpc_url=0.0.0.0:...`
+gave control of the dataplane to anyone who could reach the port. The traffic was readable on the wire, and
+recorded traffic would remain readable later (harvest now, decrypt later).
+
+**Decision.**
+
+- **Local stays plaintext.** A unix socket and a loopback literal (`localhost`, 127.0.0.0/8, `::1`, with or
+  without gRPC's `ipv4:`/`ipv6:`/`dns:` scheme) are local. Every other address is remote, including
+  `0.0.0.0`, `[::]`, a DNS name and `vsock:`. A co-located controller should use a unix socket: filesystem
+  permissions control who may connect.
+- **Remote control requires mutual TLS.** bessd refuses to start on a remote gRPC address without
+  `--grpc_tls_client_ca`, and on a remote `--http_addr` (HTTP has neither TLS nor authentication).
+  `--allow_insecure_remote_control` overrides both refusals and logs a warning; it records that the operator
+  chose a network policy, or a proxy, as the security boundary. Server-only TLS still lets any client control
+  bessd, so it does not satisfy the remote rule. Authorization is all or nothing: any client with a
+  certificate from the client CA has the full API.
+- **TLS 1.3 only, through gRPC's TLS credentials.** `grpc::experimental::TlsServerCredentials` uses a
+  `FileWatcherCertificateProvider`, which reads the files again every 60 s so certificates can rotate without
+  a restart. TLS 1.2 is refused. bessd does not set key-exchange groups, so the TLS library's defaults decide
+  them. OpenSSL 3.5 and later put `X25519MLKEM768` first, and gRPC 1.84 does not pin a classical curve.
+  Setting the groups explicitly would need gRPC 1.84's `set_key_exchange_groups`, which the CI distribution's
+  gRPC (1.51) does not have.
+- **Check before `-k`, build after the fork.** The refusals and the file checks create no gRPC object and run
+  before the pidfile step. `-k` stops a running bessd there, so a refused restart leaves it serving, and the
+  reason reaches the starting terminal. The credentials start gRPC's threads (its timer threads, and the
+  provider's refresh thread), and `fork()` keeps only the calling thread. They are therefore built right
+  before `Listen`, after `Daemonize()` and the memory-node placement. A daemonized bessd then still re-reads
+  its files, and its shutdown joins no thread it never had. The bind keeps checking the bound HTTP address as
+  a backstop.
+- **Clients bring their library's credentials.** Go already accepted `grpc.WithTransportCredentials` in
+  `Dial`'s options. C++ gains a trailing `std::shared_ptr<grpc::ChannelCredentials>`, and Python gains
+  `credentials=`; both keep the 64 MiB message limits. bessctl reads `BESS_TLS_CA`, `BESS_TLS_CERT` and
+  `BESS_TLS_KEY`. The SDKs add no TLS policy of their own.
+
+**Consequences.** A deployment that served gRPC or HTTP on `0.0.0.0` without TLS now fails at startup with the
+reason, until it either adds mutual TLS or passes `--allow_insecure_remote_control`. The kubelet's gRPC probe
+cannot present a client certificate; a mutual-TLS pod uses an exec probe instead. The hybrid exchange
+protects session keys only; certificate signatures remain classical until the libraries ship ML-DSA. The
+3GPP interfaces (N3, N4, N9) are outside this decision.
+
+**Evidence.** `control_control_security_test`:
+
+- `OnlyUnixSocketsAndLoopbackAreLocal` checks 13 local URLs and 10 remote ones.
+- `RemoteListenerNeedsMutualTlsOrConsent` covers the refusal rule, including server-only TLS on a remote
+  address.
+- `InconsistentOrMissingFilesAreRefused` covers inconsistent and missing files.
+- `RemoteListenerNeedsMutualTlsOrConsent` also covers the HTTP rule: 3 loopback literals, 3 remote hosts, and
+  consent. An address without a host is left to the bind, which names the expected form
+  (`HttpDefaultTest.AddressWithoutHostIsRefused` in `live_http`).
+- `ServesOnlyClientsTheCaSigned` runs an in-process `ApiServer` over TLS on a unix socket. It accepts a client
+  certificate signed by the CA. It refuses no certificate, a certificate from another CA, plaintext, and an
+  `openssl s_client -tls1_2` handshake. An `s_client -tls1_3` handshake must succeed first, so a broken
+  `s_client` command cannot pass the TLS 1.2 check. With OpenSSL 3.6.5 on this host,
+  `s_client -groups X25519MLKEM768` printed `Negotiated TLS1.3 group: X25519MLKEM768`. Where `openssl` lacks
+  ML-KEM, the test skips only the group check and prints why.
+
+Changing the minimum to TLS 1.2 made `ServesOnlyClientsTheCaSigned` fail with "TLS 1.2 accepted", so the
+check can fail. `live_http` passes unchanged because its listener is on loopback. A daemonized bessd
+(without `-f`) with mutual TLS was checked by hand. It served a renewed server certificate within one refresh
+period, and it exited on SIGTERM. With `-k`, a refused remote `--http_addr` left the running bessd serving.

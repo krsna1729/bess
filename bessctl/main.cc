@@ -33,6 +33,8 @@
 #include <thread>
 #include <vector>
 
+#include <grpcpp/security/credentials.h>
+
 #include "bess/sdk/client.h"
 #include "cli.h"
 #include "manifest.h"
@@ -94,7 +96,9 @@ A manifest is a control_v2 Pipeline in protobuf JSON or YAML (by extension,
 MODULE/TABLE, to its contents: a map's entries as a list of {key, value}
 ([] clears it), a singleton's value as an object; listed resources become
 exactly that, others are left alone. FILE "-" is standard input. The daemon
-is -s, else $BESS_SERVER, else localhost:10514.
+is -s, else $BESS_SERVER, else localhost:10514. For a TLS listener (D-214),
+$BESS_TLS_CA names the PEM CA that signed bessd's certificate, and
+$BESS_TLS_CERT and $BESS_TLS_KEY this client's certificate and key.
 )";
 
 int Usage() {
@@ -749,7 +753,34 @@ int bess::ctl::Main(int argc, char **argv) {
   const std::span<const std::string> rest(args.begin() + 1, args.end());
 
   HandleSignalsOnAThread();
-  Cli cli(Client::Dial(server));
+  std::shared_ptr<grpc::ChannelCredentials> credentials;
+  const auto env = [](const char *name) {
+    const char *value = std::getenv(name);
+    return std::string(value != nullptr ? value : "");
+  };
+  const std::string ca = env("BESS_TLS_CA"), cert = env("BESS_TLS_CERT"), key = env("BESS_TLS_KEY");
+  if (cert.empty() != key.empty() || (ca.empty() && !cert.empty())) {
+    std::println(stderr, "bessctl: BESS_TLS_CERT and BESS_TLS_KEY go together, and need BESS_TLS_CA");
+    return 2;
+  }
+  if (!ca.empty()) {
+    grpc::SslCredentialsOptions tls;
+    using Pem = std::pair<const std::string *, std::string *>;
+    for (const auto &[path, pem] : {Pem{&ca, &tls.pem_root_certs}, Pem{&cert, &tls.pem_cert_chain},
+                                    Pem{&key, &tls.pem_private_key}}) {
+      if (path->empty()) {
+        continue;
+      }
+      std::ifstream file(*path);
+      if (!file) {
+        std::println(stderr, "bessctl: cannot read {}", *path);
+        return 2;
+      }
+      pem->assign(std::istreambuf_iterator<char>(file), {});
+    }
+    credentials = grpc::SslCredentials(tls);
+  }
+  Cli cli(Client::Dial(server, {}, std::move(credentials)));
   const auto one_file = [&](auto fn) {
     return rest.size() == 1 ? fn(rest[0]) : Usage();
   };

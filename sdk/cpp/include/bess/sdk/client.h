@@ -249,13 +249,18 @@ class Client {
  public:
   using SleepFn = std::function<void(std::chrono::nanoseconds)>;
 
-  // Connects to bessd's gRPC endpoint (no TLS, like bessd).
-  static std::unique_ptr<Client> Dial(const std::string &target,
-                                      RetryPolicy retry = {});
+  // Connects to bessd's gRPC endpoint. `credentials` null: plaintext, for a
+  // unix socket or loopback; for a TLS listener (D-214), e.g.
+  // grpc::SslCredentials with the CA and, for mutual TLS, a client key and
+  // certificate.
+  static std::unique_ptr<Client> Dial(
+      const std::string &target, RetryPolicy retry = {},
+      std::shared_ptr<grpc::ChannelCredentials> credentials = nullptr);
   // Bounded persistent transaction streams; all other RPCs are unchanged.
   // Lost attempts use the ordinary GetTransaction/epoch resolution.
   static Result<std::unique_ptr<Client>> DialTransactionStreams(
-      const std::string &target, int concurrency, RetryPolicy retry = {});
+      const std::string &target, int concurrency, RetryPolicy retry = {},
+      std::shared_ptr<grpc::ChannelCredentials> credentials = nullptr);
 
   // Uses `transport` (a test's, or another channel's). `sleep` waits between
   // busy retries (default: std::this_thread::sleep_for).

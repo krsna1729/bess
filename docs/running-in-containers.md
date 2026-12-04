@@ -15,8 +15,9 @@ scenario and the Kubernetes settings):
 | packet buffers | `--buffers` (default 262,144 in one pool on the memory node, about 600 MB); size it for your pipeline -- modules need memory too. Admitted like a table (see [Memory](#memory)) | `--buffers`, `BESSD_BUFFERS` |
 | NICs | the PCI addresses a device plugin assigned (`PCIDEVICE_*` environment, e.g. the SR-IOV network device plugin); otherwise every device DPDK can use | `-pci_allow`, `BESSD_PCI_ALLOW` |
 | IOVA mode | DPDK's choice: VA with an IOMMU (vfio-pci, the recommended binding), PA where hardware needs it | `-iova`, `BESSD_IOVA` |
-| HTTP (JSON API, server-sent events, Prometheus `/metrics`, a status page; D-125) | off | `--http_addr`, `BESSD_HTTP_ADDR`: `127.0.0.1:PORT` for the pod alone (a sidecar scraper); `0.0.0.0:PORT` serves the network with no authentication, so only behind a network policy. A request's `Host` must be `localhost`, an IP address (a scrape by pod IP is one) or a DNS name in `--http_allowed_hosts` / `BESSD_HTTP_ALLOWED_HOSTS` (e.g. a Service name) |
-| any flag | `BESSD_<FLAG>` environment variable (e.g. `BESSD_GRPC_URL=0.0.0.0:10514`); the command line wins | -- |
+| gRPC control (D-214) | `127.0.0.1:10514`, plaintext | `--grpc_url`, `BESSD_GRPC_URL`: a unix socket in a volume shared with the controller's container keeps control off the network. Any non-loopback address, `0.0.0.0` included, needs mutual TLS (`--grpc_tls_cert`, `--grpc_tls_key`, `--grpc_tls_client_ca`, or `BESSD_GRPC_TLS_*`, e.g. mounted from a Kubernetes Secret, re-read every 60 s), or bessd refuses to start unless `--allow_insecure_remote_control` is given |
+| HTTP (JSON API, server-sent events, Prometheus `/metrics`, a status page; D-125) | off | `--http_addr`, `BESSD_HTTP_ADDR`: `127.0.0.1:PORT` for the pod alone (a sidecar scraper). HTTP has no authentication or TLS, so `0.0.0.0:PORT` is refused unless `--allow_insecure_remote_control` is given, and then belongs only behind a network policy. A request's `Host` must be `localhost`, an IP address (a scrape by pod IP is one) or a DNS name in `--http_allowed_hosts` / `BESSD_HTTP_ALLOWED_HOSTS` (e.g. a Service name) |
+| any flag | `BESSD_<FLAG>` environment variable (e.g. `BESSD_GRPC_URL=unix:/run/bess/control.sock`); the command line wins | -- |
 
 Behaviour a container runtime relies on:
 
@@ -40,7 +41,9 @@ Behaviour a container runtime relies on:
   clean.
 - **Health:** the standard `grpc.health.v1.Health` service answers SERVING
   (usable as a gRPC liveness/readiness probe); server reflection lets
-  generic tools list the API without BESS's protos.
+  generic tools list the API without BESS's protos. The kubelet's gRPC probe
+  dials the pod IP without a client certificate, so with mutual TLS use an
+  exec probe (`bessd ctl status` with `BESS_SERVER` and `BESS_TLS_*`) instead.
 - **No root required:** bessd needs its VFIO devices (`/dev/vfio`) and
   hugepages (the hugetlb group or `CAP_IPC_LOCK`); it warns when not root
   and DPDK reports whatever is missing.

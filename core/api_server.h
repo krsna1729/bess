@@ -9,6 +9,7 @@
 
 namespace grpc {
 class ServerBuilder;
+class ServerCredentials;
 }  // namespace grpc
 
 namespace bess::control {
@@ -26,8 +27,10 @@ class ApiServer {
   ApiServer(const ApiServer &) = delete;
   ApiServer &operator=(const ApiServer &) = delete;
 
-  // `addr` is a gRPC url.
-  void Listen(const std::string &addr);
+  // `addr` is a gRPC url; `credentials` its transport security (null:
+  // plaintext; bessd's are control/control_security.h's, D-214).
+  void Listen(const std::string &addr,
+              std::shared_ptr<grpc::ServerCredentials> credentials = nullptr);
 
   // Run also serves HTTP on `http` (bound already), through an in-process
   // channel to this gRPC server (D-125); stopped when Run ends.
