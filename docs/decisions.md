@@ -15082,8 +15082,16 @@ recorded traffic would remain readable later (harvest now, decrypt later).
 **Consequences.** A deployment that served gRPC or HTTP on `0.0.0.0` without TLS now fails at startup with the
 reason, until it either adds mutual TLS or passes `--allow_insecure_remote_control`. The kubelet's gRPC probe
 cannot present a client certificate; a mutual-TLS pod uses an exec probe instead. The hybrid exchange
-protects session keys only; certificate signatures remain classical until the libraries ship ML-DSA. The
-3GPP interfaces (N3, N4, N9) are outside this decision.
+protects session keys only; certificate signatures remain classical until the libraries ship ML-DSA. Under the
+default groups a peer without ML-KEM still negotiates a classical TLS 1.3 group: the hybrid is preferred, not
+required.
+
+**The 3GPP boundary.** The control API is internal to a UPF built on BESS (controller and bessd), not a 3GPP
+reference point. TS 33.210 6.2.1 requires TLS 1.2 support only where a 3GPP specification points to its TLS
+profile. The UPF's reference points N3, N4 and N9 use NDS/IP, which is IPsec, not TLS (TS 33.501 9.3, 9.9).
+The TLS 1.3 minimum therefore stays. A product that uses bessd's own API as its management interface falls
+under TS 33.117 4.2.3.2.4 and needs its own decision; that is a product-documentation boundary, not a change to
+this listener. Protecting N3, N4 and N9 is outside this decision.
 
 **Evidence.** `control_control_security_test`:
 
