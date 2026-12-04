@@ -36,23 +36,25 @@ using bess::control::RefuseHttpListener;
 
 // A non-empty file in the test's scratch directory.
 std::string Scratch(const std::string &name) {
-  const std::string path = testing::TempDir() + "/bess-control-security-" + name;
+  const std::string path =
+      testing::TempDir() + "/bess-control-security-" + name;
   std::ofstream(path) << "x\n";
   return path;
 }
 
 TEST(ControlSecurity, OnlyUnixSocketsAndLoopbackAreLocal) {
-  for (const char *url : {"unix:/run/bess.sock", "unix:///run/bess.sock", "unix-abstract:bess",
-                          "localhost:10514", "LOCALHOST:10514", "127.0.0.1:10514",
-                          "127.9.9.9:1", "[::1]:10514", "ipv4:127.0.0.1:1,127.0.0.2:1",
-                          "ipv6:[::1]:1", "dns:///localhost:10514", "dns:localhost:1",
-                          "[::ffff:127.0.0.1]:1"}) {
+  for (const char *url :
+       {"unix:/run/bess.sock", "unix:///run/bess.sock", "unix-abstract:bess",
+        "localhost:10514", "LOCALHOST:10514", "127.0.0.1:10514", "127.9.9.9:1",
+        "[::1]:10514", "ipv4:127.0.0.1:1,127.0.0.2:1", "ipv6:[::1]:1",
+        "dns:///localhost:10514", "dns:localhost:1", "[::ffff:127.0.0.1]:1"}) {
     EXPECT_TRUE(IsLocalGrpcUrl(url)) << url;
   }
-  for (const char *url : {"0.0.0.0:10514", "[::]:10514", ":10514", "10.0.0.1:10514",
-                          "bess.example:10514", "dns:///bess.example:1",
-                          "ipv4:127.0.0.1:1,10.0.0.1:1", "localhost.example:1",
-                          "vsock:3:10514", ""}) {
+  for (const char *url :
+       {"0.0.0.0:10514", "[::]:10514", ":10514", "10.0.0.1:10514",
+        "bess.example:10514", "dns:///bess.example:1",
+        "ipv4:127.0.0.1:1,10.0.0.1:1", "localhost.example:1", "vsock:3:10514",
+        ""}) {
     EXPECT_FALSE(IsLocalGrpcUrl(url)) << url;
   }
 }
@@ -81,7 +83,8 @@ TEST(ControlSecurity, RemoteListenerNeedsMutualTlsOrConsent) {
 TEST(ControlSecurity, InconsistentOrMissingFilesAreRefused) {
   const std::string present = Scratch("present.pem");
   for (const ControlTls &tls :
-       {ControlTls{"", "", present}, ControlTls{present, "", ""}, ControlTls{"", present, ""},
+       {ControlTls{"", "", present}, ControlTls{present, "", ""},
+        ControlTls{"", present, ""},
         ControlTls{"/nonexistent/c.pem", "/nonexistent/k.pem", ""},
         ControlTls{present, present, "/nonexistent/ca.pem"}}) {
     EXPECT_NE("", RefuseGrpcListener("unix:/run/bess.sock", tls, true))
@@ -94,7 +97,8 @@ TEST(ControlSecurity, InconsistentOrMissingFilesAreRefused) {
 std::pair<int, std::string> Shell(const std::string &command) {
   std::string out;
   // A fixed openssl command over paths this test created.
-  FILE *pipe = popen((command + " 2>&1").c_str(), "r");  // NOLINT(bugprone-command-processor)
+  // NOLINTNEXTLINE(bugprone-command-processor)
+  FILE *pipe = popen((command + " 2>&1").c_str(), "r");
   if (pipe == nullptr) {
     return {-1, out};
   }
@@ -119,7 +123,8 @@ struct Pki {
   // signed, and a client certificate another CA signed.
   bool Make() {
     char tmpl[] = "bess-tls-XXXXXX";
-    const std::filesystem::path base = std::filesystem::path(testing::TempDir()) / tmpl;
+    const std::filesystem::path base =
+        std::filesystem::path(testing::TempDir()) / tmpl;
     std::string path = base.string();
     if (mkdtemp(path.data()) == nullptr) {
       return false;
@@ -130,9 +135,11 @@ struct Pki {
                             "ec_paramgen_curve:P-256 -nodes -days 1 ";
     for (const std::string &args :
          {std::string("-subj /CN=bess-test-ca -keyout ca.key -out ca.pem"),
-          std::string("-subj /CN=bess-test-other -keyout other.key -out other.pem"),
-          std::string("-subj /CN=localhost -addext subjectAltName=DNS:localhost "
-                      "-CA ca.pem -CAkey ca.key -keyout server.key -out server.pem"),
+          std::string(
+              "-subj /CN=bess-test-other -keyout other.key -out other.pem"),
+          std::string(
+              "-subj /CN=localhost -addext subjectAltName=DNS:localhost "
+              "-CA ca.pem -CAkey ca.key -keyout server.key -out server.pem"),
           std::string("-subj /CN=bess-test-client -CA ca.pem -CAkey ca.key "
                       "-keyout client.key -out client.pem")}) {
       if (const auto [rc, out] = Shell(req + args); rc != 0) {
@@ -154,16 +161,19 @@ struct Pki {
 
 // Over a unix socket gRPC names the server by the socket path; the server's
 // certificate is for "localhost", as a TCP client of loopback would name it.
-std::shared_ptr<grpc::Channel> Channel(const std::string &target,
-                                       const std::shared_ptr<grpc::ChannelCredentials> &credentials) {
+std::shared_ptr<grpc::Channel> Channel(
+    const std::string &target,
+    const std::shared_ptr<grpc::ChannelCredentials> &credentials) {
   grpc::ChannelArguments args;
   args.SetSslTargetNameOverride("localhost");
   return grpc::CreateCustomChannel(target, credentials, args);
 }
 
-grpc::Status Capabilities(const std::shared_ptr<grpc::Channel> &channel, uint64_t *epoch) {
+grpc::Status Capabilities(const std::shared_ptr<grpc::Channel> &channel,
+                          uint64_t *epoch) {
   grpc::ClientContext context;
-  context.set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(2000));
+  context.set_deadline(std::chrono::system_clock::now() +
+                       std::chrono::milliseconds(2000));
   v2::GetCapabilitiesResponse response;
   const grpc::Status status =
       v2::Control::NewStub(channel)->GetCapabilities(&context, {}, &response);
@@ -183,7 +193,8 @@ struct JoinsOnExit {
 TEST(ControlSecurity, ServesOnlyClientsTheCaSigned) {
   Pki pki;
   ASSERT_TRUE(pki.Make());
-  const ControlTls tls{pki.File("server.pem"), pki.File("server.key"), pki.File("ca.pem")};
+  const ControlTls tls{pki.File("server.pem"), pki.File("server.key"),
+                       pki.File("ca.pem")};
   ASSERT_EQ("", RefuseGrpcListener("unix:/run/bess.sock", tls, false));
   auto credentials = bess::control::ServerCredentials(tls);
   ASSERT_NE(nullptr, credentials);
@@ -217,22 +228,27 @@ TEST(ControlSecurity, ServesOnlyClientsTheCaSigned) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
   if (!status.ok()) {
-    run.detach();  // nothing can reach Admin.Shutdown; the process ends with the test
+    run.detach();  // nothing can reach Admin.Shutdown; the process ends with
+                   // the test
     FAIL() << status.error_message();
   }
 
   uint64_t ignored = 0;
-  EXPECT_FALSE(Capabilities(client(nullptr, nullptr), &ignored).ok()) << "no client certificate";
+  EXPECT_FALSE(Capabilities(client(nullptr, nullptr), &ignored).ok())
+      << "no client certificate";
   EXPECT_FALSE(Capabilities(client("other.pem", "other.key"), &ignored).ok())
       << "a client certificate another CA signed";
-  EXPECT_FALSE(Capabilities(Channel(target, grpc::InsecureChannelCredentials()), &ignored).ok())
+  EXPECT_FALSE(Capabilities(Channel(target, grpc::InsecureChannelCredentials()),
+                            &ignored)
+                   .ok())
       << "plaintext";
 
   // TLS 1.3 only, and the hybrid post-quantum group when both ends' TLS
   // library has it (OpenSSL 3.5 and later; older ones cannot offer it).
-  const std::string s_client = "openssl s_client -unix '" + sock + "' -alpn h2 -brief -CAfile '" +
-                               pki.File("ca.pem") + "' -cert '" + pki.File("client.pem") +
-                               "' -key '" + pki.File("client.key") + "' </dev/null";
+  const std::string s_client =
+      "openssl s_client -unix '" + sock + "' -alpn h2 -brief -CAfile '" +
+      pki.File("ca.pem") + "' -cert '" + pki.File("client.pem") + "' -key '" +
+      pki.File("client.key") + "' </dev/null";
   {
     // The positive control: without it, a broken s_client invocation would
     // pass the TLS 1.2 check below.
@@ -241,18 +257,24 @@ TEST(ControlSecurity, ServesOnlyClientsTheCaSigned) {
   }
   {
     const auto [rc, out] = Shell(s_client + " -tls1_2");
-    EXPECT_EQ(std::string::npos, out.find("CONNECTION ESTABLISHED")) << "TLS 1.2 accepted:\n"
-                                                                     << out;
+    EXPECT_EQ(std::string::npos, out.find("CONNECTION ESTABLISHED"))
+        << "TLS 1.2 accepted:\n"
+        << out;
   }
   if (Shell("openssl list -kem-algorithms | grep -q ML-KEM-768").first == 0) {
     const auto [rc, out] = Shell(s_client + " -groups X25519MLKEM768");
-    EXPECT_NE(std::string::npos, out.find("Negotiated TLS1.3 group: X25519MLKEM768")) << out;
+    EXPECT_NE(std::string::npos,
+              out.find("Negotiated TLS1.3 group: X25519MLKEM768"))
+        << out;
   } else {
-    std::printf("SKIPPED: this OpenSSL has no ML-KEM; the hybrid group is not checked\n");
+    std::printf(
+        "SKIPPED: this OpenSSL has no ML-KEM; the hybrid group is not "
+        "checked\n");
   }
 
   grpc::ClientContext context;
-  context.set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(2000));
+  context.set_deadline(std::chrono::system_clock::now() +
+                       std::chrono::milliseconds(2000));
   v2::ShutdownRequest request;
   request.set_daemon_epoch(epoch);
   v2::ShutdownResponse response;

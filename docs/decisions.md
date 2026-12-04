@@ -15102,3 +15102,5 @@ Changing the minimum to TLS 1.2 made `ServesOnlyClientsTheCaSigned` fail with "T
 check can fail. `live_http` passes unchanged because its listener is on loopback. A daemonized bessd
 (without `-f`) with mutual TLS was checked by hand. It served a renewed server certificate within one refresh
 period, and it exited on SIGTERM. With `-k`, a refused remote `--http_addr` left the running bessd serving.
+A Python grpcio 1.84 client offered `X25519MLKEM768` first, with its key share, to an OpenSSL 3.6 `s_server -trace`
+(the library bessd links), and the ServerHello selected it under TLS 1.3.

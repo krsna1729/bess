@@ -12,22 +12,22 @@
 #include "utils/logging.h"
 #include <gflags/gflags.h>
 
-#include "dataplane/batch_tuning.h"
 #include "api_server.h"
 #include "bessctl/cli.h"
 #include "bessd.h"
 #include "cli_mode.h"
-#include "framework/plugin_loader.h"
 #include "control/control_security.h"
 #include "control/http_server.h"
+#include "dataplane/batch_tuning.h"
 #include "debug.h"
-#include "runtime/opts.h"
-#include "runtime/numa_placement.h"
-#include "runtime/malloc_policy.h"
-#include "runtime/simd_width.h"
+#include "framework/plugin_loader.h"
 #include "packet_pool.h"
-#include "runtime/startup.h"
 #include "port.h"
+#include "runtime/malloc_policy.h"
+#include "runtime/numa_placement.h"
+#include "runtime/opts.h"
+#include "runtime/simd_width.h"
+#include "runtime/startup.h"
 #include "utils/dpdk_memory.h"
 #include "utils/format.h"
 #include "version.h"
@@ -86,10 +86,12 @@ int main(int argc, char *argv[]) {
   const bess::control::ControlTls tls{FLAGS_grpc_tls_cert, FLAGS_grpc_tls_key,
                                       FLAGS_grpc_tls_client_ca};
   for (const std::string &error :
-       {bess::control::RefuseGrpcListener(grpc_url, tls, FLAGS_allow_insecure_remote_control),
-        FLAGS_http_addr.empty() ? std::string() : bess::control::RefuseHttpListener(
-                                                      FLAGS_http_addr,
-                                                      FLAGS_allow_insecure_remote_control)}) {
+       {bess::control::RefuseGrpcListener(grpc_url, tls,
+                                          FLAGS_allow_insecure_remote_control),
+        FLAGS_http_addr.empty()
+            ? std::string()
+            : bess::control::RefuseHttpListener(
+                  FLAGS_http_addr, FLAGS_allow_insecure_remote_control)}) {
     if (!error.empty()) {
       LOG(ERROR) << error;
       return 1;
@@ -97,8 +99,8 @@ int main(int argc, char *argv[]) {
   }
   if (!bess::control::IsLocalGrpcUrl(grpc_url) && !tls.mutual()) {
     LOG(WARNING) << "gRPC on " << grpc_url
-                 << ", beyond loopback without mutual TLS: whoever reaches it controls this "
-                    "bessd (--allow_insecure_remote_control)";
+                 << ", beyond loopback without mutual TLS: whoever reaches it "
+                    "controls this bessd (--allow_insecure_remote_control)";
   }
 
   // Decision D-031 (docs/decisions.md).

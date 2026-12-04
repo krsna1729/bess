@@ -42,8 +42,9 @@ void ApiServer::Listen(const std::string &addr,
 
   LOG(INFO) << "Server listening on " << addr << (credentials ? " (TLS)" : "");
 
-  builder_->AddListeningPort(
-      addr, credentials ? std::move(credentials) : grpc::InsecureServerCredentials());
+  builder_->AddListeningPort(addr, credentials
+                                       ? std::move(credentials)
+                                       : grpc::InsecureServerCredentials());
 }
 
 void ApiServer::Run() {

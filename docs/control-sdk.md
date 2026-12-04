@@ -658,9 +658,10 @@ bessd --grpc_url=0.0.0.0:10514 \
 
 - **TLS 1.3 only.** The listener rejects TLS 1.2. Key exchange follows the TLS
   libraries' preference. When both ends support it, they negotiate the
-  `X25519MLKEM768` hybrid post-quantum exchange. This was checked with bessd on
-  OpenSSL 3.6, against OpenSSL `s_client` and against Go's `crypto/tls`. A
-  library without ML-KEM (for example OpenSSL 3.0) negotiates a classical group
+  `X25519MLKEM768` hybrid post-quantum exchange. This was checked with bessd's
+  OpenSSL 3.6 against OpenSSL `s_client`, Go's `crypto/tls` and Python grpcio
+  1.84 (its bundled BoringSSL offers it first). A library without ML-KEM (for
+  example OpenSSL 3.0) negotiates a classical group
   instead. The hybrid exchange protects confidentiality against
   harvest-now-decrypt-later collection; certificates and their signatures stay
   classical.

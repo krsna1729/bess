@@ -260,6 +260,7 @@ their own `test()`.
 | `sample_plugin_sequential_update` | 264 | 209.9 | 210.7 |
 | `route_forward_test` | 232 | 181.3 | 181.2 |
 | `control_api_server_test` | 200 | 154.6 | 155.5 |
+| `control_control_security_test` | 200 | 163.2 | not measured |
 | `flow_expiry_bench` | 200 | - | 159.6 |
 | `modules_drr_test` | 200 | 155.0 | 156.6 |
 | `modules_bridge_test` | 192 | 149.8 | 151.4 |

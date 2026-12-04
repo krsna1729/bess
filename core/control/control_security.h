@@ -41,13 +41,15 @@ std::string RefuseGrpcListener(std::string_view grpc_url, const ControlTls &tls,
 // not: HTTP has no authentication or TLS, so a host other than a loopback
 // literal needs `allow_insecure_remote`. Checked before -k stops a running
 // bessd; the bind checks the bound address again.
-std::string RefuseHttpListener(std::string_view http_addr, bool allow_insecure_remote);
+std::string RefuseHttpListener(std::string_view http_addr,
+                               bool allow_insecure_remote);
 
 // The TLS listener's credentials, null for plaintext. TLS 1.3 only, reading
 // the files again every 60 s, and requiring and verifying a client
 // certificate when `tls.mutual()`. Starts gRPC's threads, so build it after
 // bessd forks; `RefuseGrpcListener` must have accepted `tls`.
-std::shared_ptr<grpc::ServerCredentials> ServerCredentials(const ControlTls &tls);
+std::shared_ptr<grpc::ServerCredentials> ServerCredentials(
+    const ControlTls &tls);
 
 }  // namespace bess::control
 

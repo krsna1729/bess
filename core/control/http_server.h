@@ -62,8 +62,8 @@ class HttpServer {
   // also carry as Host, e.g. the DNS name of a non-loopback address.
   // False, with `error` set, if the address is malformed, cannot be bound,
   // or is not loopback without `allow_remote`.
-  bool Bind(const std::string &address, const std::string &allowed_hosts, bool allow_remote,
-            std::string *error);
+  bool Bind(const std::string &address, const std::string &allowed_hosts,
+            bool allow_remote, std::string *error);
   // The bound address ("127.0.0.1:8080"); valid after Bind.
   const std::string &address() const { return address_; }
   uint16_t port() const { return port_; }
