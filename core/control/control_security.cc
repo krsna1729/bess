@@ -23,9 +23,9 @@ constexpr unsigned int kCertificateRefreshSeconds = 60;
 #if GRPC_CPP_VERSION_MAJOR > 1 || \
     (GRPC_CPP_VERSION_MAJOR == 1 && GRPC_CPP_VERSION_MINOR >= 61)
 #define BESS_GRPC_HAS_MIN_TLS_VERSION 1
-constexpr bool kCanSetMinTlsVersion = true;
+constexpr bool kCanRequireTls13 = true;
 #else
-constexpr bool kCanSetMinTlsVersion = false;
+constexpr bool kCanRequireTls13 = false;
 #endif
 
 bool EqualsIgnoreCase(std::string_view a, std::string_view b) {
@@ -139,7 +139,7 @@ std::shared_ptr<grpc::ServerCredentials> ServerCredentials(
 }
 
 bool RefusesTls12() {
-  return kCanSetMinTlsVersion;
+  return kCanRequireTls13;
 }
 
 std::string RefuseGrpcListener(std::string_view grpc_url, const ControlTls &tls,
