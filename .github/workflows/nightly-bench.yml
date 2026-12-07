@@ -9,8 +9,8 @@ name: Nightly benchmarks
 #   nightly (daily):  the last N develop commits (default 10)
 #   weekly (Sunday):  one commit per day for the last 7 days, a trendline
 #
-# A flagged commit is measured a second time in the same job before an issue
-# opens; one deduplicated issue per benchmark is opened, commented or closed.
+# A flagged commit is measured again in the same job before it is reported.
+# The history always records the verdict; Issues are optional.
 on:
   schedule:
     - cron: '47 4 * * *'   # nightly
@@ -237,7 +237,7 @@ jobs:
           fi
 
       - name: Open, update or close one issue per benchmark
-        if: success() && env.BENCH_DRY_RUN != 'true'
+        if: success() && env.BENCH_DRY_RUN != 'true' && github.event.repository.has_issues
         run: |
           gh label create bench-regression --repo "$GITHUB_REPOSITORY" \
             --color BFD4F2 --description "Nightly benchmark regression" \

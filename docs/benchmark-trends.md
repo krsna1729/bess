@@ -111,6 +111,9 @@ scan of this run's measurements, not a bisect.
 
 ## Issues
 
+When the repository has Issues disabled, the workflow skips this step. It
+still publishes the verdicts and appends the run to the history branch.
+
 `bench_trend.py issues` plans and (with `--apply`) performs:
 
 - **One open issue per benchmark**, title `[bench] <name> regression`, label
