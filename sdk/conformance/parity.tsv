@@ -34,6 +34,7 @@ sdk.close|-|Client.Close|Client.close||C++ closes streams and releases the chann
 sdk.raw_control|-|Client.Control|-||The Go escape hatch is retained for existing callers that share their generated Control stub; C++ and Python callers can construct a generated stub directly. New features still require SDK parity.
 sdk.retry_defaults|-|DefaultRetryPolicy|-||C++ and Python express the defaults through RetryPolicy construction, not a standalone function.
 sdk.new_transaction|Client.NewTransaction|Client.Transaction,WithExpectedGeneration,WithSnapshot,WithRequestID|Client.transaction,Transaction.__init__|commit|
+sdk.original_receipt|-|WithoutResendAfterUnknown|-||Go opts out of automatic resend for callers that reconcile the original receipt; C++ and Python can send once through generated bindings.
 sdk.request_id|Transaction.request_id|-|-||Go and Python expose the request ID as data (RequestID and request_id); this inventory checks methods, not fields.
 sdk.upsert|Transaction.Upsert|Transaction.Upsert|Transaction.upsert|commit|
 sdk.erase|Transaction.Erase|Transaction.Erase|Transaction.erase|commit|

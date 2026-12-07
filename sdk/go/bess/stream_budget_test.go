@@ -53,7 +53,7 @@ func TestTransactionStreamByteAdmissionAndWithdrawal(t *testing.T) {
 	}
 	start := func(callCtx context.Context, req *pb.ApplyTransactionRequest) <-chan error {
 		done := make(chan error, 1)
-		go func() { _, commitErr := client.commit(callCtx, req, 7); done <- commitErr }()
+		go func() { _, commitErr := client.commit(callCtx, req, 7, false); done <- commitErr }()
 		return done
 	}
 	await := func(done <-chan error) error {
@@ -87,7 +87,7 @@ func TestTransactionStreamByteAdmissionAndWithdrawal(t *testing.T) {
 	defer stopWaiting()
 	waiting := start(waitingCtx, request("withdrawn", 24<<20))
 	awaitPending(48 << 20)
-	_, err = client.commit(ctx, request("refused", 32<<20), 7)
+	_, err = client.commit(ctx, request("refused", 32<<20), 7, false)
 	if e := as[*InvalidRequestError](t, err); e.Code != codes.ResourceExhausted {
 		t.Fatalf("local capacity refusal: %v", e)
 	}
@@ -113,7 +113,7 @@ func TestTransactionStreamByteAdmissionAndWithdrawal(t *testing.T) {
 	oversized := request("oversized", 32<<20)
 	oversized.Ops = append(oversized.Ops, oversized.Ops[0])
 	for range cap(streams.pending) + 1 {
-		_, err = client.commit(ctx, oversized, 7)
+		_, err = client.commit(ctx, oversized, 7, false)
 		as[*InvalidRequestError](t, err) // local refusals must return their count reservation
 	}
 	// A series of oversized local requests must not consume capacity forever.
