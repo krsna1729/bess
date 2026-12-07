@@ -143,13 +143,16 @@ Peak: the larger diagnostic from the local enforced `-j1` and `-j3` runs
 for that build, by `run_capped.py`, MiB. `-O1`:
 `build/fast` (`-Dbuildtype=plain -Dcpp_args=-O1,-g0 -Dcpu=native`, no
 benchmarks); release: `-Dbuildtype=release -Dcpu=x86-64-v3
--Dbuild_benchmarks=true -Dbuild_fuzzers=true`, GCC. `-`: not in that build.
+-Dbuild_benchmarks=true -Dbuild_fuzzers=true`, GCC. `-`: not in that build or no
+current measurement.
 After the L2 table arrays moved to the framework heap, their standalone
 tests initialize EAL. The four L2 tests now declare 144 MiB; measured
 debugoptimized peaks are 111.1 MiB (`l2_fdb_test`), 111.3 MiB
 (`l2_fdb_model_test`), 111.6 MiB (`l2_mac_table_resource_test`), and
 111.4 MiB (`l2_packed_mac_table_test`). The old pre-EAL calibration values
 are removed below; these builds have not been recalibrated in -O1/release.
+The maintenance-loop retirement test now starts EAL too. Its local `-O1`,
+`x86-64-v3` peak was 130.1 MiB; release has not been recalibrated.
 The example projects' tests (`examples/*/meson.build`) declare theirs in
 their own `test()`.
 
@@ -323,7 +326,7 @@ their own `test()`.
 | `packet_bench` | 104 | - | 79.3 |
 | `flow_shared_flow_table_test` | 192 | 75.6 | 75.8 |
 | `classifier_bench` | 88 | - | 66.7 |
-| `control_maintenance_loop_test` | 160 | - | - |
+| `control_maintenance_loop_test` | 168 | 130.1 | - |
 | `occupancy_bench` | 88 | - | 67.5 |
 | `packet_edit_plan_bench` | 88 | - | 66.5 |
 | `conntrack_shared_conntrack_test` | 144 | 59.1 | 58.8 |

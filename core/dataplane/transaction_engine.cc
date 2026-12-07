@@ -551,8 +551,12 @@ size_t TransactionEngine::ReclaimRetiredLocked() {
           // out of pages): the step changed nothing and runs again after
           // another grace period. The steps before it ran and must not run
           // again (a slot emptied twice).
-          LOG(WARNING) << "removal step of '" << step.owner->name()
-                       << "' refused, retried later: " << e.what();
+          const auto now = std::chrono::steady_clock::now();
+          if (now >= next_removal_warning_) {
+            next_removal_warning_ = now + std::chrono::seconds(1);
+            LOG(WARNING) << "removal step of '" << step.owner->name()
+                         << "' refused, retried later: " << e.what();
+          }
           refused = true;
           break;
         }

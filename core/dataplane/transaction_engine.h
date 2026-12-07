@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -530,6 +531,8 @@ class TransactionEngine {
   std::atomic<size_t> pending_cascades_{0};
   // Objects that pending removal cascades will still retire (one per step).
   size_t deferred_objects_ = 0;
+  std::chrono::steady_clock::time_point next_removal_warning_ =
+      std::chrono::steady_clock::time_point::min();
   uint64_t generation_ = 0;
   Scratch scratch_;
   // Ranks need deriving from the bound dependency graph (a registration
