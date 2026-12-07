@@ -97,6 +97,34 @@ TEST(MallocPolicyTest, ArenasStayAtTheCapUnderConcurrentAllocation) {
   EXPECT_LE(MallocHeaps(), static_cast<size_t>(kMallocArenas));
 }
 
+TEST(MallocPolicyTest, ConcurrentTrimTriggersCannotSpendReleasedBytesTwice) {
+  constexpr size_t threshold = 16;
+  constexpr int rounds = 256;
+  constexpr int callers = 4;
+  std::barrier phase(callers + 1);
+  std::vector<std::jthread> threads;
+  for (int i = 0; i < callers; ++i) {
+    threads.emplace_back([&, i] {
+      for (int round = 0; round < rounds; ++round) {
+        phase.arrive_and_wait();
+        TrimAfterRelease(i == 0 && round % 2 == 1 ? 0 : threshold);
+        phase.arrive_and_wait();
+      }
+    });
+  }
+  TrimAfterRelease(0);
+  for (int round = 0; round < rounds; ++round) {
+    const uint64_t before = malloc_trims();
+    NoteReleasedBytes(threshold);
+    phase.arrive_and_wait();
+    phase.arrive_and_wait();
+    const uint64_t spent = malloc_trims() - before;
+    EXPECT_GE(spent, 1u);
+    EXPECT_LE(spent, round % 2 == 1 ? 2u : 1u);
+    EXPECT_FALSE(TrimAfterRelease(threshold)) << "spent bytes remained in round " << round;
+  }
+}
+
 TEST(MallocPolicyTest, FreeBytesPastTheBoundTrimOncePerPeriod) {
 #if BESS_ADDRESS_SANITIZER
   GTEST_SKIP() << "ASan replaces glibc malloc; mallinfo2 does not see it";
