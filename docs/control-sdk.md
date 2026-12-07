@@ -836,6 +836,13 @@ and untracked here, it points the module path at a local directory, and it
 overrides what `go.mod` says, so an edit needs no push. It stays a development
 shortcut -- CI and every other consumer build from the pin above.
 
+Go callers that must distinguish an original refusal from a later attempt's
+refusal can set `WithoutResendAfterUnknown()` on a transaction. `Commit` still
+retries BUSY and asks `GetTransaction` after a lost reply, but stops on a
+journal miss. On `TransportError`, keep the request ID and ask again rather
+than committing again. A miss can mean the record aged out or the send has
+not arrived; it does not permit reusing the transaction's resource identities.
+
 ## Tests
 
 The Go and C++ clients follow the same contract (`sdk/go/bess/client.go`,

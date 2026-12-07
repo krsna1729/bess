@@ -710,6 +710,23 @@ func TestAnOriginalRejectionRecoveredWithoutResendingIsDefinite(t *testing.T) {
 	as[*RejectedError](t, err)
 }
 
+func TestWithoutResendAfterUnknownKeepsRefusalProvenance(t *testing.T) {
+	h := newHarness(&fake{
+		applies: []step{answer(busy, 1), timeout(), answer(rejected, 1)},
+		gets:    []step{notKnown(1), known(applied, 1)},
+	}, 4)
+	_, err := h.commit(t, WithoutResendAfterUnknown())
+	e := as[*TransportError](t, err)
+	if len(h.f.sent) != 2 || len(h.f.asked) != 1 || h.f.sent[0].GetRequestId() != e.RequestID ||
+		h.f.sent[1].GetRequestId() != e.RequestID {
+		t.Fatal("expected BUSY retry and one journal lookup, but no resend after timeout", h.f.sent, h.f.asked)
+	}
+	found, record, _, err := h.c.GetTransaction(context.Background(), e.RequestID)
+	if err != nil || !found || record.GetOutcome() != applied {
+		t.Fatalf("later lookup did not recover the original Apply: %v, %v", record, err)
+	}
+}
+
 func TestNoAnswerAtAllIsAnUnknownOutcome(t *testing.T) {
 	h := newHarness(&fake{applies: []step{timeout()}, gets: []step{timeout()}}, 2)
 	_, err := h.commit(t)

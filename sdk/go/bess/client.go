@@ -1170,6 +1170,15 @@ func WithSnapshot() TxOption { return func(t *Transaction) { t.snapshot = true }
 // WithRequestID resumes a known request id (a client that restarted).
 func WithRequestID(id string) TxOption { return func(t *Transaction) { t.RequestID = id } }
 
+// WithoutResendAfterUnknown lets Commit still check the journal after an
+// unanswered send, but return TransportError on a miss instead of resending.
+// Resolve that error with GetTransaction rather than committing again: the
+// journal may have evicted the outcome, or the original send may still apply.
+// BUSY replies before an unanswered send are retried normally.
+func WithoutResendAfterUnknown() TxOption {
+	return func(t *Transaction) { t.noResend = true }
+}
+
 // Transaction is operations on any resources, applied all or nothing by
 // Commit. Not safe for concurrent use.
 type Transaction struct {
@@ -1184,6 +1193,7 @@ type Transaction struct {
 	expected    uint64
 	hasExpected bool
 	snapshot    bool
+	noResend    bool
 	result      *Applied
 	epoch       uint64 // the epoch of the resources the ops were built with
 	bound       bool
@@ -1514,7 +1524,7 @@ func (t *Transaction) Commit(ctx context.Context) (*Applied, error) {
 		req.ExpectedGeneration = proto.Uint64(t.expected)
 	}
 	traceTransaction(ctx, "bess.commit_enter", t.RequestID)
-	applied, err := t.c.commit(ctx, req, t.epoch)
+	applied, err := t.c.commit(ctx, req, t.epoch, t.noResend)
 	traceTransaction(ctx, "bess.commit_leave", t.RequestID)
 	if err == nil {
 		t.result = applied
@@ -1523,11 +1533,10 @@ func (t *Transaction) Commit(ctx context.Context) (*Applied, error) {
 	return applied, err
 }
 
-// commit applies req exactly once, whatever the transport does. Every RPC
-// counts against the attempt budget. After a send without an answer the
-// outcome is asked for; the request is sent again only once GetTransaction
-// answered "not known" under the epoch the commit started with.
-func (c *Client) commit(ctx context.Context, req *pb.ApplyTransactionRequest, epoch uint64) (*Applied, error) {
+// commit uses the same request id on every attempt. Every RPC counts against
+// the attempt budget. After an unanswered send, ask for the outcome; only the
+// default policy resends after a "not known" reply from the same epoch.
+func (c *Client) commit(ctx context.Context, req *pb.ApplyTransactionRequest, epoch uint64, noResend bool) (*Applied, error) {
 	current, known := c.DaemonEpoch()
 	if !known {
 		if _, err := c.Resources(ctx, true); err != nil { // learn the epoch before sending
@@ -1623,12 +1632,14 @@ func (c *Client) commit(ctx context.Context, req *pb.ApplyTransactionRequest, ep
 		if known {
 			return resolve(rec, true, answered)
 		}
+		if noResend {
+			break
+		}
 		transportFailure = codes.OK
 		send = true // unseen now, but the earlier unanswered send can still apply
 	}
-	// Out of attempts (or the caller's context ended). After any unanswered
-	// send the outcome is unknown: "not known" means "not applied yet", and an
-	// unanswered request can still apply later.
+	// After any unanswered send the outcome is unknown. A missing receipt is
+	// not proof of refusal: it may have aged out or the send may still apply.
 	if transportFailure != codes.OK || unknownAttempt {
 		code := transportFailure
 		if code == codes.OK {
