@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 #include "utils/dpdk_memory.h"
 #include "utils/logging.h"
@@ -239,11 +240,18 @@ void RcuDomain::ReserveRetirements(size_t n) {
   const size_t needed = retired_.size() + n;
   if (needed > retired_.capacity()) {
     const size_t capacity = std::max(needed, 2 * retired_.capacity());
+    const size_t bytes = (capacity - retired_.capacity()) * sizeof(RetiredObject);
     if (growth_ != nullptr) {
-      const size_t bytes = (capacity - retired_.capacity()) * sizeof(RetiredObject);
       growth_->Grow(bytes, bytes);
     }
-    retired_.reserve(capacity);
+    try {
+      retired_.reserve(capacity);
+    } catch (const std::bad_alloc &) {
+      if (growth_ != nullptr) {
+        growth_->Shrink(bytes, bytes);
+      }
+      throw;
+    }
   }
 }
 

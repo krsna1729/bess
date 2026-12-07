@@ -3,6 +3,7 @@
 #include "control/maintenance_loop.h"
 
 #include <any>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <expected>
@@ -15,6 +16,8 @@
 
 #include "control/control_plane.h"
 #include "control/resource_fill.h"
+#include "dataplane/slot_resource.h"
+#include "dataplane/strong_id.h"
 #include "dataplane/transaction_engine.h"
 #include "framework/memory_scope.h"
 #include "framework/module_requests.h"
@@ -100,7 +103,13 @@ class StubCodec final : public framework::ResourceCodec {
   void Entries(const EntryVisitor &) const override {}
 };
 
-TEST(MaintenanceLoopTest, DeliversPostedRequestsOnItsOwnThread) {
+class MaintenanceLoopTest : public ::testing::Test {
+ protected:
+  rcu::RcuDomain domain_{1, 8};
+  dataplane::TransactionEngine engine_{domain_};
+};
+
+TEST_F(MaintenanceLoopTest, DeliversPostedRequestsOnItsOwnThread) {
   ControlPlane control;
   framework::RequestHub hub;
   framework::TickHub ticks;
@@ -114,7 +123,7 @@ TEST(MaintenanceLoopTest, DeliversPostedRequestsOnItsOwnThread) {
     handled++;
   });
   self = &endpoint;
-  MaintenanceLoop loop(control, hub, ticks, std::chrono::microseconds(500));
+  MaintenanceLoop loop(control, engine_, hub, ticks, std::chrono::microseconds(500));
   ASSERT_TRUE(endpoint.Post({7}));
   ASSERT_TRUE(WaitFor(handled, 1));
   EXPECT_NE(std::this_thread::get_id(), handler_thread);
@@ -123,33 +132,88 @@ TEST(MaintenanceLoopTest, DeliversPostedRequestsOnItsOwnThread) {
   EXPECT_GE(loop.delivered(), 2u);
 }
 
-TEST(MaintenanceLoopTest, NothingIsDeliveredAfterTheLoopStops) {
+TEST_F(MaintenanceLoopTest, NothingIsDeliveredAfterTheLoopStops) {
   ControlPlane control;
   framework::RequestHub hub;
   framework::TickHub ticks;
   std::atomic<int> handled{0};
   framework::RequestEndpoint<Ping> endpoint(hub, [&](const Ping &) { handled++; });
   {
-    MaintenanceLoop loop(control, hub, ticks, std::chrono::microseconds(500));
+    MaintenanceLoop loop(control, engine_, hub, ticks, std::chrono::microseconds(500));
   }
   ASSERT_TRUE(endpoint.Post({1}));
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   EXPECT_EQ(0, handled.load());
 }
 
-TEST(MaintenanceLoopTest, ZeroIntervalStartsNoThread) {
+TEST_F(MaintenanceLoopTest, ZeroIntervalStartsNoThread) {
   ControlPlane control;
   framework::RequestHub hub;
   framework::TickHub ticks;
-  MaintenanceLoop loop(control, hub, ticks, std::chrono::microseconds(0));
+  MaintenanceLoop loop(control, engine_, hub, ticks, std::chrono::microseconds(0));
   std::this_thread::sleep_for(std::chrono::milliseconds(5));
   EXPECT_EQ(0u, loop.ticks());
+}
+
+TEST_F(MaintenanceLoopTest, ReclaimsRetirementsWithoutFurtherControlTraffic) {
+  using SlotId = dataplane::StrongId<struct RetiringSlot, uint32_t>;
+  using dataplane::Op;
+  using Outcome = dataplane::TransactionEngine::Outcome;
+  using Value = std::shared_ptr<int>;
+  constexpr SlotId id(1);
+  const auto key = dataplane::EncodeKey(id);
+  dataplane::SlotTable<SlotId, Value> table(1);
+  dataplane::SlotResource<SlotId, Value> resource("mod/slots", table);
+  ASSERT_TRUE(engine_.Register(&resource));
+  auto value = std::make_shared<int>(42);
+  const std::weak_ptr<int> slot_lifetime(value);
+  ASSERT_EQ(Outcome::kApplied,
+            engine_.Apply(std::array{Op::Upsert(resource.name(), key, std::move(value))}).outcome);
+
+  ASSERT_TRUE(domain_.Register(0));
+  domain_.Online(0);
+  EXPECT_EQ(Outcome::kApplied, engine_.Apply(std::array{Op::Erase(resource.name(), key)}).outcome);
+  auto callback_value = std::make_shared<int>(7);
+  const std::weak_ptr<int> callback_lifetime(callback_value);
+  domain_.Retire(domain_.StartGracePeriod(), std::make_unique<Value>(std::move(callback_value)));
+
+  {
+    ControlPlane control;
+    framework::RequestHub hub;
+    framework::TickHub ticks;
+    MaintenanceLoop loop(control, engine_, hub, ticks, std::chrono::microseconds(500));
+    EXPECT_TRUE(WaitForTicks(loop, 1));
+    EXPECT_NE(nullptr, table.Lookup(id));
+    EXPECT_FALSE(callback_lifetime.expired());
+
+    // The first grace period makes the slot unreachable, but a reader can
+    // still hold its old pointer. Only the direct callback is ready.
+    domain_.Quiescent(0);
+    EXPECT_TRUE(WaitForTicks(loop, 1));
+    EXPECT_EQ(nullptr, table.Lookup(id));
+    EXPECT_FALSE(slot_lifetime.expired());
+    EXPECT_TRUE(callback_lifetime.expired());
+
+    // No cascade remains; the slot's queued object still needs reclaiming.
+    domain_.Unregister(0);
+    EXPECT_TRUE(WaitForTicks(loop, 1));
+    EXPECT_TRUE(slot_lifetime.expired());
+
+    // With both queues empty, further ticks do not take the engine lock.
+    const uint64_t acquisitions = [&] {
+      auto lock = control.AcquireLock();
+      return engine_.lock_acquisitions();
+    }();
+    EXPECT_TRUE(WaitForTicks(loop, 1));
+    EXPECT_EQ(acquisitions, engine_.lock_acquisitions());
+  }
+  EXPECT_TRUE(engine_.Unregister(resource.name()));
 }
 
 // A tick is control-side work like a module command: it runs on the loop's
 // thread with the control-plane lock held, so no RPC (which takes the lock)
 // ever sees it half-way through.
-TEST(MaintenanceLoopTest, ATickRunsOnTheLoopThreadUnderTheControlLock) {
+TEST_F(MaintenanceLoopTest, ATickRunsOnTheLoopThreadUnderTheControlLock) {
   ControlPlane control;
   framework::RequestHub hub;
   framework::TickHub ticks;
@@ -164,7 +228,7 @@ TEST(MaintenanceLoopTest, ATickRunsOnTheLoopThreadUnderTheControlLock) {
     inside = false;
     ran++;
   });
-  MaintenanceLoop loop(control, hub, ticks, std::chrono::microseconds(500));
+  MaintenanceLoop loop(control, engine_, hub, ticks, std::chrono::microseconds(500));
   ASSERT_TRUE(WaitFor(ran, 1));
   EXPECT_TRUE(other_thread.load());
   int seen_inside = 0;
@@ -179,7 +243,7 @@ TEST(MaintenanceLoopTest, ATickRunsOnTheLoopThreadUnderTheControlLock) {
 
 // What a tick emits reaches the daemon's log with the type, source and fields
 // it gave, once the lock is released.
-TEST(MaintenanceLoopTest, ATicksEventsReachTheLog) {
+TEST_F(MaintenanceLoopTest, ATicksEventsReachTheLog) {
   ControlPlane control;
   framework::RequestHub hub;
   framework::TickHub ticks;
@@ -189,7 +253,7 @@ TEST(MaintenanceLoopTest, ATicksEventsReachTheLog) {
     ctx.Emit("test.crossed", "mod0", {{"key", "7"}, {"value", "9"}});
     ran++;
   });
-  MaintenanceLoop loop(control, hub, ticks, std::chrono::microseconds(500), &log);
+  MaintenanceLoop loop(control, engine_, hub, ticks, std::chrono::microseconds(500), &log);
   ASSERT_TRUE(WaitFor(ran, 1));
   const stats::EventHub::ReadResult got = log.Read(1, 10, std::chrono::seconds(10));
   ASSERT_FALSE(got.events.empty());
@@ -204,7 +268,7 @@ TEST(MaintenanceLoopTest, ATicksEventsReachTheLog) {
 // source and fields a controller reads. The resource is over its level before
 // the loop starts, so the first sweep reports it; the watch is level-triggered
 // and does not need the crossing to happen while the loop runs.
-TEST(MaintenanceLoopTest, AFillCrossingReachesTheLog) {
+TEST_F(MaintenanceLoopTest, AFillCrossingReachesTheLog) {
   ControlPlane control;
   framework::RequestHub hub;
   framework::TickHub ticks;
@@ -212,14 +276,12 @@ TEST(MaintenanceLoopTest, AFillCrossingReachesTheLog) {
   uint64_t count = 80;  // 80% of 100: the level
   std::optional<uint64_t> capacity = 100;
   FillResource resource("mod/table", &count, &capacity);
-  rcu::RcuDomain domain(1, 8);
-  dataplane::TransactionEngine engine(domain);
-  ASSERT_TRUE(engine.Register(&resource).has_value());
+  ASSERT_TRUE(engine_.Register(&resource).has_value());
   framework::ResourceBindings bindings;
   const framework::ResourceBinding binding = bindings.Bind(resource, std::make_shared<StubCodec>());
-  ResourceFillWatch fills(engine, bindings);
+  ResourceFillWatch fills(engine_, bindings);
 
-  MaintenanceLoop loop(control, hub, ticks, std::chrono::microseconds(500), &log,
+  MaintenanceLoop loop(control, engine_, hub, ticks, std::chrono::microseconds(500), &log,
                        std::chrono::seconds(1), std::chrono::microseconds(250), &fills);
   const stats::EventHub::ReadResult got = log.Read(1, 10, std::chrono::seconds(10));
   ASSERT_FALSE(got.events.empty());
@@ -234,7 +296,7 @@ TEST(MaintenanceLoopTest, AFillCrossingReachesTheLog) {
 // A crossing of a resource that states no capacity carries no "capacity"
 // field, rather than a zero a controller could read as a full table: the level
 // it states is a count of its own, and needs no ceiling.
-TEST(MaintenanceLoopTest, AFillCrossingOfAnUnboundedResourceOmitsCapacity) {
+TEST_F(MaintenanceLoopTest, AFillCrossingOfAnUnboundedResourceOmitsCapacity) {
   ControlPlane control;
   framework::RequestHub hub;
   framework::TickHub ticks;
@@ -243,14 +305,12 @@ TEST(MaintenanceLoopTest, AFillCrossingOfAnUnboundedResourceOmitsCapacity) {
   std::optional<uint64_t> capacity;  // a tuple space: no ceiling to state
   std::optional<uint64_t> level = 5;
   FillResource resource("mod/space", &count, &capacity, &level);
-  rcu::RcuDomain domain(1, 8);
-  dataplane::TransactionEngine engine(domain);
-  ASSERT_TRUE(engine.Register(&resource).has_value());
+  ASSERT_TRUE(engine_.Register(&resource).has_value());
   framework::ResourceBindings bindings;
   const framework::ResourceBinding binding = bindings.Bind(resource, std::make_shared<StubCodec>());
-  ResourceFillWatch fills(engine, bindings);
+  ResourceFillWatch fills(engine_, bindings);
 
-  MaintenanceLoop loop(control, hub, ticks, std::chrono::microseconds(500), &log,
+  MaintenanceLoop loop(control, engine_, hub, ticks, std::chrono::microseconds(500), &log,
                        std::chrono::seconds(1), std::chrono::microseconds(250), &fills);
   const stats::EventHub::ReadResult got = log.Read(1, 10, std::chrono::seconds(10));
   ASSERT_FALSE(got.events.empty());
@@ -265,11 +325,11 @@ TEST(MaintenanceLoopTest, AFillCrossingOfAnUnboundedResourceOmitsCapacity) {
 // A module's teardown that gives back a trim's worth of admitted bytes makes
 // the loop hand glibc's free pages back, once (RT-1); a smaller teardown after
 // it does not, and admitting does not.
-TEST(MaintenanceLoopTest, ALargeTeardownTrimsGlibcOnce) {
+TEST_F(MaintenanceLoopTest, ALargeTeardownTrimsGlibcOnce) {
   ControlPlane control;
   framework::RequestHub hub;
   framework::TickHub ticks;
-  MaintenanceLoop loop(control, hub, ticks, std::chrono::microseconds(500));
+  MaintenanceLoop loop(control, engine_, hub, ticks, std::chrono::microseconds(500));
   const std::string big_owner = "big";
   const std::string small_owner = "small";
   auto big = std::make_unique<framework::MemoryScope>(&big_owner);

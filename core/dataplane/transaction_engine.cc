@@ -500,12 +500,10 @@ size_t TransactionEngine::ReferenceCountLocked(const std::string &resource,
   return it == res->second->incoming.end() ? 0 : it->second;
 }
 
-size_t TransactionEngine::pending_cascades() const {
-  const auto lock = Lock();
-  return cascades_.size();
-}
-
 size_t TransactionEngine::ReclaimRetired() {
+  if (pending_cascades() == 0 && domain_.pending_retired() == 0) {
+    return 0;
+  }
   const auto lock = Lock();
   return ReclaimRetiredLocked();
 }
@@ -513,6 +511,7 @@ size_t TransactionEngine::ReclaimRetired() {
 size_t TransactionEngine::ReclaimRetiredLocked() {
   const size_t retire_budget = domain_.retire_high_water() / 2;
   size_t kept = 0;
+  // scale: only pending cascades, bounded by kMaxPendingCascades and the retire budget.
   for (size_t c = 0; c < cascades_.size(); c++) {
     Cascade &cascade = cascades_[c];
     while (cascade.next < cascade.stages.size() &&
@@ -531,9 +530,13 @@ size_t TransactionEngine::ReclaimRetiredLocked() {
       // stage at the limit completes rather than waiting for memory use to
       // drop. The retirement room it reserves is bounded by the budget above.
       const utils::Headroom prepaid(utils::Headroom::kPrepaid);
-      domain_.ReserveRetirements(left);
       Retirer retirer;
-      retirer.retire_.reserve(left);
+      try {
+        retirer.retire_.reserve(left);
+        domain_.ReserveRetirements(left);
+      } catch (const std::bad_alloc &) {
+        break;  // Nothing ran; keep this stage for the next pass.
+      }
       bool refused = false;
       for (; cascade.ran < stage.size(); cascade.ran++) {
         Step &step = stage[cascade.ran];
@@ -548,8 +551,12 @@ size_t TransactionEngine::ReclaimRetiredLocked() {
           // out of pages): the step changed nothing and runs again after
           // another grace period. The steps before it ran and must not run
           // again (a slot emptied twice).
-          LOG(WARNING) << "removal step of '" << step.owner->name()
-                       << "' refused, retried later: " << e.what();
+          const auto now = std::chrono::steady_clock::now();
+          if (now >= next_removal_warning_) {
+            next_removal_warning_ = now + std::chrono::seconds(1);
+            LOG(WARNING) << "removal step of '" << step.owner->name()
+                         << "' refused, retried later: " << e.what();
+          }
           refused = true;
           break;
         }
@@ -575,8 +582,13 @@ size_t TransactionEngine::ReclaimRetiredLocked() {
       kept++;
     }
   }
-  cascades_.resize(kept);
-  domain_.ReclaimReady();
+  if (kept != cascades_.size()) {
+    cascades_.resize(kept);
+    pending_cascades_.store(kept, std::memory_order_relaxed);
+  }
+  if (domain_.pending_retired() != 0) {
+    domain_.ReclaimReady();
+  }
   return kept;
 }
 
@@ -1287,6 +1299,7 @@ TransactionEngine::Result TransactionEngine::ApplyImpl(
     if (!cascade.stages.empty()) {
       cascade.token = token;
       cascades_.push_back(std::move(cascade));
+      pending_cascades_.store(cascades_.size(), std::memory_order_relaxed);
     }
     retirer.Finish(domain_, token);  // into reserved room: no allocation
   }

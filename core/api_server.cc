@@ -71,10 +71,11 @@ void ApiServer::Run() {
   // Started before the server: the loop publishes its tick interval
   // (TickHub::interval) as it starts, and a module created by the first RPC
   // reads it in Init, so serving first would let that Init see no loop.
-  bess::control::ResourceFillWatch fills(bess::runtime::runtime().transactions(),
+  auto &transactions = bess::runtime::runtime().transactions();
+  bess::control::ResourceFillWatch fills(transactions,
                                          bess::framework::ResourceBindings::ProcessDefault());
   std::optional<bess::control::MaintenanceLoop> maintenance;
-  maintenance.emplace(control_plane, bess::runtime::runtime().requests(),
+  maintenance.emplace(control_plane, transactions, bess::runtime::runtime().requests(),
                       bess::runtime::runtime().ticks(),
                       std::chrono::microseconds(FLAGS_maintenance_interval_us),
                       &bess::runtime::runtime().events(), std::chrono::seconds(1),

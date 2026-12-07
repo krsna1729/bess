@@ -9,6 +9,7 @@
 #include "control/control_plane.h"
 #include "control/pressure_monitor.h"
 #include "control/resource_fill.h"
+#include "dataplane/transaction_engine.h"
 #include "framework/module_requests.h"
 #include "framework/module_tick.h"
 #include "stats/event_hub.h"
@@ -16,11 +17,13 @@
 
 namespace bess::control {
 
-MaintenanceLoop::MaintenanceLoop(ControlPlane &control, framework::RequestHub &requests,
-                                 framework::TickHub &ticks, std::chrono::microseconds interval,
-                                 stats::EventHub *events, std::chrono::microseconds pressure_period,
+MaintenanceLoop::MaintenanceLoop(ControlPlane &control, dataplane::TransactionEngine &transactions,
+                                 framework::RequestHub &requests, framework::TickHub &ticks,
+                                 std::chrono::microseconds interval, stats::EventHub *events,
+                                 std::chrono::microseconds pressure_period,
                                  std::chrono::microseconds tick_slice, ResourceFillWatch *fills)
     : control_(control),
+      transactions_(transactions),
       requests_(requests),
       tick_hub_(ticks),
       tick_slice_(tick_slice),
@@ -70,6 +73,10 @@ void MaintenanceLoop::Run() {
         fills_result =
             fills_->Sweep([deadline] { return std::chrono::steady_clock::now() >= deadline; });
       }
+      // Cascade steps edit resources, and deleters may be code in a plugin.
+      // Keep both serialized with commands and unload. This only polls
+      // grace periods; any released bytes count toward the trim below.
+      transactions_.ReclaimRetired();
       if (pressure_ != nullptr && ticks_.load(std::memory_order_relaxed) % pressure_every_ == 0) {
         sample = PressureMonitor::Take();
       }
