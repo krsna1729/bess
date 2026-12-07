@@ -120,8 +120,10 @@ void PacketStore::EraseAt(size_t i) noexcept {
 }
 
 bool PacketStore::ExpireFlow(Flow &flow, uint64_t timeout, uint64_t now_ns,
-                             size_t &total) {
-  while (timeout != 0 && flow.count != 0 &&
+                             size_t &total, size_t stop_at) {
+  // scale: bounded passes free at most kExpirePacketsPerRun handles in total;
+  // ExpireAll deliberately allows up to the store's max_packets.
+  while (timeout != 0 && flow.count != 0 && total > stop_at &&
          now_ns - slots_[flow.head].timestamp_ns > timeout) {
     PacketHandle handle = PopFront(flow);
     NotifyDiscard(handle, PacketStoreDiscardReason::kExpired);
@@ -138,7 +140,7 @@ void PacketStore::ExpireAll(const PacketStoreLimitsTable &limits,
   for (size_t i = 0; i <= mask_ && held != 0;) {
     Flow &flow = table_[i];
     if (flow.count != 0 &&
-        ExpireFlow(flow, LimitsFor(limits, flow.id).first, now_ns, total)) {
+        ExpireFlow(flow, LimitsFor(limits, flow.id).first, now_ns, total, 0)) {
       held--;
       EraseAt(i);
       continue;  // an entry may have shifted into i
@@ -154,11 +156,13 @@ void PacketStore::ExpireBounded(const PacketStoreLimitsTable &limits,
   size_t total = total_.load(std::memory_order_relaxed);
   size_t held = held_.load(std::memory_order_relaxed);
   const size_t budget = std::min(held, kExpireFlowsPerRun);
-  for (size_t examined = 0; examined < budget && held != 0; examined++) {
+  const size_t stop_at = total - std::min(total, kExpirePacketsPerRun);
+  for (size_t examined = 0; examined < budget && total > stop_at; examined++) {
     const size_t i = cursor_;
     Flow &flow = table_[i];
     cursor_ = flow.next_active;
-    if (ExpireFlow(flow, LimitsFor(limits, flow.id).first, now_ns, total)) {
+    if (ExpireFlow(flow, LimitsFor(limits, flow.id).first, now_ns, total,
+                   stop_at)) {
       held--;
       EraseAt(i);
     }

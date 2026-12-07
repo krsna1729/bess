@@ -840,6 +840,15 @@ store_->Drop(id);
 store_->ExpireBounded(*limits_, now_ns);
 ```
 
+An expiry pass examines up to 256 held flows and frees up to 256 expired
+packet handles, oldest first within each flow. `Store` runs one such pass
+when full on entry. If there is still no room after applying the per-flow
+cap, the incoming packet goes to the eviction sink even if expired packets
+remain elsewhere. A later pass resumes at the next held flow; a flow whose
+expired prefix did not fit in the packet budget keeps the rest in FIFO order
+until it is visited again. `ExpireAll` is available for callers that explicitly
+want to sweep the whole store instead.
+
 Packets reaching the store from other workers need a handoff first
 (`dataplane/handoff.h`); the module uses an MPSC ring.
 
