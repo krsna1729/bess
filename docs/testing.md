@@ -323,7 +323,7 @@ their own `test()`.
 | `packet_bench` | 104 | - | 79.3 |
 | `flow_shared_flow_table_test` | 192 | 75.6 | 75.8 |
 | `classifier_bench` | 88 | - | 66.7 |
-| `control_maintenance_loop_test` | 88 | 66.8 | 67.0 |
+| `control_maintenance_loop_test` | 160 | - | - |
 | `occupancy_bench` | 88 | - | 67.5 |
 | `packet_edit_plan_bench` | 88 | - | 66.5 |
 | `conntrack_shared_conntrack_test` | 144 | 59.1 | 58.8 |

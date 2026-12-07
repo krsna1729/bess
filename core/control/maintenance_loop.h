@@ -5,9 +5,11 @@
 // the modules' tick endpoints that are due (framework/module_tick.h, D-150).
 // Handlers and ticks therefore run exactly as a module command does:
 // serialized with every RPC, never on a worker. The events the ticks queued
-// are appended to the log after the lock is released. With an event log, it
-// also moves workers' events into it every tick and, about once a second,
-// samples the control-visible pressure conditions (control/pressure_monitor.h).
+// are appended to the log after the lock is released. Under the same lock
+// the loop also advances transaction removals and reclaims ready RCU objects.
+// With an event log, it moves workers' events into it every tick and, about
+// once a second, samples the control-visible pressure conditions
+// (control/pressure_monitor.h).
 // After a large teardown, or once glibc holds a bound's worth of new free
 // bytes (checked once a second), it hands glibc's free pages back
 // (runtime/malloc_policy.h).
@@ -25,6 +27,9 @@
 
 #include "runtime/malloc_policy.h"
 
+namespace bess::dataplane {
+class TransactionEngine;
+}  // namespace bess::dataplane
 namespace bess::framework {
 class RequestHub;
 class TickHub;
@@ -49,9 +54,9 @@ class MaintenanceLoop {
   // (control/resource_fill.h, D-165) is then given a slice of its own, so one
   // tick may spend more than one slice on control-side work. Its crossings
   // reach the log beside the ticks' events when `events` is set.
-  MaintenanceLoop(ControlPlane &control, framework::RequestHub &requests,
-                  framework::TickHub &ticks, std::chrono::microseconds interval,
-                  stats::EventHub *events = nullptr,
+  MaintenanceLoop(ControlPlane &control, dataplane::TransactionEngine &transactions,
+                  framework::RequestHub &requests, framework::TickHub &ticks,
+                  std::chrono::microseconds interval, stats::EventHub *events = nullptr,
                   std::chrono::microseconds pressure_period = std::chrono::seconds(1),
                   std::chrono::microseconds tick_slice = std::chrono::microseconds(250),
                   ResourceFillWatch *fills = nullptr);
@@ -66,6 +71,7 @@ class MaintenanceLoop {
   void Run();
 
   ControlPlane &control_;
+  dataplane::TransactionEngine &transactions_;
   framework::RequestHub &requests_;
   framework::TickHub &tick_hub_;
   const std::chrono::microseconds tick_slice_;

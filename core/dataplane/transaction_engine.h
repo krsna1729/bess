@@ -292,11 +292,14 @@ class TransactionEngine {
   using OutcomeCounts = std::array<uint64_t, kOutcomes>;
   OutcomeCounts outcome_counts() const;
   uint64_t busy_retried() const { return busy_retried_.load(std::memory_order_relaxed); }
-  // Removal cascades still waiting for a grace period.
-  size_t pending_cascades() const;
+  // Removal cascades still pending, sampled without the engine lock.
+  size_t pending_cascades() const {
+    return pending_cascades_.load(std::memory_order_relaxed);
+  }
 
-  // Advances every removal cascade whose grace period has completed, and
-  // returns how many cascades are still pending. Control thread only.
+  // Advances ready removal stages and destroys ready RCU objects without
+  // waiting for a grace period. Returns how many cascades are still pending.
+  // Control thread only; in the daemon the caller holds the control lock.
   size_t ReclaimRetired();
 
   // Advances on every applied transaction and on AdvanceGeneration().
@@ -523,6 +526,8 @@ class TransactionEngine {
   mutable std::atomic<uint64_t> lock_acquisitions_{0};
   StringMap<std::unique_ptr<Registration>> resources_;
   std::vector<Cascade> cascades_;
+  // Published under mutex_ so a tick with no work need not take the lock.
+  std::atomic<size_t> pending_cascades_{0};
   // Objects that pending removal cascades will still retire (one per step).
   size_t deferred_objects_ = 0;
   uint64_t generation_ = 0;

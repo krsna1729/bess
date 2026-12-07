@@ -178,7 +178,13 @@ Two kinds of thread run BESS code, and each owns different things. This is what 
 - It creates and destroys ports, modules, gates, workers, traffic classes and hooks, loads plugins, validates desired state (`ValidatePipeline`, `DiffPipeline`, `PlanPipeline`), and applies it with a recorded generation (`ApplyPipeline`; a no-op apply neither pauses workers nor bumps the generation).
 - It owns the wire. Protobuf, gRPC and error mapping stop at `control/`; `ControlPlane` itself takes plain C++ values.
 - It is the only caller of `TransactionEngine::Apply`. A dataplane transaction arrives at `ControlV2Service::ApplyTransaction`, takes the control lock, is decoded through each resource's bound codec, applied by the engine with the semantics of section 3, and recorded under its `request_id` (`DataplaneTransactions`: a replay returns the recorded outcome, the same id with other contents is a conflict).
-- It destroys what the dataplane stopped using: the engine retires replaced and erased objects against an RCU grace period and frees them on the control thread (`ReclaimRetired()`, run inside `Apply`), never on a worker (section 6).
+- It destroys what the dataplane stopped using: the engine retires replaced and erased objects
+  against RCU grace periods and frees them on a control thread, never on a worker (section 6).
+  The daemon's maintenance loop advances removal cascades and runs ready RCU callbacks even
+  when there are no further RPCs. It polls without waiting for readers, under the control lock;
+  the allocator trim runs after that lock is released. Disabling the loop
+  (`--maintenance_interval_us=0`) disables this idle cleanup, not reclamation during
+  transactions or teardown.
 
 **Workers own the packet path and worker-local state.**
 - A worker runs scheduler tasks to completion. Between task invocations (by elapsed time, or by round count) it reports quiescence to the `RcuDomain`; an idle worker still does, so reclamation never waits on traffic.
