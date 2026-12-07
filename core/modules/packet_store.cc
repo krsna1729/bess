@@ -194,7 +194,8 @@ bool PacketStore::Deliver(const Request &request) {
       (ingress_ == nullptr || rte_ring_count(ingress_) == 0)) {
     // Drain in order; a blocked release stays pending even on the direct path.
     ingress_owed_ = 0;
-    const uint32_t pending = requests_ != nullptr ? rte_ring_count(requests_) : 0;
+    // A command can only reach a module after Init allocated its ring.
+    const uint32_t pending = rte_ring_count(requests_);
     requests_due_ = pending - DrainRequests(pending);
     if (requests_due_ == 0 && CanApply(request)) {
       Apply(request);
