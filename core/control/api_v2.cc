@@ -842,7 +842,8 @@ grpc::Status ControlV2Service::ResetResources(
     // timed out with a reader still holding the pre-reset state.
     // Bound a stuck reader even for a caller without an RPC deadline. Start
     // this budget only now; a large reset must not consume it.
-    wait_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    constexpr auto kMaxResetReaderFence = std::chrono::seconds(5);
+    wait_deadline = std::chrono::steady_clock::now() + kMaxResetReaderFence;
     auto &domain = runtime::runtime().rcu();
     const auto token = domain.StartGracePeriod();
     for (;;) {
