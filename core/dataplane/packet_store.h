@@ -84,9 +84,10 @@ enum class PacketStoreDiscardReason : uint8_t { kExpired, kDropped, kCleared };
 // packets() and flows() are relaxed loads any thread may make.
 class PacketStore {
  public:
-  // Held flows one ExpireBounded call examines, independent of table sparsity.
-  // A full rotation takes ceil(flows() / kExpireFlowsPerRun) calls.
+  // Work limits for one ExpireBounded call: held flows examined and packet
+  // handles freed. A per-flow cap is configurable, so it cannot bound a sweep.
   static constexpr size_t kExpireFlowsPerRun = 256;
+  static constexpr size_t kExpirePacketsPerRun = 256;
 
   // A config with max_packets or max_packets_per_flow 0, or max_packets
   // above 2^30, is refused with the reason; null-free otherwise, or nullptr
@@ -155,8 +156,8 @@ class PacketStore {
   // store takes every handle: a packet it holds, or one it gives to
   // `evict(PacketHandle)` - the oldest of a flow at its cap (as many as it
   // takes to bring the flow under a cap an upsert lowered), or the arriving
-  // packet when the store holds max_packets. When the store is full on entry
-  // it first frees what expired (ExpireAll). The caller owns what `evict`
+  // packet when the store still holds max_packets. When full on entry, the
+  // store first runs one ExpireBounded pass. The caller owns what `evict`
   // receives.
   template <typename Evict>
   void Store(const PacketHandle *handles, const uint32_t *flow_ids, size_t n,
@@ -179,8 +180,9 @@ class PacketStore {
   // Frees, in every flow, the packets older than the flow's timeout.
   void ExpireAll(const PacketStoreLimitsTable &limits, uint64_t now_ns);
 
-  // As ExpireAll, at a bounded cost: examines at most kExpireFlowsPerRun held
-  // flows from where the last call stopped (a tick's sweep).
+  // Resumes at the next held flow. Stops after examining kExpireFlowsPerRun
+  // flows or freeing kExpirePacketsPerRun packets, or after one rotation.
+  // A partly expired flow keeps its FIFO suffix until a later pass.
   void ExpireBounded(const PacketStoreLimitsTable &limits, uint64_t now_ns);
 
  private:
@@ -231,8 +233,10 @@ class PacketStore {
     free_ = s;
     return slots_[s].handle;
   }
-  // Frees the flow's packets older than `timeout`; true if it emptied.
-  bool ExpireFlow(Flow &flow, uint64_t timeout, uint64_t now_ns, size_t &total);
+  // Frees expired packets from the head until total reaches stop_at or the
+  // head is not expired; true if the flow emptied.
+  bool ExpireFlow(Flow &flow, uint64_t timeout, uint64_t now_ns, size_t &total,
+                  size_t stop_at);
 
   void NotifyDiscard(PacketHandle handle, PacketStoreDiscardReason reason) noexcept {
     if (discard_observer_ != nullptr) {
@@ -260,7 +264,7 @@ void PacketStore::Store(const PacketHandle *handles, const uint32_t *flow_ids,
                         size_t n, const PacketStoreLimitsTable &limits,
                         uint64_t now_ns, Evict &&evict) {
   if (total_.load(std::memory_order_relaxed) >= config_.max_packets) {
-    ExpireAll(limits, now_ns);
+    ExpireBounded(limits, now_ns);
   }
   // One writer, so the counts are kept in registers and stored once a call.
   size_t total = total_.load(std::memory_order_relaxed);

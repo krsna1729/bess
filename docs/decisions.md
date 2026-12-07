@@ -9840,6 +9840,9 @@ sleeping); the module's bound holds and what does not fit leaves by gate 1, so t
 from cannot be held beyond `max_packets`; and one run takes at most its budget off the ingress ring (1024
 packets) whatever the ring holds.
 
+The current pressure and periodic expiry budgets are described in
+[D-201](#d-201-the-packet-store-as-an-installed-library-packetstore-is-its-adapter).
+
 Sizing, in the UPF's numbers: `max_packets` 65,536 plus the 4,096 the ingress ring can hold is 69,632 mbufs,
 26.6% of the 262,144 default pool, while the hot path's batches of 32 keep their share. Their per-flow
 `timeout_ns` now rides on this expiry: their differential test is the instrument (hold under a short-duration
@@ -14334,6 +14337,15 @@ packet path (a map node per new flow, a deque chunk every 32 packets) and was no
 **Behaviour.** Unchanged at the module's surface (commands, gates, GetDesc text, metrics, resource name and codec),
 except that an arrival a full store cannot retain no longer leaves an empty held-flow entry until the next sweep.
 The bounded sweep still visits 256 held flows per run, not empty hash slots.
+
+**Expiry budget amendment.** A full-on-entry `Store` call now uses the same
+resumable sweep as the owner tick instead of `ExpireAll`. Each pass visits up
+to 256 held flows and frees up to 256 expired packet handles across them:
+a configured per-flow cap can be as large as the store, so a flow budget
+alone did not bound frees. A partially drained flow stays in rotation with its
+remaining FIFO intact. An arrival that does not fit after the pass and its
+per-flow cap check still goes to gate 1. The limits count flows examined and
+handles freed, not the probe-chain shifts needed to erase emptied flows.
 
 **Evidence.** The release build and both `dataplane_packet_store_test` and `modules_packet_store_test`
 passed in the 235/236 suite run (the sole failure was Go workspace selection in `live_conformance`).

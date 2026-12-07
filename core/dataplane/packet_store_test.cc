@@ -404,6 +404,57 @@ TEST_F(PacketStoreTest, ExpiryFollowsEachFlowsTimeout) {
   EXPECT_EQ((std::vector<uint64_t>{1}), Release(*store, 2));
 }
 
+TEST_F(PacketStoreTest, FullStoreResumesExpiryAfterFlowBudget) {
+  constexpr uint32_t kCapacity = PacketStore::kExpireFlowsPerRun + 1;
+  const auto limits = Limits({{1, {.timeout_ns = 1}}});
+  auto store = Make(kCapacity, 1, 0);
+  std::vector<uint32_t> ids;
+  for (uint32_t id = 2; id <= kCapacity; id++) {
+    ids.push_back(id);
+  }
+  ids.push_back(1);  // The only expiring flow is beyond the first pass.
+  ASSERT_TRUE(Store(*store, ids, 0, 0, *limits).empty());
+
+  EXPECT_EQ((std::vector<uint64_t>{kCapacity}),
+            Store(*store, {1 + kCapacity}, 2, kCapacity, *limits));
+  EXPECT_EQ(kCapacity, store->packets());
+  EXPECT_EQ(kCapacity, store->flows());
+  EXPECT_EQ(kCapacity, Outstanding());
+
+  EXPECT_TRUE(Store(*store, {1 + kCapacity}, 2, kCapacity + 1, *limits).empty());
+  EXPECT_EQ(kCapacity, store->packets());
+  EXPECT_EQ(kCapacity, store->flows());
+  EXPECT_EQ(kCapacity, Outstanding());
+  EXPECT_TRUE(Release(*store, 1).empty());
+  EXPECT_EQ((std::vector<uint64_t>{kCapacity + 1}),
+            Release(*store, 1 + kCapacity));
+}
+
+TEST_F(PacketStoreTest, FullStoreLimitsExpiryWithinOneDeepFlow) {
+  constexpr uint32_t kPacketBudget = PacketStore::kExpirePacketsPerRun;
+  constexpr uint32_t kCapacity = kPacketBudget + 2;
+  DiscardLog log;
+  auto store = Make(kCapacity, kCapacity, 1);
+  ASSERT_TRUE(Store(*store, std::vector<uint32_t>(kCapacity, 1), 0, 0).empty());
+
+  ASSERT_TRUE(Store(*store, {1}, 2, kCapacity).empty());
+  EXPECT_EQ(3u, store->packets());  // Two expired packets and the arrival.
+  EXPECT_EQ(1u, store->flows());
+  EXPECT_EQ(3u, Outstanding());
+
+  store->SetDiscardObserver(&log, DiscardLog::Observe);
+  store->ExpireBounded(NoLimits(), 2);
+  ASSERT_EQ(2u, log.size);
+  EXPECT_EQ(kPacketBudget, log.events[0].tag);
+  EXPECT_EQ(kPacketBudget + 1, log.events[1].tag);
+  EXPECT_EQ(PacketStoreDiscardReason::kExpired, log.events[0].reason);
+  EXPECT_EQ(PacketStoreDiscardReason::kExpired, log.events[1].reason);
+  EXPECT_EQ(1u, store->packets());
+  EXPECT_EQ(1u, store->flows());
+  EXPECT_EQ(1u, Outstanding());
+  EXPECT_EQ((std::vector<uint64_t>{kCapacity}), Release(*store, 1));
+}
+
 // Every held flow is visited within one rotation, even in a sparse table.
 TEST_F(PacketStoreTest, BoundedExpiryCoversHeldFlowsInOneRotation) {
   constexpr uint32_t kFlows = 1024;
@@ -464,7 +515,7 @@ TEST_F(PacketStoreTest, RandomOperationsMatchAModel) {
         if (step % 2 == 0) {
           store->ExpireAll(NoLimits(), now);
         } else {
-          // At most 64 held flows, so one bounded sweep visits them all.
+          // This model fits both the flow and packet budgets.
           store->ExpireBounded(NoLimits(), now);
         }
         for (auto it = model.begin(); it != model.end();) {
