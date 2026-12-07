@@ -31,12 +31,14 @@ void NoteReleasedBytes(size_t bytes) noexcept {
 }
 
 bool TrimAfterRelease(size_t threshold) noexcept {
-  const size_t released = released_bytes.load(std::memory_order_relaxed);
-  if (released < threshold) {
-    return false;
-  }
-  // Releases noted meanwhile count toward the next trim.
-  released_bytes.fetch_sub(released, std::memory_order_relaxed);
+  size_t released = released_bytes.load(std::memory_order_relaxed);
+  do {
+    if (released < threshold) {
+      return false;
+    }
+    // Claim the bytes once. If another trim or release changed the count,
+    // check the new count against the threshold before taking it.
+  } while (!released_bytes.compare_exchange_weak(released, 0, std::memory_order_relaxed));
   Trim();
   return true;
 }

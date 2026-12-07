@@ -46,10 +46,10 @@ bool DisableThp() noexcept;
 // erase, a shrink, a module's teardown). Any thread; one relaxed atomic add.
 void NoteReleasedBytes(size_t bytes) noexcept;
 
-// malloc_trim(0) if at least `threshold` bytes were released since the last
-// trim; returns whether it trimmed. The maintenance loop calls it once per
-// tick, outside the control-plane lock: a trim walks the arenas' free chunks,
-// so it runs only after a teardown of that size, never per command.
+// Claims the released bytes and calls malloc_trim(0) if they meet `threshold`;
+// returns whether it trimmed. A zero threshold forces a trim. The maintenance
+// loop calls this outside the control-plane lock: a trim walks the arenas'
+// free chunks, so it runs only after a teardown of that size, never per command.
 bool TrimAfterRelease(size_t threshold = kMallocTrimAfterBytes) noexcept;
 
 // How many times glibc was trimmed, by either trigger (tests and diagnostics).
