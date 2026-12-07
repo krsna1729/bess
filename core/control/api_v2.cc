@@ -814,9 +814,49 @@ grpc::Status ControlV2Service::ResetResources(
   if (request->has_expected_resource_generation()) {
     expected = request->expected_resource_generation();
   }
+  auto wait_deadline = std::chrono::steady_clock::time_point::max();
+  const auto interrupted = [&]() {
+    if (std::chrono::steady_clock::now() >= wait_deadline ||
+        std::chrono::system_clock::now() >= context->deadline()) {
+      return grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED,
+                          "reset reader fence deadline expired");
+    }
+    if (context->IsCancelled()) {
+      return grpc::Status(grpc::StatusCode::CANCELLED,
+                          "reset reader fence cancelled");
+    }
+    return grpc::Status::OK;
+  };
+  if (request->wait_for_readers()) {
+    if (auto status = interrupted(); !status.ok()) {
+      return status;
+    }
+  }
   auto reset = control_plane_.ResetResources(std::move(names), expected);
   if (!reset) {
     return ToStatus(reset.error(), context);
+  }
+  if (request->wait_for_readers()) {
+    // ResetResources has published the last erase and released the control
+    // mutex. Wait even when it erased nothing: an earlier reset may have
+    // timed out with a reader still holding the pre-reset state.
+    // Bound a stuck reader even for a caller without an RPC deadline. Start
+    // this budget only now; a large reset must not consume it.
+    wait_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    auto &domain = runtime::runtime().rcu();
+    const auto token = domain.StartGracePeriod();
+    for (;;) {
+      if (auto status = interrupted(); !status.ok()) {
+        return status;
+      }
+      if (domain.IsComplete(token)) {
+        break;
+      }
+      // Poll the actual grace period, not an elapsed-time proxy. Bound the
+      // poll interval so synchronous gRPC cancellation is noticed promptly.
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    response->set_readers_drained(true);
   }
   for (const std::string &name : reset->value.resources) {
     response->add_resources(name);

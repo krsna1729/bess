@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <google/protobuf/wrappers.pb.h>
+
 #include "packet_store.h"
 
 #include <algorithm>
@@ -49,12 +51,9 @@ struct rte_ring *AllocRing(uint32_t slots, const char *prefix, unsigned flags,
 
 }  // namespace
 
-// All three act on held packets, so none of them answers data: they hand a
-// request to the owner (or, when no worker runs the module, apply it here).
-// Control cannot see the store, so it accepts the action and reports what it
-// was told to apply - refusing an action because a worker holds nothing would
-// be a guess, and a false refusal is worse than a no-op a client can see at the
-// module's gates.
+// Commands hand a request to the owner (or apply it directly when safe).
+// Only a tracked clear returns a ticket; status reads the last completed
+// ticket without touching the owner's packet state.
 const Commands PacketStore::cmds = {
     {"release", "PacketStoreCommandReleaseArg",
      MODULE_CMD_FUNC(&PacketStore::CommandRelease), Command::THREAD_SAFE},
@@ -62,6 +61,12 @@ const Commands PacketStore::cmds = {
      MODULE_CMD_FUNC(&PacketStore::CommandDrop), Command::THREAD_SAFE},
     {"clear", "PacketStoreCommandClearArg",
      MODULE_CMD_FUNC(&PacketStore::CommandClear), Command::THREAD_SAFE},
+    {"clear_tracked", "PacketStoreCommandClearArg",
+     MODULE_CMD_FUNC(&PacketStore::CommandClearTracked), Command::THREAD_SAFE,
+     "google.protobuf.UInt64Value"},
+    {"clear_status", "PacketStoreCommandClearArg",
+     MODULE_CMD_FUNC(&PacketStore::CommandClearStatus), Command::THREAD_SAFE,
+     "google.protobuf.UInt64Value"},
 };
 
 // Per-flow limits are the "<module>/flows" resource (D-129): configuration,
@@ -131,6 +136,9 @@ void PacketStore::Apply(const Request &request) {
     }
     case Request::Kind::kClear:
       ClearStore();
+      if (request.clear_sequence != 0) {
+        completed_clear_sequence_.store(request.clear_sequence, std::memory_order_release);
+      }
       break;
   }
 }
@@ -429,6 +437,24 @@ CommandResponse PacketStore::CommandClear(
     return CommandFailure(ENOSPC, "the module's request ring is full");
   }
   return CommandSuccess();
+}
+
+CommandResponse PacketStore::CommandClearTracked(
+    const bess::pb::PacketStoreCommandClearArg &) {
+  const uint64_t sequence = ++next_clear_sequence_;
+  if (!Deliver({.kind = Request::Kind::kClear, .clear_sequence = sequence})) {
+    return CommandFailure(ENOSPC, "the module's request ring is full");
+  }
+  google::protobuf::UInt64Value ticket;
+  ticket.set_value(sequence);
+  return CommandSuccess(ticket);
+}
+
+CommandResponse PacketStore::CommandClearStatus(
+    const bess::pb::PacketStoreCommandClearArg &) {
+  google::protobuf::UInt64Value completed;
+  completed.set_value(completed_clear_sequence_.load(std::memory_order_acquire));
+  return CommandSuccess(completed);
 }
 
 struct task_result PacketStore::RunTask(Context *ctx, bess::PacketBatch *batch,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <gtest/gtest.h>
+#include <google/protobuf/wrappers.pb.h>
 
 #include <cerrno>
 #include <cstdint>
@@ -736,7 +737,19 @@ TEST(PacketStoreReleaseQueueTest, ControlClearCannotOvertakeABlockedRelease) {
   drop.set_id(0);
   ASSERT_EQ(0, h.Action(ps, "drop", drop).error().code());
   PacketStoreCommandClearArg clear;
-  ASSERT_EQ(0, h.Action(ps, "clear", clear).error().code());
+  auto accepted = h.Action(ps, "clear_tracked", clear);
+  ASSERT_EQ(0, accepted.error().code());
+  google::protobuf::UInt64Value ticket;
+  ASSERT_TRUE(accepted.data().UnpackTo(&ticket));
+  ASSERT_NE(0u, ticket.value());
+  const auto completed = [&] {
+    auto status = h.Action(ps, "clear_status", clear);
+    google::protobuf::UInt64Value value;
+    EXPECT_EQ(0, status.error().code());
+    EXPECT_TRUE(status.data().UnpackTo(&value));
+    return value.value();
+  };
+  EXPECT_LT(completed(), ticket.value());
   EXPECT_EQ("96 packets stored across 1 flows (max 96)", ps->GetDesc());
   EXPECT_EQ(available - 160, pool->Size());  // neither drop nor clear overtook release
   EXPECT_EQ(old_burst, h.RunTask(ps, {0, 1})[0]);
@@ -749,8 +762,19 @@ TEST(PacketStoreReleaseQueueTest, ControlClearCannotOvertakeABlockedRelease) {
   EXPECT_EQ(new_burst, h.RunTask(ps, {0, 1})[0]);
   EXPECT_EQ("0 packets stored across 0 flows (max 96)", ps->GetDesc());
   EXPECT_EQ(available - 64, pool->Size());
+  EXPECT_LT(completed(), ticket.value()) << "acceptance is not completion";
   EXPECT_TRUE(h.RunTask(ps, {0, 1})[0].empty());  // next snapshot clears queued releases
   EXPECT_EQ(available, pool->Size());
+  EXPECT_EQ(completed(), ticket.value());
+
+  // No ingress, no outstanding requests and no worker: control owns this
+  // clear directly, and its ticket is already complete when it returns.
+  accepted = h.Action(ps, "clear_tracked", clear);
+  ASSERT_EQ(0, accepted.error().code());
+  const auto previous = ticket.value();
+  ASSERT_TRUE(accepted.data().UnpackTo(&ticket));
+  EXPECT_GT(ticket.value(), previous);
+  EXPECT_EQ(completed(), ticket.value());
 }
 
 // A run that stored a batch is work: the scheduler's backoff counts an idle run

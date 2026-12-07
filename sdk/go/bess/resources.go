@@ -37,6 +37,7 @@ func (c *Client) ReadResource(ctx context.Context, request *pb.ReadResourceReque
 
 // ResetResources clears the named resources without reading their keys first.
 // If the request supplies no epoch, it uses the client's known daemon epoch.
+// Callers requesting a reader fence must check the response acknowledgement.
 func (c *Client) ResetResources(ctx context.Context, request *pb.ResetResourcesRequest) (*pb.ResetResourcesResponse, error) {
 	if request == nil {
 		return nil, &InvalidRequestError{Message: "reset resources needs a request"}
@@ -49,7 +50,8 @@ func (c *Client) ResetResources(ctx context.Context, request *pb.ResetResourcesR
 			return nil, err
 		}
 		request = &pb.ResetResourcesRequest{Resources: request.Resources,
-			ExpectedResourceGeneration: request.ExpectedResourceGeneration, DaemonEpoch: epoch}
+			ExpectedResourceGeneration: request.ExpectedResourceGeneration, DaemonEpoch: epoch,
+			WaitForReaders: request.GetWaitForReaders()}
 	}
 	response, err := c.pipelineCall(ctx, request, false, epoch)
 	if err != nil {

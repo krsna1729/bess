@@ -4,6 +4,8 @@
 // over a real in-process gRPC channel -- wire encoding, status codes and the
 // typed error trailer included.
 
+#include <future>
+
 #include "control/api_v2.h"
 #include "traffic_class.h"
 
@@ -17,6 +19,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -25,8 +28,10 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 
 #include "control/control_plane.h"
+#include "rcu/rcu_domain.h"
 #include "runtime/runtime_state.h"
 #include "runtime/numa_placement.h"
 #include "runtime/simd_width.h"
@@ -1272,6 +1277,71 @@ TEST_F(ApiV2ServiceTest, ResetResourcesErasesOnlyTheNamedTables) {
     const grpc::Status status = stub_->ResetResources(&ctx, req, &resp);
     EXPECT_EQ(grpc::StatusCode::INVALID_ARGUMENT, status.error_code());
   }
+}
+
+TEST_F(ApiV2ServiceTest, ResetResourcesFencesHeldReaderEvenAfterEmptyReset) {
+  using namespace std::chrono_literals;
+  using Clock = std::chrono::system_clock;
+  bess::pb::ExactMatchArg em;
+  auto *field = em.add_fields();
+  field->set_offset(26);
+  field->set_num_bytes(4);
+  google::protobuf::Any arg;
+  ASSERT_TRUE(arg.PackFrom(em));
+  ASSERT_TRUE(control_plane_->CreateModule({"take", "ExactMatch", arg}));
+
+  auto &domain = bess::runtime::runtime().rcu();
+  const auto reader = domain.max_readers() - 1;
+  ASSERT_TRUE(domain.Register(reader).has_value());
+  const auto unregister = [reader](bess::rcu::RcuDomain *d) { d->Unregister(reader); };
+  std::unique_ptr<bess::rcu::RcuDomain, decltype(unregister)> registration(
+      &domain, unregister);
+  domain.Online(reader);
+
+  v2::ResetResourcesRequest request;
+  request.set_daemon_epoch(Epoch());
+  request.add_resources("take/rules");
+  request.set_wait_for_readers(true);
+  {
+    grpc::ClientContext ctx;
+    ctx.set_deadline(Clock::now() + 200ms);
+    v2::ResetResourcesResponse response;
+    EXPECT_EQ(grpc::StatusCode::DEADLINE_EXCEEDED,
+              stub_->ResetResources(&ctx, request, &response).error_code());
+    EXPECT_FALSE(response.readers_drained());
+  }
+
+  grpc::ClientContext retry;
+  const auto deadline = Clock::now() + 2s;
+  retry.set_deadline(deadline);
+  v2::ResetResourcesResponse response;
+  const auto started = domain.Stats().grace_periods_started;
+  auto fence = std::async(std::launch::async, [&] {
+    return stub_->ResetResources(&retry, request, &response);
+  });
+  while (domain.Stats().grace_periods_started == started && Clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  EXPECT_GT(domain.Stats().grace_periods_started, started);
+  EXPECT_EQ(std::future_status::timeout, fence.wait_for(0ms));
+
+  // A second, unfenced reset can acquire the control lock while the first
+  // remains blocked by the reader.
+  grpc::ClientContext plain;
+  plain.set_deadline(Clock::now() + 1s);
+  auto unfenced = request;
+  unfenced.set_wait_for_readers(false);
+  v2::ResetResourcesResponse plain_response;
+  EXPECT_TRUE(stub_->ResetResources(&plain, unfenced, &plain_response).ok());
+  EXPECT_FALSE(plain_response.readers_drained());
+  EXPECT_EQ(std::future_status::timeout, fence.wait_for(0ms));
+
+  domain.Quiescent(reader);
+  const auto status = fence.get();
+  EXPECT_TRUE(status.ok()) << status.error_message();
+  EXPECT_TRUE(response.readers_drained());
+  EXPECT_EQ(0u, response.removed());
+  EXPECT_EQ(request.daemon_epoch(), response.daemon_epoch());
 }
 
 // GetResourceStatus: what a controller reads before it grows the graph --

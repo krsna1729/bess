@@ -79,6 +79,8 @@ class PacketStore final : public Module {
   struct task_result RunTask(Context *ctx, bess::PacketBatch *batch,
                              void *arg) override;
   CommandResponse CommandClear(const bess::pb::PacketStoreCommandClearArg &arg);
+  CommandResponse CommandClearTracked(const bess::pb::PacketStoreCommandClearArg &arg);
+  CommandResponse CommandClearStatus(const bess::pb::PacketStoreCommandClearArg &arg);
 
   void ProcessBatch(Context *ctx, bess::PacketBatch *batch) override;
   std::string GetDesc() const override;
@@ -100,6 +102,7 @@ class PacketStore final : public Module {
     Kind kind = Kind::kClear;
     uint32_t id = 0;      // flow id (release, drop)
     gate_idx_t gate = 0;  // release's target gate
+    uint64_t clear_sequence = 0;  // opt-in clear completion ticket
   };
   static_assert(std::is_trivially_copyable_v<Request>,
                 "a request is copied through the ring as bytes");
@@ -179,6 +182,8 @@ class PacketStore final : public Module {
   // direct path only.
   uint32_t requests_due_ = 0;
   uint32_t ingress_owed_ = 0;
+  uint64_t next_clear_sequence_ = 0;  // only the serialized control producer
+  std::atomic<uint64_t> completed_clear_sequence_{0};  // published by the owner
 
   // The `flows` resource and its binding: the binding is declared after the
   // resource it binds and reset before the resource is (D-044).
