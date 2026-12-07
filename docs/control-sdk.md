@@ -360,6 +360,26 @@ the daemon epoch. This is what a sweeping controller uses for whole session
 tables; a table it must empty selectively (an ARP table shared with the
 deployment's own entry) is still read with `ReadResource`.
 
+Set `wait_for_readers` when a later control action must not overtake a packet
+task that saw pre-reset state. After the last erase (even when no entries
+were erased), the daemon starts a dataplane grace period and waits without
+holding the control lock. A successful fenced reply sets `readers_drained`;
+callers must require it because older daemons can ignore the request field.
+The wait respects cancellation and stops at the RPC deadline or after five
+seconds of waiting, whichever comes first. The five-second limit does not
+apply to the erases, and failure does not roll them back. The fence waits
+for a task boundary on each reader, not for packets in queues between tasks
+to be processed.
+
+`PacketStore` can acknowledge completion of a clear separately from accepting
+it. Invoke `clear_tracked` with the normal clear argument to get a nonzero
+ticket (`google.protobuf.UInt64Value`). Invoke `clear_status` with the same
+argument to read the last completed ticket (zero before the first completion).
+Wait for a value at least as large as the ticket, using a bounded deadline.
+Tickets belong to the module instance. Completion means the owner finished the
+preceding requests and discarded the held and queued-for-release packets covered
+by the clear. An ordinary `clear`, `release`, or `drop` does not return a ticket.
+
 The C++ `PipelineBuilder` lists contents: `Resource(name)` lists a resource
 (with no entry so far: the apply clears it), `Entry(name, key, value)` adds a
 map entry, `Setting(name, value)` gives a singleton its one value; on a

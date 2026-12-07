@@ -281,12 +281,18 @@ message ResetResourcesRequest {
   repeated string resources = 1;  // at least one "<module>/<table>"
   optional uint64 expected_resource_generation = 2;  // stale: conflict, nothing erased
   uint64 daemon_epoch = 3;                           // as in ApplyTransaction
+  // After the reset, wait for every online dataplane reader to pass a task
+  // boundary. Does not drain queues between tasks. Failure to wait does not
+  // undo the reset.
+  bool wait_for_readers = 4;
 }
 message ResetResourcesResponse {
   repeated string resources = 1;  // deduped, in request order
   uint64 removed = 2;             // entries erased (0 for an already-empty table)
   uint64 resource_generation = 3; // after the clear
   uint64 daemon_epoch = 4;
+  // Positive acknowledgement: older daemons ignore wait_for_readers.
+  bool readers_drained = 5;
 }
 
 message ValidatePipelineRequest {

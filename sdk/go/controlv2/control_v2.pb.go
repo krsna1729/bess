@@ -2452,8 +2452,12 @@ type ResetResourcesRequest struct {
 	Resources                  []string               `protobuf:"bytes,1,rep,name=resources,proto3" json:"resources,omitempty"`                                                                              // at least one "<module>/<table>"
 	ExpectedResourceGeneration *uint64                `protobuf:"varint,2,opt,name=expected_resource_generation,json=expectedResourceGeneration,proto3,oneof" json:"expected_resource_generation,omitempty"` // stale: conflict, nothing erased
 	DaemonEpoch                uint64                 `protobuf:"varint,3,opt,name=daemon_epoch,json=daemonEpoch,proto3" json:"daemon_epoch,omitempty"`                                                      // as in ApplyTransaction
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// After the reset, wait for every online dataplane reader to pass a task
+	// boundary. Does not drain queues between tasks. Failure to wait does not
+	// undo the reset.
+	WaitForReaders bool `protobuf:"varint,4,opt,name=wait_for_readers,json=waitForReaders,proto3" json:"wait_for_readers,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ResetResourcesRequest) Reset() {
@@ -2507,14 +2511,23 @@ func (x *ResetResourcesRequest) GetDaemonEpoch() uint64 {
 	return 0
 }
 
+func (x *ResetResourcesRequest) GetWaitForReaders() bool {
+	if x != nil {
+		return x.WaitForReaders
+	}
+	return false
+}
+
 type ResetResourcesResponse struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	Resources          []string               `protobuf:"bytes,1,rep,name=resources,proto3" json:"resources,omitempty"`                                              // deduped, in request order
 	Removed            uint64                 `protobuf:"varint,2,opt,name=removed,proto3" json:"removed,omitempty"`                                                 // entries erased (0 for an already-empty table)
 	ResourceGeneration uint64                 `protobuf:"varint,3,opt,name=resource_generation,json=resourceGeneration,proto3" json:"resource_generation,omitempty"` // after the clear
 	DaemonEpoch        uint64                 `protobuf:"varint,4,opt,name=daemon_epoch,json=daemonEpoch,proto3" json:"daemon_epoch,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Positive acknowledgement: older daemons ignore wait_for_readers.
+	ReadersDrained bool `protobuf:"varint,5,opt,name=readers_drained,json=readersDrained,proto3" json:"readers_drained,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ResetResourcesResponse) Reset() {
@@ -2573,6 +2586,13 @@ func (x *ResetResourcesResponse) GetDaemonEpoch() uint64 {
 		return x.DaemonEpoch
 	}
 	return 0
+}
+
+func (x *ResetResourcesResponse) GetReadersDrained() bool {
+	if x != nil {
+		return x.ReadersDrained
+	}
+	return false
 }
 
 type ValidatePipelineRequest struct {
@@ -7371,17 +7391,19 @@ const file_control_v2_proto_rawDesc = "" +
 	"\bresource\x18\x01 \x01(\tR\bresource\x123\n" +
 	"\aentries\x18\x02 \x03(\v2\x19.bess.pb.v2.ResourceEntryR\aentries\x12/\n" +
 	"\x13resource_generation\x18\x03 \x01(\x04R\x12resourceGeneration\x12!\n" +
-	"\fdaemon_epoch\x18\x04 \x01(\x04R\vdaemonEpoch\"\xc0\x01\n" +
+	"\fdaemon_epoch\x18\x04 \x01(\x04R\vdaemonEpoch\"\xea\x01\n" +
 	"\x15ResetResourcesRequest\x12\x1c\n" +
 	"\tresources\x18\x01 \x03(\tR\tresources\x12E\n" +
 	"\x1cexpected_resource_generation\x18\x02 \x01(\x04H\x00R\x1aexpectedResourceGeneration\x88\x01\x01\x12!\n" +
-	"\fdaemon_epoch\x18\x03 \x01(\x04R\vdaemonEpochB\x1f\n" +
-	"\x1d_expected_resource_generation\"\xa4\x01\n" +
+	"\fdaemon_epoch\x18\x03 \x01(\x04R\vdaemonEpoch\x12(\n" +
+	"\x10wait_for_readers\x18\x04 \x01(\bR\x0ewaitForReadersB\x1f\n" +
+	"\x1d_expected_resource_generation\"\xcd\x01\n" +
 	"\x16ResetResourcesResponse\x12\x1c\n" +
 	"\tresources\x18\x01 \x03(\tR\tresources\x12\x18\n" +
 	"\aremoved\x18\x02 \x01(\x04R\aremoved\x12/\n" +
 	"\x13resource_generation\x18\x03 \x01(\x04R\x12resourceGeneration\x12!\n" +
-	"\fdaemon_epoch\x18\x04 \x01(\x04R\vdaemonEpoch\"K\n" +
+	"\fdaemon_epoch\x18\x04 \x01(\x04R\vdaemonEpoch\x12'\n" +
+	"\x0freaders_drained\x18\x05 \x01(\bR\x0ereadersDrained\"K\n" +
 	"\x17ValidatePipelineRequest\x120\n" +
 	"\bpipeline\x18\x01 \x01(\v2\x14.bess.pb.v2.PipelineR\bpipeline\"\x8d\x02\n" +
 	"\x18ValidatePipelineResponse\x124\n" +

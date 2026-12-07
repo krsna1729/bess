@@ -665,8 +665,11 @@ class Client:
             if hasattr(stream, "cancel"):
                 stream.cancel()
 
-    def reset_resources(self, resources, expected_resource_generation=None, daemon_epoch=0):
-        request = v2.ResetResourcesRequest(resources=resources, daemon_epoch=daemon_epoch)
+    def reset_resources(self, resources, expected_resource_generation=None, daemon_epoch=0,
+                        *, wait_for_readers=False):
+        """Clear maps; check readers_drained if requesting a post-reset grace period."""
+        request = v2.ResetResourcesRequest(resources=resources, daemon_epoch=daemon_epoch,
+                                           wait_for_readers=wait_for_readers)
         if expected_resource_generation is not None:
             request.expected_resource_generation = expected_resource_generation
         return self._call("ResetResources", request)
