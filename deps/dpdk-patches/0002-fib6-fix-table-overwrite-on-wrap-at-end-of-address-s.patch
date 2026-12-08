@@ -35,7 +35,7 @@ Cc: stable@dpdk.org
 app/test/test_fib6.c, made against DPDK main (its context needs the
 test_drift_* cases, which 25.11.3 does not have).]
 
-Upstream-Status: Pending
+Upstream-Status: Accepted 3add793a84820f57621f48984bb38567e748a577
 BESS-Decision: D-132
 ---
  lib/fib/trie.c | 6 ++++++

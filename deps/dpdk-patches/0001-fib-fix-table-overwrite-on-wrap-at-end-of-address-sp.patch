@@ -37,7 +37,7 @@ Cc: stable@dpdk.org
 app/test/test_fib.c, made against DPDK main. BESS's reproducers are in
 core/route/route_test.cc.]
 
-Upstream-Status: Pending
+Upstream-Status: Accepted cd9aeda9c432e8a2db3dede6cf0f8216e75f3402
 BESS-Decision: D-132
 ---
  lib/fib/dir24_8.c | 6 ++++++
