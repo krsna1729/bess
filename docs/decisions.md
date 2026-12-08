@@ -9552,7 +9552,11 @@ as `rte_lpm`; `rte_lpm` stays the default.
   branches on it once per batch, never per packet. `rte_fib` is DIR24_8 with 4-byte next hops, the QSBR defer
   queue of the runtime's `RcuDomain`, and host-order lookups (the `View` API); /0 stays beside the structure, as
   for `rte_lpm`. Values stay 24-bit for both.
-- **Five carried DPDK patches** (D-131, `Upstream-Status: Pending`, upstream copies in `.scratch/upstream/`):
+- **Five carried DPDK patches** (D-131). DPDK main accepted IPv4 `0001` in
+  [`cd9aeda9c432`](https://github.com/DPDK/dpdk/commit/cd9aeda9c432e8a2db3dede6cf0f8216e75f3402)
+  and IPv6 `0002` in
+  [`3add793a8482`](https://github.com/DPDK/dpdk/commit/3add793a84820f57621f48984bb38567e748a577).
+  Keep both backports for the 25.11.3 pin. The other three patches remain pending.
 
   | patch | defect | BESS test |
   |---|---|---|
