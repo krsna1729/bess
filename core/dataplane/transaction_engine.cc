@@ -810,10 +810,10 @@ TransactionEngine::Result TransactionEngine::ApplyImpl(
   };
 
   // -- what replaced scopes may retire ---------------------------------------
-  // Each key an old Version references, once: erased below if nothing
-  // references it after the transaction. Not a key the transaction names (its
-  // operation decides), nor one a key holder holds (D-187: the reference is
-  // counted on the holder, and the key is the holder's to release).
+  // D-213: candidates come only from the old Versions' direct references.
+  // Following their dependencies would infer ownership from reachability.
+  // Not a key the transaction names (its operation decides), nor one a key
+  // holder holds (D-187: the key is the holder's to release).
   for (size_t i = 0; i < n; i++) {
     if (role(i) != Role::kScope) {
       continue;
@@ -833,24 +833,30 @@ TransactionEngine::Result TransactionEngine::ApplyImpl(
   if (!w.candidates.empty()) {
     // A Version may name one entry twice, and two replaced scopes may share
     // one: one erase per key, reported on the first scope that drops it.
-    std::sort(w.candidates.begin(), w.candidates.end(),
-              [](const Candidate &a, const Candidate &b) {
-                return a.target != b.target ? a.target < b.target
-                       : a.key != b.key     ? a.key < b.key
-                                            : a.scope < b.scope;
-              });
+    const auto candidate_less = [](const Candidate &a, const Candidate &b) {
+      return a.target != b.target ? a.target < b.target
+             : a.key != b.key     ? a.key < b.key
+                                  : a.scope < b.scope;
+    };
+    std::sort(w.candidates.begin(), w.candidates.end(), candidate_less);
     w.candidates.erase(
         std::unique(w.candidates.begin(), w.candidates.end(),
                     [](const Candidate &a, const Candidate &b) {
                       return a.target == b.target && a.key == b.key;
                     }),
         w.candidates.end());
-    // Referrers first: an entry that names another (an action naming a
-    // meter) drops its reference before the other's count is read.
-    std::stable_sort(w.candidates.begin(), w.candidates.end(),
-                     [](const Candidate &a, const Candidate &b) {
-                       return a.target->resource->rank() > b.target->resource->rank();
-                     });
+    // Keep the candidates searchable by key while visiting referrers first:
+    // an old action can drop a reference to a meter also named by the scope.
+    w.order.resize(w.candidates.size());
+    // scale: at most the replaced Versions' direct references.
+    for (size_t i = 0; i < w.order.size(); ++i) {
+      w.order[i] = i;
+    }
+    std::sort(w.order.begin(), w.order.end(), [&](size_t a, size_t b) {
+      const int ra = w.candidates[a].target->resource->rank();
+      const int rb = w.candidates[b].target->resource->rank();
+      return ra != rb ? ra > rb : a < b;
+    });
   }
 
   // Operation n + k is the erase of w.retire[k], added below.
@@ -1018,12 +1024,12 @@ TransactionEngine::Result TransactionEngine::ApplyImpl(
     const size_t may_retire = size_t{footprint.retires} + size_t{footprint.removals};
     if (may_retire > retire_budget) {
       Result result =
-          Reject(n, 0,
+          reject(replacements.empty() ? 0 : i,
                  "transaction retires up to " + std::to_string(may_retire) +
                      " objects, more than one batch allows (" +
-                     std::to_string(retire_budget) + "); split it");
-      // ApplyBatched() splits on this; a caller of Apply() has the same fact
-      // in the error text above.
+                     std::to_string(retire_budget) +
+                     (replacements.empty() ? "); split it"
+                                           : "); scope replacements are not split"));
       result.over_budget = true;
       result.may_retire = may_retire;
       return result;
@@ -1066,7 +1072,9 @@ TransactionEngine::Result TransactionEngine::ApplyImpl(
   // budget, it is the transaction's answer, and nothing was applied.
   if (!w.candidates.empty()) {
     const size_t merged = w.deltas.size();
-    for (const Candidate &c : w.candidates) {
+    // scale: one visit per distinct direct referent of the replaced Versions.
+    for (size_t index : w.order) {
+      const Candidate &c = w.candidates[index];
       // A key bound to the holder in this transaction is the holder's too.
       if (Holder(c.target, c.key, /*in_transaction=*/true) != c.target) {
         continue;
@@ -1082,14 +1090,7 @@ TransactionEngine::Result TransactionEngine::ApplyImpl(
           d != merged_end && d->target == c.target && d->key == key) {
         after += d->change;
       }
-      // scale: the references of the entries retired so far, which one
-      // Version's references bound.
-      for (size_t k = merged; k < w.deltas.size(); k++) {
-        if (w.deltas[k].target == c.target && w.deltas[k].key == key) {
-          after += w.deltas[k].change;
-        }
-      }
-      if (after > 0 || !c.target->resource->Contains(c.key)) {
+      if (after + c.retired_delta > 0 || !c.target->resource->Contains(c.key)) {
         continue;
       }
       const size_t i = n + w.retire.size();
@@ -1097,8 +1098,29 @@ TransactionEngine::Result TransactionEngine::ApplyImpl(
       w.retire.push_back(Op::Erase(c.target->resource->name(), c.key));
       w.retire_scope.push_back(c.scope);
       w.reg[i] = c.target;
+      const size_t previous_deltas = w.deltas.size();
       if (auto refused = reserve(i)) {
         return std::move(*refused);
+      }
+      // Index only newly dropped references, rather than scanning the
+      // cumulative delta tail for every candidate. Never add candidates here.
+      // scale: only the outgoing references of this one retired object.
+      for (size_t k = previous_deltas; k < w.deltas.size(); ++k) {
+        const Delta &d = w.deltas[k];
+        if (d.change == 0) {
+          continue;
+        }
+        auto target = std::lower_bound(
+            w.candidates.begin(), w.candidates.end(), d,
+            [](const Candidate &candidate, const Delta &delta) {
+              return candidate.target != delta.target
+                         ? candidate.target < delta.target
+                         : candidate.key < delta.key;
+            });
+        if (target != w.candidates.end() && target->target == d.target &&
+            target->key == d.key) {
+          target->retired_delta += d.change;
+        }
       }
     }
     if (w.deltas.size() != merged) {

@@ -39,7 +39,8 @@ Columns:
 | gRPC TLS certificate refresh (D-214) | 60 s | `kCertificateRefreshSeconds` (`control/control_security.cc`) | No | A renewed certificate, key or client CA takes effect for handshakes after the next read; open connections keep their session |
 | HTTP request headers / body / concurrent connections / time to send a request | 64 KiB and 64 headers / 64 MiB / 64 / 10 s from accept | `kMaxHeaderBytes`, `kMaxHeaders`, `kMaxBodyBytes`, `kMaxConnections`, `kIoTimeout` (`control/http_server.cc`) | No | 431 (400 past 64 headers) / 413 / 503 / 408 |
 | Scheduler quiescent interval | 10 µs | `kDefaultQuiescentIntervalUs` (`scheduler.h`) | `BESS_QUIESCENT_INTERVAL_US` (µs, or `rounds`), read when a worker starts | — |
-| RCU retire high water | 4,096 pending retirements | `RcuDomain::kDefaultRetireHighWater` | No | the control thread reclaims, waiting for a grace period if needed; the packet path never waits |
+| RCU retire high water | 4,096 pending retirements | `RcuDomain::kDefaultRetireHighWater` | Startup `--rcu_retire_high_water` (at least 2) | the control thread reclaims, waiting for a grace period if needed; the packet path never waits. A larger value allows more memory to remain pending reclamation. |
+| Transaction retirement budget | Half the RCU retire high water (2,048 by default) | `TransactionEngine::retire_budget()` | Via `--rcu_retire_high_water` | a transaction exceeding its budget is rejected; one that would exceed it only with pending retirements returns BUSY. A D-213 scope replacement is never split. |
 
 ## Graph
 

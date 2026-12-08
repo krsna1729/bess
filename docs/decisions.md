@@ -15017,6 +15017,10 @@ found:
   without it. Its refusal, BUSY or budget overrun is the transaction's answer; a refusal is reported on the
   scope, naming the key. `Result::retired` lists the retired keys with what their erase returned (D-210).
   `ReferencesOfValue` and the engine's "what the new Version names" scan are gone.
+  This is direct enumeration, not a traversal through retired objects. A zero count cannot establish
+  ownership of an indirect dependency, so enumerate owned objects in the Version or explicitly erase them
+  in the replacement. Shared dependencies can remain without references. If the complete replacement
+  exceeds the retirement budget it is refused, not split.
 - **Objects must be new to readers.** An object upsert of a key with a non-zero count on its holder is
   refused: something already names it, and changing it in place would be visible before the switch. A shared
   entry is changed with a plain operation. Object erases stay: the reference check refuses one of a key named

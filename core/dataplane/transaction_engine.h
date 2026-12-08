@@ -112,10 +112,10 @@ class TransactionEngine {
   };
 
   // A scope replacement among the operations given to Apply() (D-213):
-  // ops[first, first + objects) are the entries its new Version names and
-  // ops[first + objects] is the scope -- an upsert of the new Version, or its
-  // erase. Replacements follow each other in `ops`, after the plain
-  // operations.
+  // ops[first, first + objects) enumerate the replacement's object operations
+  // (including explicit erases); ops[first + objects] is the scope -- an
+  // upsert of the new Version, or its erase. Replacements follow each other
+  // in `ops`, after the plain operations.
   //
   //  - The scope's resource must provide kScopeSnapshot whatever the
   //    transaction's consistency (else kUnsupported): it switches in one
@@ -129,7 +129,12 @@ class TransactionEngine {
   //    the transaction, that the transaction does not name, and that its
   //    resource holds itself (a key held by a D-187 key holder, a bound next
   //    hop, is the holder's) is erased in the same transaction and listed in
-  //    Result::retired. A refusal of such an erase is reported on the scope.
+  //    Result::retired. Only direct references are candidates; reserve those
+  //    references for objects the scope owns. A zero ledger count alone
+  //    cannot distinguish an owned dependency from a shared or independently
+  //    managed entry. Explicitly list erases for owned indirect dependencies
+  //    not enumerated by the old Version; the ledger still guards each erase.
+  //    A refusal of an automatic erase is reported on the scope.
   struct ScopeReplacement {
     size_t first = 0;
     size_t objects = 0;
@@ -502,6 +507,7 @@ class TransactionEngine {
     Registration *target;
     ResourceKey key;
     uint32_t scope;  // the scope operation that drops it
+    int64_t retired_delta = 0;  // references dropped by automatic erases
   };
   struct Scratch {
     std::vector<Registration *> reg;  // by operation index, retirements last

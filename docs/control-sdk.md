@@ -203,6 +203,21 @@ whole or not at all, and BUSY and CONFLICT still mean nothing was tried. The
 upserted objects publish first, the scope switches in one store, and erases
 go last; their ids stay retiring for a grace period. An upsert of an object
 already referenced is refused (change a shared entry with a plain upsert).
+
+Automatic retirement is **direct only** (D-213). The old Version must
+enumerate the objects it owns, or the caller must list explicit erases for
+owned indirect dependencies. For example, when a Version lists an action
+but not its meter, retiring the action does not automatically retire the
+meter, even if its reference count becomes zero. Keep shared or independently
+managed dependencies outside that owned list; the engine cannot tell a
+shared entry with no current references from an owned entry. The ledger
+rejects an explicit erase if any references would remain.
+
+The transaction, including automatic and explicit erases, must fit the
+retirement budget (half `--rcu_retire_high_water`, 2,048 objects by default).
+An oversized replacement is rejected without switching the scope. BESS
+does not split it into smaller publications.
+
 A key appears once in the whole transaction. The scope resource must provide scope-snapshot
 consistency whatever the transaction asks; the transaction's consistency
 applies to its plain operations. A record lists the plain operations' results,

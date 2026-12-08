@@ -1285,35 +1285,53 @@ TEST(ScopeSnapshotRefusalTest, ScopeOnlyRequestIsServedAtTheRequestedLevel) {
 
 // -- ReplaceScope: referents, one switch, old referents retired (D-213) ---------------
 
-// A scope Version that names a meter, and optionally a second one (the same
-// meter named twice is a Version two rules of which share one meter).
+// A scope Version may enumerate its own meters and action.
 struct ReferencedVersion {
   uint32_t epoch = 0;
   uint32_t meter = 0;
   uint32_t second = 0;  // none when 0
+  uint32_t action = 0;
+};
+
+struct ScopeActionTag;
+using ScopeActionId = StrongId<ScopeActionTag, uint32_t>;
+struct ScopeAction {
+  uint32_t meter;
 };
 
 struct ReferencedWorld {
-  ReferencedWorld() {
+  explicit ReferencedWorld(size_t high_water = rcu::RcuDomain::kDefaultRetireHighWater)
+      : domain(8, high_water) {
     EXPECT_TRUE(engine.Register(&meters_observed).has_value());
+    EXPECT_TRUE(engine.Register(&actions_resource).has_value());
     EXPECT_TRUE(engine.Register(&sessions_observed).has_value());
   }
   ~ReferencedWorld() { Settle(engine, domain); }
   static Op MeterOp(uint32_t id, uint32_t epoch) {
     return Op::Upsert("meters", EncodeKey(MeterId(id)), std::any(Meter{epoch}));
   }
+  static Op ActionOp(uint32_t id, uint32_t meter) {
+    return Op::Upsert("actions", EncodeKey(ScopeActionId(id)),
+                      std::any(ScopeAction{meter}));
+  }
   static Op ScopeOp(uint32_t id, uint32_t epoch, uint32_t meter,
-                    uint32_t second = 0) {
+                    uint32_t second = 0, uint32_t action = 0) {
     return Op::Upsert("sessions", EncodeKey(ScopeId(id)),
-                      std::any(ReferencedVersion{epoch, meter, second}));
+                      std::any(ReferencedVersion{epoch, meter, second, action}));
   }
   static Op EraseScope(uint32_t id) {
     return Op::Erase("sessions", EncodeKey(ScopeId(id)));
   }
   static std::vector<Reference> Refs(const ReferencedVersion &v) {
-    std::vector<Reference> refs{Reference{"meters", EncodeKey(MeterId(v.meter))}};
+    std::vector<Reference> refs;
+    if (v.meter != 0) {
+      refs.push_back(Reference{"meters", EncodeKey(MeterId(v.meter))});
+    }
     if (v.second != 0) {
       refs.push_back(Reference{"meters", EncodeKey(MeterId(v.second))});
+    }
+    if (v.action != 0) {
+      refs.push_back(Reference{"actions", EncodeKey(ScopeActionId(v.action))});
     }
     return refs;
   }
@@ -1328,12 +1346,19 @@ struct ReferencedWorld {
     return engine.ReferenceCount("meters", EncodeKey(MeterId(meter)));
   }
 
-  rcu::RcuDomain domain{8};
+  rcu::RcuDomain domain;
   SlotTable<MeterId, Meter> meters{16};
   SlotResource<MeterId, Meter> meters_resource{"meters", meters};
+  SlotTable<ScopeActionId, ScopeAction> actions{16};
+  SlotResource<ScopeActionId, ScopeAction> actions_resource{
+      "actions", actions,
+      [](const ScopeAction &action) {
+        return std::vector{Reference{"meters", EncodeKey(MeterId(action.meter))}};
+      },
+      {"meters"}};
   ScopeTable<ReferencedVersion> sessions{16};
   ScopeResource<ReferencedVersion> sessions_resource{
-      "sessions", sessions, Refs, {"meters"}};
+      "sessions", sessions, Refs, {"meters", "actions"}};
   Probe scope_probe;
   Probe meter_probe;
   Observed meters_observed{meters_resource, meter_probe};
@@ -1386,6 +1411,97 @@ TEST(ReplaceScopeTest, AReferentAnotherScopeNamesSurvives) {
   Settle(w.engine, w.domain);
   EXPECT_TRUE(w.HasMeter(1));  // scope 2 still names it
   EXPECT_EQ(w.Count(1), 1u);
+}
+
+TEST(ReplaceScopeTest, OnlyEnumeratedDependenciesRetireAutomatically) {
+  ReferencedWorld w;
+  for (uint32_t id : {1u, 2u}) {
+    // Action 1's owned meter is enumerated; action 2's externally
+    // managed meter is not, even though no other action currently uses it.
+    ASSERT_EQ(w.Replace(ReferencedWorld::ScopeOp(id, 1, id == 1 ? id : 0, 0, id),
+                        {ReferencedWorld::MeterOp(id, 1),
+                         ReferencedWorld::ActionOp(id, id)})
+                  .outcome,
+              Outcome::kApplied);
+  }
+  auto owned = w.Replace(ReferencedWorld::EraseScope(1));
+  ASSERT_EQ(owned.outcome, Outcome::kApplied);
+  ASSERT_EQ(owned.retired.size(), 2u);
+  EXPECT_EQ(owned.retired[0].resource, "actions");
+  EXPECT_EQ(owned.retired[1].resource, "meters");
+  auto external = w.Replace(ReferencedWorld::EraseScope(2));
+  ASSERT_EQ(external.outcome, Outcome::kApplied);
+  ASSERT_EQ(external.retired.size(), 1u);
+  EXPECT_EQ(external.retired[0].resource, "actions");
+  Settle(w.engine, w.domain);
+  EXPECT_FALSE(w.HasMeter(1));
+  EXPECT_TRUE(w.HasMeter(2));
+  EXPECT_EQ(w.Count(2), 0u);
+}
+
+TEST(ReplaceScopeTest, ExplicitIndirectEraseRequiresAllReferencesToBeDropped) {
+  ReferencedWorld w;
+  ASSERT_EQ(w.Replace(ReferencedWorld::ScopeOp(1, 1, 0, 0, 1),
+                      {ReferencedWorld::MeterOp(1, 1),
+                       ReferencedWorld::ActionOp(1, 1)})
+                .outcome,
+            Outcome::kApplied);
+  ASSERT_EQ(w.Replace(ReferencedWorld::ScopeOp(2, 1, 0, 0, 2),
+                      {ReferencedWorld::ActionOp(2, 1)})
+                .outcome,
+            Outcome::kApplied);
+  const auto erase_meter = Op::Erase("meters", EncodeKey(MeterId(1)));
+  const uint64_t generation = w.engine.generation();
+  const auto rejected = w.Replace(ReferencedWorld::EraseScope(1), {erase_meter});
+  ASSERT_EQ(rejected.outcome, Outcome::kRejected);
+  EXPECT_EQ(w.engine.generation(), generation);
+  EXPECT_NE(w.sessions.Lookup(ScopeId(1)), nullptr);
+  EXPECT_EQ(w.Count(1), 2u);
+
+  ASSERT_EQ(w.Replace(ReferencedWorld::EraseScope(2)).outcome, Outcome::kApplied);
+  ASSERT_EQ(w.Replace(ReferencedWorld::EraseScope(1), {erase_meter}).outcome,
+            Outcome::kApplied);
+  Settle(w.engine, w.domain);
+  EXPECT_FALSE(w.HasMeter(1));
+}
+
+TEST(ReplaceScopeTest, AutomaticRetirementsCountAgainstAtomicBudget) {
+  for (size_t high_water : {4u, 6u}) {
+    SCOPED_TRACE(high_water);
+    ReferencedWorld w(high_water);
+    ASSERT_EQ(w.Replace(ReferencedWorld::ScopeOp(1, 1, 1, 2),
+                        {ReferencedWorld::MeterOp(1, 1),
+                         ReferencedWorld::MeterOp(2, 1)})
+                  .outcome,
+              Outcome::kApplied);
+    const uint64_t generation = w.engine.generation();
+    const auto replaced = w.Replace(ReferencedWorld::ScopeOp(1, 2, 3),
+                                    {ReferencedWorld::MeterOp(3, 2)});
+    ASSERT_EQ(replaced.ops.size(), 2u);
+    EXPECT_EQ(replaced.may_retire, 3u);  // old Version and both meters
+    if (high_water == 4) {
+      ASSERT_EQ(replaced.outcome, Outcome::kRejected);
+      EXPECT_TRUE(replaced.over_budget);
+      EXPECT_EQ(replaced.ops[0].status, OpStatus::kNotApplied);
+      EXPECT_EQ(replaced.ops[1].status, OpStatus::kFailed);
+      EXPECT_NE(replaced.ops[1].error.find("scope replacements are not split"),
+                std::string::npos) << replaced.ops[1].error;
+      EXPECT_EQ(w.engine.generation(), generation);
+      ASSERT_NE(w.sessions.Lookup(ScopeId(1)), nullptr);
+      EXPECT_EQ(w.sessions.Lookup(ScopeId(1))->epoch, 1u);
+      EXPECT_EQ(w.Count(1), 1u);
+      EXPECT_EQ(w.Count(2), 1u);
+      EXPECT_FALSE(w.HasMeter(3));
+    } else {
+      ASSERT_EQ(replaced.outcome, Outcome::kApplied);
+      EXPECT_EQ(w.engine.generation(), generation + 1);
+      EXPECT_EQ(replaced.retired.size(), 2u);
+      Settle(w.engine, w.domain);
+      EXPECT_FALSE(w.HasMeter(1));
+      EXPECT_FALSE(w.HasMeter(2));
+      EXPECT_TRUE(w.HasMeter(3));
+    }
+  }
 }
 
 // B1 (review of #167): a Version naming one meter twice is counted twice; its

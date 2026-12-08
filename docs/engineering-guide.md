@@ -296,9 +296,10 @@ data-structure audit at 2561ff36.
    only in `Allocate()` never runs in a teardown: 1M took 60+ min against
    44 s at 100K (f59f3c8b). Never erase from the front of a vector
    (fd836db2, D-021; CL-8).
-4. **Many entries are many bounded batches.** The retire budget (2048 per
-   transaction) and the 64 MiB message limit refuse one huge transaction or
-   message (D-148, db34e956). Page reads; empty on the daemon side (D-170,
+4. **Many entries are many bounded batches.** The retire budget (2,048 per
+   transaction by default) and the 64 MiB message limit refuse one huge
+   transaction or message (D-148, db34e956). A D-213 scope replacement is
+   not split. Page reads; empty on the daemon side (D-170,
    D-171). A batch starts where the last stopped: `ApplyBatched` restarts at
    the whole tail, about N²/B `Reserve` calls (CTL-1).
 5. **Budget maintenance per run and resume** (791df7df, 2e8fc0f7). The
