@@ -1,0 +1,58 @@
+name: Publish Python SDK
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub release tag (vX.Y.Z)
+        required: true
+        type: string
+      index:
+        description: Package index (verify does not upload)
+        type: choice
+        default: verify
+        options: [verify, testpypi, pypi]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-wheel:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify the signed wheel from the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          wheel="bess_sdk-${TAG#v}-py3-none-any.whl"
+          [[ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == false ]]
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "$wheel" --pattern "$wheel.sigstore.json"
+          cosign verify-blob --bundle "dist/$wheel.sigstore.json" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/tags/$TAG" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "dist/$wheel"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-python-wheel
+          path: dist/*.whl
+          if-no-files-found: error
+
+  publish-wheel:
+    needs: verify-wheel
+    if: inputs.index == 'pypi' || inputs.index == 'testpypi'
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.index }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-python-wheel
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          repository-url: ${{ inputs.index == 'testpypi' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}

@@ -56,7 +56,7 @@ connections:
   - upstream: source0
     downstream: rewrite0
 workers:
-  - {wid: 0, core: 0}
+  - {wid: 0}
 tasks:
   - module: source0
     wid: 0

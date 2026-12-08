@@ -131,6 +131,13 @@ jobs:
           git diff --exit-code -- sdk/python/bess/controlv2
       - name: Build and test the standalone wheel
         run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="$(python3 -c 'import tomllib; print(tomllib.load(open("sdk/python/pyproject.toml", "rb"))["project"]["version"])')"
+            [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
+              echo "Release tag $GITHUB_REF_NAME must match Python SDK version v$version" >&2
+              exit 1
+            }
+          fi
           python3 -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/python-wheel" ./sdk/python
           python3 -m venv "$RUNNER_TEMP/bess-python"
           python="$RUNNER_TEMP/bess-python/bin/python"
@@ -359,18 +366,17 @@ jobs:
           path: ${{ runner.temp }}/ccache
           key: ccache-${{ matrix.name }}-${{ runner.arch }}-${{ github.sha }}
 
-  publish-release:
-    name: Package and Publish Release Binaries (${{ matrix.os }})
-    needs: [proto-compat, build-and-test]
+  package-release:
+    name: Package Release Binaries (${{ matrix.os }})
+    needs: [proto-compat, build-and-test, python-sdk]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ${{ matrix.os }}
     # The shipped binaries are built by the compiler the gating gcc lane tests
     # (without a pin the job used the image's default g++ 13.3, which no other
     # job builds with), through the same script and compiler authority as the
     # gating lanes. The release-specific options are in tools/ci_profile.py.
-    # One runner per architecture: x86_64 and arm64 (the arm64 lanes gate,
-    # D-093). Every file name carries the architecture (tarball, .deb, image,
-    # checksum list), so both runners publish to one release without clashes.
+    # One runner per architecture (D-093). Architecture-specific artifacts
+    # have distinct names; the pure Python wheel ships once from x64.
     strategy:
       fail-fast: false
       matrix:
@@ -378,10 +384,12 @@ jobs:
     env:
       LANE: --cc gcc-14 --cxx g++-14 --name standalone
     permissions:
-      contents: write
+      contents: read
       id-token: write  # Sigstore keyless signing (D-093): GitHub's OIDC identity, no stored keys
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Resolve the CPU floor
         run: echo "CPU=$(python3 tools/ci_profile.py cpu)" >> "$GITHUB_ENV"
@@ -421,44 +429,63 @@ jobs:
           python3 tools/package_release.py deb --build build/standalone --version "$VERSION" --out dist
           DEB=$(cd dist && ls bess_*.deb)
           docker build -f env/runtime.Dockerfile --build-arg DEB="$DEB" -t bess:"$VERSION" dist
-          # The image's bessd reports its version, then starts for real: DPDK
-          # up, packet pools created, the control server listening. Still
-          # running after 5 s (timeout's 124) is a pass; a startup failure
-          # exits earlier (D-096: a static DPDK without its mempool handlers
-          # passed --version and aborted at the first pool).
+          # Exercise the installed .deb in the image, not the build tree.
+          # --version alone missed a broken static DPDK mempool (D-096).
           docker run --rm --entrypoint /usr/local/bin/bessd bess:"$VERSION" --version
           # The runtime has no Python (D-135); bessctl is bessd (D-120).
           docker run --rm --entrypoint /usr/local/bin/bessctl bess:"$VERSION" --help > /dev/null
           if docker run --rm --entrypoint sh bess:"$VERSION" -c 'command -v python3'; then
             echo "python3 is in the runtime image"; exit 1
           fi
-          set +e
-          docker run --rm --entrypoint timeout bess:"$VERSION" 5 /usr/local/bin/bessd -f --mem_backing=normal --skip_root_check
-          rc=$?
-          set -e
-          [ "$rc" = 124 ] || { echo "bessd exited with $rc before the 5 s smoke window"; exit 1; }
+          docker run --rm --entrypoint timeout bess:"$VERSION" 30s bash -euo pipefail -c '
+            bessd -f --mem_backing=normal --skip_root_check &
+            daemon=$!
+            trap "kill $daemon 2>/dev/null || true" EXIT
+            until bessctl status >/dev/null 2>&1; do
+              kill -0 "$daemon"
+              sleep 0.1
+            done
+            bessctl apply /usr/local/share/bess/conf/samples/exactmatch.yaml
+            bessctl resume
+            pipeline=$(bessctl get -o yaml)
+            grep -F source0 <<< "$pipeline"
+            kill "$daemon"
+            wait "$daemon"
+            trap - EXIT
+          '
           ARCH=$(uname -m)
           docker save bess:"$VERSION" | gzip > dist/bess-image-"$VERSION"-"$ARCH".tar.gz
           # bessctl alone, for hosts that only drive a bessd (D-136).
           install -m 0755 build/client-standalone/bessctl/bessctl-standalone \
             dist/bessctl-"$VERSION"-linux-"$ARCH"
-          (cd dist && sha256sum *.deb bess-image-*.tar.gz bessctl-*-linux-* >> SHA256SUMS-"$ARCH")
           echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
 
-      - uses: sigstore/cosign-installer@v3
+      - uses: actions/download-artifact@v4
+        if: runner.arch == 'X64'
+        with:
+          name: bess-python-wheel
+          path: dist
 
-      - name: Sign release artifacts (Sigstore keyless)
-        # Each artifact gets a .sigstore.json bundle: the signature, the
-        # certificate naming this workflow run, and the transparency-log entry.
-        # Verify with:
-        #   cosign verify-blob --bundle F.sigstore.json \
-        #     --certificate-identity-regexp 'https://github.com/krsna1729/bess/.github/workflows/ci.yml@.*' \
-        #     --certificate-oidc-issuer https://token.actions.githubusercontent.com F
+      - name: Checksum all release payloads
         run: |
           cd dist
-          for f in *.tar.gz *.deb bessctl-*-linux-* SHA256SUMS-*; do
-            [ -f "$f" ] || continue
+          manifest="SHA256SUMS-$(uname -m)"
+          sha256sum -- * > "$manifest"
+          sha256sum --check "$manifest"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign and verify release artifacts (Sigstore keyless)
+        # Each bundle identifies this workflow and exact ref and includes
+        # the signature, certificate and transparency-log proof.
+        run: |
+          cd dist
+          identity="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@${GITHUB_REF}"
+          for f in *; do
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+            cosign verify-blob --bundle "$f.sigstore.json" \
+              --certificate-identity "$identity" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "$f"
           done
 
       - name: Upload Artifact
@@ -466,10 +493,27 @@ jobs:
         with:
           name: bess-${{ env.RELEASE_VERSION }}-linux-${{ runner.arch }}
           path: dist/
+          if-no-files-found: error
 
-      - name: Publish to GitHub Releases
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  publish-release:
+    name: Publish GitHub Release
+    needs: package-release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: dist/*
-          generate_release_notes: true
+          pattern: bess-${{ github.ref_name }}-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Publish to GitHub Releases
+        # gh creates a draft, uploads the assets, then publishes the draft.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum --check SHA256SUMS-x86_64 SHA256SUMS-aarch64
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes ./*

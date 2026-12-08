@@ -24,9 +24,18 @@ package ships generated code for the control protocol only.
 
 ## Install
 
+Download and verify `bess_sdk-<version>-py3-none-any.whl` from
+[GitHub Releases](https://github.com/krsna1729/bess/releases) using the
+[quickstart's verification command](https://github.com/krsna1729/bess/blob/develop/README.md#quickstart-on-ubuntu-2404).
+Then install it in a virtual environment (Python 3.10+):
+
 ```sh
-pip install ./sdk/python
+python3 -m venv .venv
+# Replace X.Y.Z with the version in the wheel's filename.
+.venv/bin/python -m pip install ./bess_sdk-X.Y.Z-py3-none-any.whl
 ```
+
+To install from a source checkout instead, run `python -m pip install ./sdk/python`.
 
 It needs `grpcio` and `protobuf`, and nothing else. It is not part of the
 runtime package: `bessd`, `bessctl` and the C++ SDK do not depend on it, and a
