@@ -51,6 +51,7 @@ jobs:
       - uses: bufbuild/buf-action@v1
         with:
           setup_only: true
+          version: 1.76.0
       - name: Against the frozen BESS 1.0 schema
         run: buf breaking --exclude-imports --against tools/bess-1.0.binpb
       - name: Against the previous branch schema

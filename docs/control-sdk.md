@@ -941,7 +941,7 @@ skips Go). The GCC lane runs the Python driver via `sdk/python/tests/live_client
 using the standalone wheel. Add a shared case for common behavior rather than
 relying on a test in one SDK.
 
-The shared daemon loads the R3 `VswitchAppliance` fixture for a real scope
+Each conformance daemon loads the R3 `VswitchAppliance` fixture for a real scope
 resource. A separate case writes one explicit coalesced frame using each
 language's generated RPC client (no timing or auto-batching assumption),
 checks each receipt via the SDK, and also commits through the SDK's native

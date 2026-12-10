@@ -47,7 +47,9 @@ buf breaking --exclude-imports --against tools/bess-1.0.binpb
 ```
 
 The image was captured with `buf build --exclude-source-info -o
-tools/bess-1.0.binpb`. Never regenerate it to accept a 1.x change. The schema
+tools/bess-1.0.binpb`; its bundled `descriptor.proto` depends on the buf
+version, which the gate ignores (`--exclude-imports`). CI pins buf 1.76.0.
+Never regenerate it to accept a 1.x change. The schema
 gate is structural: it cannot detect changes to validation, side effects,
 recovery, visibility or default behavior. Use the
 [live SDK conformance suite](control-sdk.md#conformance-suite) for those.
