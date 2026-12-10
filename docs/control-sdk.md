@@ -907,6 +907,12 @@ Go can coalesce queued transactions into a frame; the C++ and Python SDKs
 currently send one transaction per frame. Each transaction retains the same
 atomicity and recovery rules regardless of framing.
 
+`TransactionChannel` does guarantee acceptance of explicit multi-transaction
+frames (1–64 transactions), in-order individual acknowledgements with their
+own outcome and replay status, and no frame-wide rollback on a member's
+rejection. This protocol contract is separate from any SDK deciding when to
+batch. See [BESS 1.x compatibility](compatibility.md#bess-1x-wire-contract).
+
 ### Parity gate
 
 `sdk/conformance/parity.tsv` maps every v2 Control and Admin RPC and every
@@ -935,6 +941,12 @@ skips Go). The GCC lane runs the Python driver via `sdk/python/tests/live_client
 using the standalone wheel. Add a shared case for common behavior rather than
 relying on a test in one SDK.
 
+The shared daemon loads the R3 `VswitchAppliance` fixture for a real scope
+resource. A separate case writes one explicit coalesced frame using each
+language's generated RPC client (no timing or auto-batching assumption),
+checks each receipt via the SDK, and also commits through the SDK's native
+stream transport. Both cases check table contents after the writes.
+
 A driver gets the daemon's address, the resource name (`$resource` in the
 cases; `$module` is its module, the part before `/`, and `$module/<table>`
 that module's other resources) and the cases. It builds every message from
@@ -956,7 +968,8 @@ if it succeeds.
 | `resource` | `name` | the resource exists (or `want_error`) |
 | `watch` | `types`, `as` | opens an event stream from sequence 1 (what the daemon holds, then live), so no event of the case is missed |
 | `event` | `watch`, `of`, `want_fields` | within 5 s the stream delivers commit `of`'s event (its `request_id` field), with that commit's generation and these fields |
-| `commit` | `ops`, `request_id_of`, `expected_generation_of`, `generation_delta`, `snapshot`, `as` | one transaction on `$resource` (below) |
+| `commit` | `ops`, `request_id_of`, `expected_generation_of`, `generation_delta`, `snapshot`, `stream`, `as` | one SDK transaction on `$resource` or named resources; `stream` uses the SDK's persistent transport |
+| `transaction_channel` | `name`, `transactions` | one wire frame, one acknowledgement, and an ordered result and matching retained record per member; each member gives `id`, upsert `ops`, and `want_outcome`, or `replay_of` and `want_outcome`; optional `want_generation_delta` is relative to the first result |
 | `transaction_status` | `of` or `request_id`, `want_known`, `want_outcome` | `GetTransaction` of commit `of`'s request id, or `request_id` |
 | `pipeline` | `base`, `with_resources`, `want_resources`, `add`, `chain`, `remove`, `resources`, `plan`, `want_plan_version_of`, `want_changes`, `at_version_of`, `want_generation_of`, `want_resource_ops`, `want_resource_generation_of`, `as` | below |
 | `action` | `module`, `action`, `arg`, `class` or `arg_type`, `want_answer` | `InvokeAction` (D-129) with `arg` (protobuf JSON) in `arg_type`, else in the argument type `class`'s schema gives the action (`ModuleClassSchema.actions`); the result, in protobuf JSON with the .proto field names, has the fields of `want_answer` with those values. A name the schema lists no action for (a command that went with the legacy service, D-140) takes its argument type from `arg_type`, since nothing else gives it |
@@ -975,6 +988,11 @@ an expected generation of commit `expected_generation_of`'s plus
 (a `TransactionRecord.Visibility` name) and, for `rejected`,
 `want_failed_ops` (the failed operations' indexes among those sent). `as`
 labels the commit's request id and generation.
+
+An op can name a `resource` instead of `$resource`. `replace_scope` takes
+the scope's `key`, `value` and optional `objects`; `erase_scope` takes the
+`key` and optional explicit object erases. An object names its `resource` and
+`key`; presence of `value` selects upsert, absence selects erase.
 
 **pipeline.** Without `base`, `add`, `chain`, `remove` or `resources`, reads
 the active pipeline and its version (generation and daemon epoch) into `as`;

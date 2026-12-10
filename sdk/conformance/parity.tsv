@@ -8,7 +8,7 @@ Control.DiffPipeline|Client.DiffPipeline|Client.DiffPipeline|Client.diff_pipelin
 Control.PlanPipeline|Client.PlanPipeline|Client.PlanPipeline|Client.plan_pipeline|pipeline|
 Control.ApplyPipeline|Client.ApplyPipeline|Client.ApplyPipeline,WithExpectedVersion|Client.apply_pipeline|pipeline|
 Control.ApplyTransaction|Transaction.Commit|Transaction.Commit|Transaction.commit|commit|
-Control.TransactionChannel|Client.DialTransactionStreams|DialTransactionStreams,NewClientWithTransactionStreams|Client.__init__:transaction_streams||The three-way benchmark smoke checks live stream receipts. Frame coalescing is an implementation choice, not part of the individual transaction contract.
+Control.TransactionChannel|Client.DialTransactionStreams|DialTransactionStreams,NewClientWithTransactionStreams|Client.__init__:transaction_streams|transaction_channel|
 Control.GetTransaction|Client.GetTransaction|Client.GetTransaction|Client.get_transaction|transaction_status|
 Control.ListMetrics|Client.Metrics|Client.Metrics|Client.metrics|metrics|
 Control.GetCapabilities|Client.Capabilities|Client.Capabilities|Client.capabilities|capabilities|
@@ -42,8 +42,8 @@ sdk.set|Transaction.Set|Transaction.Set|Transaction.set||The common transaction 
 sdk.upsert_encoded|Transaction.UpsertEncoded|Transaction.UpsertEncoded|Transaction.upsert_encoded||Prepared input is checked in SDK packing tests; the common cases supply typed protobuf messages.
 sdk.erase_encoded|Transaction.EraseEncoded|Transaction.EraseEncoded|Transaction.erase_encoded||Prepared input is checked in SDK packing tests; the common cases supply typed protobuf messages.
 sdk.set_encoded|Transaction.SetEncoded|Transaction.SetEncoded|Transaction.set_encoded||Prepared singleton input is checked outside the common map fixture.
-sdk.replace_scope|Transaction.ReplaceScope|Transaction.ReplaceScope|Transaction.replace_scope||ExactMatch does not implement scope replacement; the builder contract is checked in SDK tests.
-sdk.erase_scope|Transaction.EraseScope|Transaction.EraseScope|Transaction.erase_scope||ExactMatch does not implement scope erasure; the builder contract is checked in SDK tests.
+sdk.replace_scope|Transaction.ReplaceScope|Transaction.ReplaceScope|Transaction.replace_scope|commit|
+sdk.erase_scope|Transaction.EraseScope|Transaction.EraseScope|Transaction.erase_scope|commit|
 sdk.pipeline_builder|PipelineBuilder.PipelineBuilder|NewPipeline|PipelineBuilder.__init__|pipeline|
 sdk.port|PipelineBuilder.Port,PipelineBuilder.PortSpec|PipelineBuilder.Port,PipelineBuilder.PortSpec|PipelineBuilder.port,PipelineBuilder.port_spec||The common graph fixtures have no ports or driver dependencies.
 sdk.module|PipelineBuilder.Module|PipelineBuilder.Module|PipelineBuilder.module|pipeline|

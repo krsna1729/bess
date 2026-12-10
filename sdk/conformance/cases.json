@@ -1,10 +1,10 @@
 {
   "_comment": [
-    "The control SDK conformance suite (D-104): every SDK runs these cases against one live bessd,",
+    "The control SDK conformance suite (D-104): every SDK runs these cases against a live bessd,",
     "so they cannot drift. docs/control-sdk.md (\"Conformance suite\") defines the steps;",
-    "tests/live/conformance_test.cc starts the daemon, creates $resource (an",
-    "ExactMatch's rules, two 4-byte fields, default gate 3) and runs each SDK's driver. Keys and",
-    "values are protobuf JSON of the resource's types, which the drivers take from GetSchema."
+    "The C++/Go daemon and Python wheel fixtures create $resource (ExactMatch rules, two 4-byte",
+    "fields, default gate 3) and load VswitchAppliance for a real scope resource. Keys and values",
+    "are protobuf JSON of the resource's types, which the drivers take from GetSchema."
   ],
   "cases": [
     {
@@ -164,6 +164,94 @@
         {"do": "resource_pages", "name": "conf_pages/rules", "want_entries": 0},
         {"do": "resource_status", "name": "conf_pages/rules", "want_entries": 0},
         {"do": "pipeline", "remove": ["conf_pages"]}
+      ]
+    },
+    {
+      "name": "replace_and_erase_scope",
+      "steps": [
+        {"do": "pipeline", "add": [
+          ["conf_scope", "VswitchAppliance"],
+          ["conf_objects", "ExactMatch", {"fields": [{"offset": 30, "num_bytes": 4}]}]
+        ]},
+        {"do": "commit", "ops": [
+          {"op": "replace_scope", "resource": "conf_scope/policies", "key": {"id": 1},
+           "value": {"layers": [{"groups": [{"rules": [{"action": "MARK", "dscp": 21}]}]}]},
+           "objects": [
+             {"resource": "conf_objects/rules", "key": {"fields": [{"value_bin": "CgAAAQ=="}]},
+              "value": {"gate": 1}}
+           ]},
+          {"op": "replace_scope", "resource": "conf_scope/policies", "key": {"id": 2},
+           "value": {"layers": [{"groups": [{"rules": [{"action": "DENY"}]}]}]}}
+        ], "want_visibility": "VISIBILITY_SCOPE_SNAPSHOT"},
+        {"do": "commit", "ops": [
+          {"op": "replace_scope", "resource": "conf_scope/policies", "key": {"id": 1},
+           "value": {"layers": [{"groups": [{"rules": [{"action": "REDIRECT", "gate": 2}]}]}]},
+           "objects": [
+             {"resource": "conf_objects/rules", "key": {"fields": [{"value_bin": "CgAAAg=="}]},
+              "value": {"gate": 2}}
+           ]}
+        ], "want_error": "rejected", "want_failed_ops": [1]},
+        {"do": "pipeline", "with_resources": ["conf_scope/policies", "conf_objects/rules"],
+         "want_resources": {
+           "conf_scope/policies": [
+             {"key": {"id": 1}, "value": {"layers": [{"groups": [{"rules": [
+               {"action": "MARK", "dscp": 21, "destination": "0.0.0.0", "dport_hi": 65535}
+             ]}]}]}},
+             {"key": {"id": 2}, "value": {"layers": [{"groups": [{"rules": [
+               {"action": "DENY", "destination": "0.0.0.0", "dport_hi": 65535}
+             ]}]}]}}
+           ],
+           "conf_objects/rules": [
+             {"key": {"fields": [{"value_bin": "CgAAAQ=="}]}, "value": {"gate": 1}}
+           ]
+         }},
+        {"do": "commit", "ops": [
+          {"op": "erase_scope", "resource": "conf_scope/policies", "key": {"id": 1}, "objects": [
+            {"resource": "conf_objects/rules", "key": {"fields": [{"value_bin": "CgAAAQ=="}]}}
+          ]}
+        ], "want_visibility": "VISIBILITY_SCOPE_SNAPSHOT"},
+        {"do": "pipeline", "with_resources": ["conf_scope/policies", "conf_objects/rules"],
+         "want_resources": {
+           "conf_scope/policies": [
+             {"key": {"id": 2}, "value": {"layers": [{"groups": [{"rules": [
+               {"action": "DENY", "destination": "0.0.0.0", "dport_hi": 65535}
+             ]}]}]}}
+           ],
+           "conf_objects/rules": []
+         }},
+        {"do": "pipeline", "remove": ["conf_scope", "conf_objects"]}
+      ]
+    },
+    {
+      "name": "coalesced_transaction_channel",
+      "steps": [
+        {"do": "pipeline", "add": [
+          ["conf_frames", "ExactMatch", {"fields": [{"offset": 30, "num_bytes": 4}]}]
+        ]},
+        {"do": "transaction_channel", "name": "conf_frames/rules", "transactions": [
+          {"id": "frame-first", "want_outcome": "OUTCOME_APPLIED", "ops": [
+            {"key": {"fields": [{"value_bin": "CgAAAQ=="}]}, "value": {"gate": 1}}
+          ]},
+          {"replay_of": "frame-first", "want_outcome": "OUTCOME_APPLIED", "want_generation_delta": 0},
+          {"id": "frame-rejected", "want_outcome": "OUTCOME_REJECTED", "want_generation_delta": 0, "ops": [
+            {"key": {"fields": [{"value_bin": "CgAAAg=="}]}, "value": {"gate": 2}},
+            {"key": {"fields": []}, "value": {"gate": 2}}
+          ]},
+          {"id": "frame-last", "want_outcome": "OUTCOME_APPLIED", "want_generation_delta": 1, "ops": [
+            {"key": {"fields": [{"value_bin": "CgAAAQ=="}]}, "value": {"gate": 3}}
+          ]}
+        ]},
+        {"do": "commit", "stream": true, "as": "streamed", "ops": [
+          {"op": "upsert", "resource": "conf_frames/rules",
+           "key": {"fields": [{"value_bin": "CgAAAw=="}]}, "value": {"gate": 4}}
+        ]},
+        {"do": "transaction_status", "of": "streamed", "want_known": true, "want_outcome": "OUTCOME_APPLIED"},
+        {"do": "pipeline", "with_resources": ["conf_frames/rules"],
+         "want_resources": {"conf_frames/rules": [
+           {"key": {"fields": [{"value_bin": "CgAAAQ=="}]}, "value": {"gate": 3}},
+           {"key": {"fields": [{"value_bin": "CgAAAw=="}]}, "value": {"gate": 4}}
+         ]}},
+        {"do": "pipeline", "remove": ["conf_frames"]}
       ]
     }
   ]

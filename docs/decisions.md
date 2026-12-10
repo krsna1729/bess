@@ -11870,6 +11870,9 @@ free.
 **Status:** accepted (2026-10-20). Supersedes the compatibility-policy parts of D-026, D-050, D-140, D-143,
 D-144, D-161 and D-172.
 
+The [BESS 1.x compatibility policy](compatibility.md#bess-1x-wire-contract)
+supersedes this decision for the released 1.x line.
+
 - No BESS release has shipped (no tag, no published artifact), so there is no compatibility obligation to
   carry. The protobuf surface may change without compatibility guarantees until a 1.0 policy exists.
 - A field, enum value or message that no longer applies is deleted outright. Its number and name are removed,

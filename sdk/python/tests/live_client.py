@@ -17,6 +17,7 @@ from google.protobuf import descriptor_pool, message_factory
 from bess import Client, Encoded, PipelineBuilder, RetryPolicy, TransportError
 from bess.client import Transport
 from bess.controlv2 import control_v2_pb2 as v2
+from bess.controlv2 import control_v2_pb2_grpc as v2grpc
 
 from conformance import Driver
 
@@ -74,14 +75,14 @@ class DropFrame:
 
 class LiveClientTest(unittest.TestCase):
     @contextmanager
-    def daemon(self, work):
+    def daemon(self, work, *flags):
         address = f"unix:{work / 'control.sock'}"
         log = work / "bessd.log"
         with log.open("w") as out:
             proc = subprocess.Popen([
                 os.environ["BESSD"], "-f", "-logtostderr", "-skip_root_check",
                 "--mem_backing=normal", "--buffers=32768", f"--grpc_url={address}",
-                "-i", str(work / "bessd.pid"),
+                "-i", str(work / "bessd.pid"), *flags,
             ], stdout=out, stderr=subprocess.STDOUT)
             try:
                 with grpc.insecure_channel(address) as channel:
@@ -184,9 +185,11 @@ class LiveClientTest(unittest.TestCase):
 
     def test_shared_sdk_conformance(self):
         cases = Path(__file__).resolve().parents[2] / "conformance" / "cases.json"
-        with tempfile.TemporaryDirectory(prefix="bess-py-") as tmp, self.daemon(Path(tmp)) as address:
-            with Client(address) as client:
-                driver = Driver(self, client, "em/rules")
+        plugin = f"--modules={os.environ['BESS_SCOPE_PLUGIN_DIR']}"
+        with tempfile.TemporaryDirectory(prefix="bess-py-") as tmp, self.daemon(Path(tmp), plugin) as address:
+            with (Client(address) as client, Client(address, transaction_streams=1) as streams,
+                  grpc.insecure_channel(address) as channel):
+                driver = Driver(self, client, streams, v2grpc.ControlStub(channel), "em/rules")
                 arg = driver.message("bess.pb.ExactMatchArg", {
                     "fields": [{"offset": 26, "num_bytes": 4}, {"offset": 30, "num_bytes": 4}],
                 })

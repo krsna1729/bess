@@ -39,41 +39,32 @@ env:
   FIFO_TEST_TIMEOUT: 200
 
 jobs:
-  # Wire (and JSON) compatibility of the protobuf API against the branch's
-  # previous state: a pull request against its base, a push against the
-  # commit before it (D-026). Advisory until a 1.0 compatibility policy
-  # exists (D-173): the protobuf surface may change without compatibility
-  # guarantees before 1.0, so a break does not block a pull request. The job
-  # still runs and reports what changed.
+  # Protect both the first 1.x contract and additions made since the freeze.
   proto-compat:
     name: Protobuf compatibility
     runs-on: ubuntu-24.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
-      - name: Against the pull request's base
-        if: github.event_name == 'pull_request'
-        uses: bufbuild/buf-action@v1
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
+          fetch-depth: 0
+      - uses: bufbuild/buf-action@v1
         with:
-          lint: false
-          format: false
-          push: false
-          # The result is the check's status; commenting would need
-          # pull-requests: write, which this workflow does not grant.
-          pr_comment: false
-          breaking: true
-          breaking_against: ${{ github.event.repository.clone_url }}#branch=${{ github.base_ref }},subdir=protobuf
-      - name: Against the previous commit
-        if: github.event_name == 'push'
-        uses: bufbuild/buf-action@v1
-        with:
-          lint: false
-          format: false
-          push: false
-          breaking: true
-          breaking_against: .git#ref=HEAD~1,subdir=protobuf
+          setup_only: true
+      - name: Against the frozen BESS 1.0 schema
+        run: buf breaking --exclude-imports --against tools/bess-1.0.binpb
+      - name: Against the previous branch schema
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/'))
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            exit 0
+          fi
+          if git cat-file -e "$BASE:tools/bess-1.0.binpb" 2>/dev/null; then
+            git diff --exit-code "$BASE" -- tools/bess-1.0.binpb
+          fi
+          buf breaking --exclude-imports --against-config buf.yaml --against ".git#ref=$BASE"
 
   # The Go control SDK (M27): its generated code is what the pinned generator
   # makes from protobuf/control_v2.proto, and it vets and passes its tests.
@@ -173,7 +164,9 @@ jobs:
 
   build-and-test:
     name: Meson (${{ matrix.name }})
-    needs: [lanes, python-sdk]
+    needs: [lanes, python-sdk, proto-compat]
+    # A failed schema check must fail these required checks, not skip them.
+    if: ${{ !cancelled() && needs.lanes.result == 'success' && needs.python-sdk.result == 'success' }}
     runs-on: ${{ matrix.os }}
     # Only the gating lanes (ubuntu-24.04 x86 gcc and clang) may block a merge.
     continue-on-error: ${{ matrix.experimental }}
@@ -187,6 +180,12 @@ jobs:
       matrix: ${{ fromJSON(needs.lanes.outputs.matrix) }}
 
     steps:
+      - name: Enforce protobuf compatibility
+        if: needs.proto-compat.result != 'success'
+        run: |
+          echo "::error::The Protobuf compatibility job did not pass"
+          exit 1
+
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
@@ -295,6 +294,7 @@ jobs:
           python="$RUNNER_TEMP/bess-python/bin/python"
           "$python" -m pip install "$RUNNER_TEMP/python-wheel/"*.whl grpcio==1.83.1 protobuf==7.36.1
           export BESSD="$GITHUB_WORKSPACE/build/gcc/core/bessd"
+          export BESS_SCOPE_PLUGIN_DIR="$GITHUB_WORKSPACE/build/gcc/tests/live"
           dpdk_pc="$(python3 tools/bootstrap_dpdk.py --variant gcc --print-pkg-config-path)"
           dpdk_lib="$(PKG_CONFIG_PATH="$dpdk_pc" pkg-config --variable=libdir libdpdk)"
           export LD_LIBRARY_PATH="$dpdk_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

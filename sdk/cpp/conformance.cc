@@ -9,17 +9,20 @@
 //
 // Prints "PASS <case>" or "FAIL <case>: <why>" per case. Exit 0: all passed.
 
+#include <google/protobuf/any.pb.h>
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/descriptor.pb.h>
 #include <google/protobuf/dynamic_message.h>
 #include <google/protobuf/struct.pb.h>
 #include <google/protobuf/util/json_util.h>
 #include <google/protobuf/util/message_differencer.h>
+#include <grpcpp/grpcpp.h>
 
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <expected>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -32,6 +35,7 @@
 #include <vector>
 
 #include "bess/sdk/client.h"
+#include "control_v2.grpc.pb.h"
 
 namespace {
 
@@ -129,7 +133,8 @@ struct Pipe {
 
 class Runner {
  public:
-  Runner(Client &client, std::string resource) : client_(client), resource_(std::move(resource)) {}
+  Runner(Client &client, Client &streams, const std::string &address, std::string resource)
+      : client_(client), streams_(streams), address_(address), resource_(std::move(resource)) {}
 
   Outcome LoadSchema() {
     auto schema = client_.Schema();
@@ -265,6 +270,9 @@ class Runner {
     }
     if (what == "commit") {
       return DoCommit(s, want_error);
+    }
+    if (what == "transaction_channel") {
+      return DoTransactionChannel(s);
     }
     if (what == "transaction_status") {
       const std::string id =
@@ -607,11 +615,111 @@ class Runner {
     return std::nullopt;
   }
 
-  Outcome DoCommit(const gp::Struct &s, const std::string &want_error) {
-    auto r = client_.Resource(resource_);
-    if (!r) {
-      return "resource: " + r.error().message;
+  struct Operation {
+    bess::sdk::Resource resource;
+    std::unique_ptr<gp::Message> key;
+    std::unique_ptr<gp::Message> value;
+  };
+
+  std::expected<Operation, std::string> DecodeOp(Client &client, const gp::Struct &op,
+                                                 const std::string &name) {
+    auto resource = client.Resource(Field(op, "resource") ? Var(Str(op, "resource")) : name);
+    if (!resource) {
+      return std::unexpected(resource.error().message);
     }
+    std::string error;
+    auto key = Make(Bool(op, "key_as_value") ? resource->value_type : resource->key_type,
+                    *Field(op, "key"), &error);
+    if (!key) {
+      return std::unexpected(error);
+    }
+    std::unique_ptr<gp::Message> value;
+    if (const gp::Value *encoded = Field(op, "value")) {
+      value = Make(resource->value_type, *encoded, &error);
+      if (!value) {
+        return std::unexpected(error);
+      }
+    }
+    return Operation{std::move(*resource), std::move(key), std::move(value)};
+  }
+
+  Outcome DoTransactionChannel(const gp::Struct &s) {
+    const std::string name = Var(Str(s, "name"));
+    auto caps = client_.Capabilities();
+    if (!caps) {
+      return caps.error().message;
+    }
+    v2::TransactionChannelRequest frame;
+    frame.set_attempt_id(37);
+    const auto specs = List(s, "transactions");
+    std::map<std::string, int> index;
+    for (const gp::Value *value : specs) {
+      const gp::Struct &tx = value->struct_value();
+      if (Field(tx, "replay_of")) {
+        // Copy before appending to the frame's repeated field.
+        auto replay = frame.transactions(index.at(Str(tx, "replay_of")));
+        *frame.add_transactions() = std::move(replay);
+        continue;
+      }
+      const std::string id = Str(tx, "id");
+      index.emplace(id, frame.transactions_size());
+      auto *request = frame.add_transactions();
+      request->set_request_id(id);
+      request->set_daemon_epoch(caps->daemon_epoch());
+      for (const gp::Value *input : List(tx, "ops")) {
+        auto decoded = DecodeOp(client_, input->struct_value(), name);
+        if (!decoded) {
+          return decoded.error();
+        }
+        auto *op = request->add_ops();
+        op->set_resource(decoded->resource.name);
+        if (!op->mutable_key()->PackFrom(*decoded->key) ||
+            !op->mutable_value()->PackFrom(*decoded->value)) {
+          return "could not encode transaction channel operation";
+        }
+      }
+    }
+    auto stub = v2::Control::NewStub(grpc::CreateChannel(address_, grpc::InsecureChannelCredentials()));
+    grpc::ClientContext ctx;
+    ctx.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
+    auto stream = stub->TransactionChannel(&ctx);
+    v2::TransactionChannelResponse reply;
+    if (!stream->Write(frame) || !stream->WritesDone() || !stream->Read(&reply)) {
+      return "could not exchange the coalesced frame";
+    }
+    v2::TransactionChannelResponse extra;
+    if (stream->Read(&extra) || !stream->Finish().ok() || reply.attempt_id() != frame.attempt_id() ||
+        reply.status_code() != 0 || reply.results_size() != frame.transactions_size()) {
+      return "expected exactly one successful acknowledgement for the whole frame";
+    }
+    for (int i = 0; i < frame.transactions_size(); ++i) {
+      const auto &want = specs[i]->struct_value();
+      const auto &result = reply.results(i);
+      const auto &ack = result.transaction();
+      const std::string &id = frame.transactions(i).request_id();
+      if (result.status_code() != 0 || !result.has_transaction() || ack.record().request_id() != id ||
+          ack.daemon_epoch() != caps->daemon_epoch() ||
+          v2::TransactionRecord_Outcome_Name(ack.record().outcome()) != Str(want, "want_outcome") ||
+          ack.replayed() != (Field(want, "replay_of") != nullptr)) {
+        return std::format("unexpected channel result {} for {}: {}", i, id, result.ShortDebugString());
+      }
+      if (const gp::Value *delta = Field(want, "want_generation_delta")) {
+        const auto first = reply.results(0).transaction().record().generation();
+        if (ack.record().generation() != first + static_cast<uint64_t>(delta->number_value())) {
+          return "unexpected transaction generation for " + id;
+        }
+      }
+      auto retained = client_.GetTransaction(id);
+      if (!retained || !retained->known ||
+          !gp::util::MessageDifferencer::Equals(ack.record(), retained->record)) {
+        return "no matching retained record for " + id;
+      }
+    }
+    return std::nullopt;
+  }
+
+  Outcome DoCommit(const gp::Struct &s, const std::string &want_error) {
+    Client &client = Bool(s, "stream") ? streams_ : client_;
     bess::sdk::TransactionOptions options;
     if (Field(s, "request_id_of") != nullptr) {
       options.request_id = commits_[Str(s, "request_id_of")].request_id;
@@ -622,21 +730,43 @@ class Runner {
                                     static_cast<int64_t>(delta ? delta->number_value() : 0);
     }
     options.snapshot = Bool(s, "snapshot");
-    auto tx = client_.NewTransaction(options);
+    auto tx = client.NewTransaction(options);
     int index = 0;
     for (const gp::Value *op_value : List(s, "ops")) {
       const gp::Struct &op = op_value->struct_value();
-      std::string error;
-      auto key = Make(Bool(op, "key_as_value") ? r->value_type : r->key_type, *Field(op, "key"),
-                      &error);
-      std::unique_ptr<gp::Message> value;
-      if (key && Str(op, "op") == "upsert") {
-        value = Make(r->value_type, *Field(op, "value"), &error);
+      auto d = DecodeOp(client, op, resource_);
+      if (!d) {
+        return std::format("op {}: {}", index, d.error());
       }
-      if (!error.empty()) {
-        return std::format("op {}: {}", index, error);
+      std::vector<Operation> owned;
+      for (const gp::Value *entry : List(op, "objects")) {
+        auto object = DecodeOp(client, entry->struct_value(), resource_);
+        if (!object) {
+          return object.error();
+        }
+        owned.push_back(std::move(*object));
       }
-      auto added = Str(op, "op") == "upsert" ? tx.Upsert(*r, *key, *value) : tx.Erase(*r, *key);
+      std::vector<bess::sdk::Transaction::Object> objects;
+      for (const auto &object : owned) {
+        objects.push_back({&object.resource, object.key.get(), object.value.get(), !object.value});
+      }
+      const std::string kind = Str(op, "op");
+      auto added = [&]() -> bess::sdk::Result<void> {
+        if (kind == "replace_scope") {
+          return tx.ReplaceScope(d->resource, *d->key, *d->value, objects);
+        }
+        if (kind == "erase_scope") {
+          return tx.EraseScope(d->resource, *d->key, objects);
+        }
+        if (kind == "upsert") {
+          return tx.Upsert(d->resource, *d->key, *d->value);
+        }
+        if (kind == "erase") {
+          return tx.Erase(d->resource, *d->key);
+        }
+        return std::unexpected(
+            Error{.kind = ErrorKind::kInvalidRequest, .message = "unknown op " + kind});
+      }();
       if (Outcome failed = Expect(added ? nullptr : &added.error(), Str(op, "want_error"),
                                   std::format("op {}", index))) {
         return failed;
@@ -809,6 +939,8 @@ class Runner {
   }
 
   Client &client_;
+  Client &streams_;
+  const std::string &address_;
   std::string resource_;
   v2::GetSchemaResponse schema_;
   gp::DescriptorPool pool_;
@@ -832,8 +964,14 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "%s: %s\n", argv[3], std::string(status.message()).c_str());
     return 2;
   }
-  auto client = Client::Dial(argv[1]);
-  Runner runner(*client, argv[2]);
+  const std::string address = argv[1];
+  auto client = Client::Dial(address);
+  auto streams = Client::DialTransactionStreams(address, 1);
+  if (!streams) {
+    std::fprintf(stderr, "%s\n", streams.error().message.c_str());
+    return 1;
+  }
+  Runner runner(*client, **streams, address, argv[2]);
   if (Outcome failed = runner.LoadSchema()) {
     std::fprintf(stderr, "%s\n", failed->c_str());
     return 1;
