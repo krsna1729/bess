@@ -7,6 +7,7 @@ from google.protobuf import descriptor_pool, json_format, message_factory
 
 from bess import ConflictError, Error, InvalidRequestError, PipelineBuilder
 from bess import PipelineConflictError, PipelineSnapshot, PipelineVersion, RejectedError
+from bess import ScopeObject
 from bess.controlv2 import control_v2_pb2 as v2
 
 
@@ -19,8 +20,9 @@ ERRORS = {
 
 
 class Driver:
-    def __init__(self, test, client, resource):
-        self.test, self.client, self.resource = test, client, resource
+    def __init__(self, test, client, streams, control, resource):
+        self.test, self.client, self.streams = test, client, streams
+        self.control, self.resource = control, resource
         schema = client.schema()
         self.pool = descriptor_pool.DescriptorPool()
         for file in schema.descriptors.file:
@@ -90,6 +92,8 @@ class Driver:
                 self.test.assertEqual(value, event.fields[key])
         elif kind == "commit":
             self.commit(s)
+        elif kind == "transaction_channel":
+            self.transaction_channel(s)
         elif kind == "transaction_status":
             rid = self.commits[s["of"]].record.request_id if "of" in s else s["request_id"]
             known, record, _ = self.client.get_transaction(rid)
@@ -128,17 +132,65 @@ class Driver:
         else:
             self.test.fail(f"unknown shared operation: {kind}")
 
+    def decode_op(self, client, op, name):
+        resource = client.resource(self.vary(op.get("resource", name)))
+        key = self.message(resource.value_type if op.get("key_as_value") else resource.key_type,
+                           op["key"])
+        value = self.message(resource.value_type, op["value"]) if "value" in op else None
+        return resource, key, value
+
+    def transaction_channel(self, s):
+        epoch = self.client.capabilities().daemon_epoch
+        frame = v2.TransactionChannelRequest(attempt_id=37)
+        requests = {}
+        for tx in s["transactions"]:
+            if "replay_of" in tx:
+                frame.transactions.append(requests[tx["replay_of"]])
+                continue
+            req = frame.transactions.add(request_id=tx["id"], daemon_epoch=epoch)
+            requests[tx["id"]] = req
+            for input_op in tx["ops"]:
+                resource, key, value = self.decode_op(self.client, input_op, s["name"])
+                op = req.ops.add(resource=resource.name)
+                op.key.Pack(key)
+                op.value.Pack(value)
+        reply, = self.control.TransactionChannel(iter([frame]), timeout=5)
+        self.test.assertEqual(frame.attempt_id, reply.attempt_id)
+        self.test.assertEqual(0, reply.status_code)
+        self.test.assertEqual(len(frame.transactions), len(reply.results))
+        for req, want, result in zip(frame.transactions, s["transactions"], reply.results):
+            self.test.assertEqual(0, result.status_code)
+            self.test.assertTrue(result.HasField("transaction"))
+            ack = result.transaction
+            self.test.assertEqual(req.request_id, ack.record.request_id)
+            self.test.assertEqual(epoch, ack.daemon_epoch)
+            self.test.assertEqual(want["want_outcome"], v2.TransactionRecord.Outcome.Name(ack.record.outcome))
+            self.test.assertEqual("replay_of" in want, ack.replayed)
+            if "want_generation_delta" in want:
+                first = reply.results[0].transaction.record.generation
+                self.test.assertEqual(first + want["want_generation_delta"], ack.record.generation)
+            known, record, _ = self.client.get_transaction(req.request_id)
+            self.test.assertTrue(known)
+            self.test.assertEqual(ack.record, record)
+
     def commit(self, s):
-        resource = self.client.resource(self.resource)
+        client = self.streams if s.get("stream") else self.client
         rid = self.commits[s["request_id_of"]].record.request_id if "request_id_of" in s else ""
         expected = (self.commits[s["expected_generation_of"]].generation + s.get("generation_delta", 0)
                     if "expected_generation_of" in s else None)
-        tx = self.client.transaction(request_id=rid, expected_generation=expected)
+        tx = client.transaction(request_id=rid, expected_generation=expected)
         for op in s["ops"]:
-            key = self.message(resource.value_type if op.get("key_as_value") else resource.key_type,
-                               op["key"])
-            if op["op"] == "upsert":
-                value = self.message(resource.value_type, op["value"])
+            resource, key, value = self.decode_op(client, op, self.resource)
+            objects = [
+                ScopeObject(r, k, v, erase=v is None)
+                for r, k, v in (self.decode_op(client, entry, self.resource)
+                                for entry in op.get("objects", []))
+            ]
+            if op["op"] == "replace_scope":
+                self.expect(op, lambda: tx.replace_scope(resource, key, value, *objects))
+            elif op["op"] == "erase_scope":
+                self.expect(op, lambda: tx.erase_scope(resource, key, *objects))
+            elif op["op"] == "upsert":
                 self.expect(op, lambda: tx.upsert(resource, key, value))
             else:
                 self.test.assertEqual("erase", op["op"])

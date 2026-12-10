@@ -1,5 +1,26 @@
 # Live tests (tests/live/live_daemon.h): each binary starts one unprivileged
 # bessd and drives it through the C++ SDK and bessctl. No Python.
+# Use the real R3 appliance scope and codec in the SDK fixture. It is not
+# installed from this tree; verify-install still builds it out of tree.
+scope_fixture_source = files('../../examples/appliances/vswitch/vswitch_appliance.proto')
+scope_fixture_dir = meson.project_source_root() / 'examples/appliances/vswitch'
+scope_fixture_proto = custom_target(
+  'scope_fixture_proto',
+  input: scope_fixture_source,
+  output: ['vswitch_appliance.pb.cc', 'vswitch_appliance.pb.h'],
+  command: [protoc, '--proto_path=' + scope_fixture_dir, '--cpp_out=@OUTDIR@',
+            scope_fixture_dir / 'vswitch_appliance.proto'],
+)
+scope_fixture = shared_module(
+  'vswitch_appliance',
+  ['../../examples/appliances/vswitch/vswitch_appliance.cc', scope_fixture_proto,
+   proto_ready_marker],
+  include_directories: [include_directories('../../examples/appliances'), core_include, core_pb_inc],
+  dependencies: [dpdk_dep, glog_dep, protobuf_dep, grpcpp_dep],
+  cpp_args: proto_codegen_args + cpp.get_supported_arguments('-fno-gnu-unique'),
+  build_rpath: dpdk_libdir,
+)
+
 live_test_sources = [
   'bessctl_test.cc',
   'classifier_traffic_test.cc',
@@ -43,8 +64,12 @@ foreach source : live_test_sources
   extra_sources = []
   includes = live_inc
   env = live_env
+  extra_depends = []
   if source == 'simd_width_test.cc'
     includes = [live_inc, live_arch_inc]
+  elif source == 'conformance_test.cc'
+    env = live_env + {'BESS_SCOPE_PLUGIN_DIR': meson.current_build_dir()}
+    extra_depends = [scope_fixture]
   elif source == 'usage_report_test.cc'
     # The sample plugin's own message (the test builds UsageReportArg and the
     # quotas resource with the generated types) and the plugin itself: the
@@ -64,7 +89,7 @@ foreach source : live_test_sources
   test(
     name,
     exe,
-    depends: [bessd, bessctl_link] + sdk_cpp_test_targets,
+    depends: [bessd, bessctl_link] + sdk_cpp_test_targets + extra_depends,
     env: env + {'BESS_TEST_MEM_MB': test_memory_mb.get(name, 0).to_string()},
     suite: 'live',
     is_parallel: false,

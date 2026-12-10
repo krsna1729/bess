@@ -46,7 +46,7 @@ file is the reasoning.
 | D-023 | Router as a resource provider: routes placed invisibly, one writer when enrolled | accepted |
 | D-024 | WildcardMatch as a resource provider: pending rules that lose to every rule | accepted |
 | D-025 | The dataplane transaction RPC: typed per-resource values, request ids, a daemon epoch | accepted |
-| D-026 | gRPC and protobuf practice: what changed, on what evidence | accepted; `buf breaking` is advisory by D-173 |
+| D-026 | gRPC and protobuf practice: what changed, on what evidence | accepted; `buf breaking` blocks against the frozen 1.0 image by D-215 |
 | D-027 | Placement inside the inherited CPU set; control threads off worker CPUs | accepted |
 | D-028 | Packet-path writers: partitioned or shared tables, chosen on numbers | accepted |
 | D-029 | DPDK memory for the dataplane: dynamic hugepages, in-memory EAL, IOVA chosen by DPDK | accepted |
@@ -11867,8 +11867,8 @@ free.
 
 ## D-173 No wire-compatibility promise before 1.0
 
-**Status:** accepted (2026-10-20). Supersedes the compatibility-policy parts of D-026, D-050, D-140, D-143,
-D-144, D-161 and D-172.
+**Status:** superseded by D-215 for the 1.x line (accepted 2026-10-20). Supersedes the compatibility-policy
+parts of D-026, D-050, D-140, D-143, D-144, D-161 and D-172.
 
 - No BESS release has shipped (no tag, no published artifact), so there is no compatibility obligation to
   carry. The protobuf surface may change without compatibility guarantees until a 1.0 policy exists.
@@ -15124,3 +15124,25 @@ check can fail. `live_http` passes unchanged because its listener is on loopback
 period, and it exited on SIGTERM. With `-k`, a refused remote `--http_addr` left the running bessd serving.
 A Python grpcio 1.84 client offered `X25519MLKEM768` first, with its key share, to an OpenSSL 3.6 `s_server -trace`
 (the library bessd links), and the ServerHello selected it under TLS 1.3.
+
+## D-215 The BESS 1.x wire contract: a frozen 1.0 image and a blocking schema gate
+
+**Status:** accepted (2026-12-10). Supersedes D-173 for the 1.x line.
+
+- The 1.0 schema is frozen in `tools/bess-1.0.binpb`. Within the 1.x line an older client keeps its RPCs,
+  fields, enum values and documented behaviour against a newer daemon; the full promise is
+  [compatibility.md](compatibility.md#bess-1x-wire-contract).
+- `proto-compat` runs `buf breaking --exclude-imports` against the frozen image on every event, and against
+  the base revision on pull requests and branch pushes. It is no longer advisory: the required Meson lanes and
+  packaging fail when it does not pass.
+- `buf.yaml` adds explicit no-delete rules (fields, enum values, packages, RPCs) to `WIRE_JSON`, because the
+  encoding-only rules allowed deleting `service.proto`.
+- The schema gate is structural. Behaviour (validation, recovery, frame acknowledgement) is held by the shared
+  conformance cases in `sdk/conformance/cases.json`, which the C++, Go and Python SDKs run against a live
+  daemon.
+
+**Evidence.** `buf breaking` (buf 1.76.0) passes against the frozen image; renumbering a
+`TransactionOpResult` field in a scratch copy is refused. `live_conformance` (C++, Go) and the Python wheel's
+`live_client.py` pass against a daemon at 9aca28f7.
+
+**Revisit when** a 2.0 line is cut, or a structural change is needed that the frozen image refuses.

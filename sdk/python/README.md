@@ -96,7 +96,9 @@ against its built `bessd`: a committed reply is dropped, recovered by request
 ID, and checked again after a daemon restart. It also checks stream recovery,
 parallel callers, and the same `sdk/conformance/cases.json` cases as Go and C++.
 To run it locally, install the wheel, set `BESSD` to the absolute path of the
-daemon, and run `python sdk/python/tests/live_client.py -v`.
+daemon and `BESS_SCOPE_PLUGIN_DIR` to `<build>/tests/live` of a Meson build
+configured with `-Dbuild_tests=true` (the shared conformance case loads its
+scope fixture from there), and run `python sdk/python/tests/live_client.py -v`.
 
 ## Regenerate the wire code
 

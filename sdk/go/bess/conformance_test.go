@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"reflect"
@@ -117,6 +118,7 @@ type watch struct {
 type runner struct {
 	ctx      context.Context
 	client   *Client
+	streams  *Client
 	resource string
 	schema   *pb.GetSchemaResponse
 	files    *protoregistry.Files
@@ -223,6 +225,8 @@ func (r *runner) step(s spec) error {
 		return r.awaitEvent(s)
 	case "commit":
 		return r.commit(s, wantError)
+	case "transaction_channel":
+		return r.transactionChannel(s)
 	case "transaction_status":
 		id := s.str("request_id")
 		if s.has("of") {
@@ -539,10 +543,107 @@ func (r *runner) awaitEvent(s spec) error {
 	return nil
 }
 
-func (r *runner) commit(s spec, wantError string) error {
-	res, err := r.client.Resource(r.ctx, r.resource)
+func (r *runner) decodeOp(client *Client, op spec, name string) (Resource, proto.Message, proto.Message, error) {
+	if op.has("resource") {
+		name = r.vary(op.str("resource"))
+	}
+	res, err := client.Resource(r.ctx, name)
 	if err != nil {
-		return fmt.Errorf("resource: %v", err)
+		return res, nil, nil, err
+	}
+	keyType := res.KeyType
+	if op.boolean("key_as_value") {
+		keyType = res.ValueType
+	}
+	key, err := r.message(keyType, op["key"])
+	if err != nil || !op.has("value") {
+		return res, key, nil, err
+	}
+	value, err := r.message(res.ValueType, op["value"])
+	return res, key, value, err
+}
+
+func (r *runner) transactionChannel(s spec) error {
+	caps, err := r.client.Capabilities(r.ctx)
+	if err != nil {
+		return err
+	}
+	frame := &pb.TransactionChannelRequest{AttemptId: 37}
+	requests := map[string]*pb.ApplyTransactionRequest{}
+	specs := s.list("transactions")
+	for _, entry := range specs {
+		tx := spec(entry.(map[string]any))
+		if tx.has("replay_of") {
+			frame.Transactions = append(frame.Transactions, requests[tx.str("replay_of")])
+			continue
+		}
+		req := &pb.ApplyTransactionRequest{RequestId: tx.str("id"), DaemonEpoch: caps.GetDaemonEpoch()}
+		for _, input := range tx.list("ops") {
+			res, key, value, err := r.decodeOp(r.client, spec(input.(map[string]any)), r.vary(s.str("name")))
+			if err != nil {
+				return err
+			}
+			wireKey, err := anypb.New(key)
+			if err != nil {
+				return err
+			}
+			wireValue, err := anypb.New(value)
+			if err != nil {
+				return err
+			}
+			req.Ops = append(req.Ops, &pb.TransactionOp{Resource: res.Name, Key: wireKey, Value: wireValue})
+		}
+		requests[req.RequestId] = req
+		frame.Transactions = append(frame.Transactions, req)
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	defer cancel()
+	stream, err := r.client.Control().TransactionChannel(ctx)
+	if err != nil {
+		return err
+	}
+	if err := stream.Send(frame); err != nil {
+		return err
+	}
+	if err := stream.CloseSend(); err != nil {
+		return err
+	}
+	reply, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	if _, err := stream.Recv(); err != io.EOF || reply.GetAttemptId() != frame.AttemptId ||
+		reply.GetStatusCode() != 0 || len(reply.GetResults()) != len(frame.Transactions) {
+		return fmt.Errorf("expected exactly one successful acknowledgement for the whole frame: %v, %v", reply, err)
+	}
+	for i, req := range frame.Transactions {
+		want := spec(specs[i].(map[string]any))
+		result := reply.GetResults()[i]
+		ack := result.GetTransaction()
+		if result.GetStatusCode() != 0 || ack == nil || ack.GetRecord().GetRequestId() != req.RequestId ||
+			ack.GetDaemonEpoch() != caps.GetDaemonEpoch() ||
+			ack.GetRecord().GetOutcome().String() != want.str("want_outcome") ||
+			ack.GetReplayed() != want.has("replay_of") {
+			return fmt.Errorf("unexpected channel result %d for %s: %v", i, req.RequestId, result)
+		}
+		if want.has("want_generation_delta") {
+			first := reply.GetResults()[0].GetTransaction().GetRecord().GetGeneration()
+			if ack.GetRecord().GetGeneration() != first+uint64(want.num("want_generation_delta")) {
+				return fmt.Errorf("unexpected transaction generation for %s", req.RequestId)
+			}
+		}
+		known, record, _, err := r.client.GetTransaction(r.ctx, req.RequestId)
+		if err != nil || !known || !proto.Equal(ack.GetRecord(), record) {
+			return fmt.Errorf("no matching retained record for %s: %v", req.RequestId, err)
+		}
+	}
+	return nil
+}
+
+func (r *runner) commit(s spec, wantError string) error {
+	client := r.client
+	if s.boolean("stream") {
+		client = r.streams
 	}
 	var opts []TxOption
 	if s.has("request_id_of") {
@@ -555,26 +656,33 @@ func (r *runner) commit(s spec, wantError string) error {
 	if s.boolean("snapshot") {
 		opts = append(opts, WithSnapshot())
 	}
-	tx := r.client.Transaction(opts...)
+	tx := client.Transaction(opts...)
 	for i, o := range s.list("ops") {
 		op := spec(o.(map[string]any))
-		keyType := res.KeyType
-		if op.boolean("key_as_value") {
-			keyType = res.ValueType
-		}
-		key, err := r.message(keyType, op["key"])
+		res, key, value, err := r.decodeOp(client, op, r.resource)
 		if err != nil {
 			return fmt.Errorf("op %d: %v", i, err)
 		}
-		var added error
-		if op.str("op") == "upsert" {
-			value, err := r.message(res.ValueType, op["value"])
+		var objects []ScopeObject
+		for _, input := range op.list("objects") {
+			object, key, value, err := r.decodeOp(client, spec(input.(map[string]any)), r.resource)
 			if err != nil {
-				return fmt.Errorf("op %d: %v", i, err)
+				return err
 			}
+			objects = append(objects, ScopeObject{Resource: object, Key: key, Value: value, Erase: value == nil})
+		}
+		var added error
+		switch op.str("op") {
+		case "replace_scope":
+			added = tx.ReplaceScope(res, key, value, objects...)
+		case "erase_scope":
+			added = tx.EraseScope(res, key, objects...)
+		case "upsert":
 			added = tx.Upsert(res, key, value)
-		} else {
+		case "erase":
 			added = tx.Erase(res, key)
+		default:
+			return fmt.Errorf("unknown transaction operation %q", op.str("op"))
 		}
 		if err := expect(added, op.str("want_error"), fmt.Sprintf("op %d", i)); err != nil {
 			return err
@@ -771,6 +879,11 @@ func TestConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
+	streams, err := DialTransactionStreams(address, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer streams.Close()
 	schema, err := client.Schema(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -779,7 +892,7 @@ func TestConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &runner{ctx: ctx, client: client, resource: resource, schema: schema, files: files}
+	r := &runner{ctx: ctx, client: client, streams: streams, resource: resource, schema: schema, files: files}
 	for _, c := range cases.Cases {
 		c := spec(c)
 		t.Run(c.str("name"), func(t *testing.T) {

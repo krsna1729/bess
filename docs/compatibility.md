@@ -4,30 +4,72 @@ What a BESS build promises, and how each promise is checked. The details
 live in the documents linked; this page is the summary a user of a build
 reads (roadmap M26).
 
-## Pre-1.0 policy
+## BESS 1.x wire contract
 
-No BESS release has shipped (no tag, no published artifact). The installed
-C++ headers keep their public/experimental/internal classification and the
-plugin ABI checks below; the protobuf surface has no compatibility promise
-(D-173).
+The 1.0 baseline is frozen in [`tools/bess-1.0.binpb`](../tools/bess-1.0.binpb).
+The policy is effective for the 1.0 release and later releases in its major
+line; the freeze does not itself publish a release or extend a promise to
+pre-1.0 revisions (D-173).
 
-## Wire protocol (gRPC / protobuf)
+- An older 1.x client can keep using its existing RPCs and their documented
+  behavior against a newer 1.x daemon. This covers `bess.pb.v2.Control` and
+  `bess.pb.v2.Admin`, their request, response and error types, and the
+  built-in module and port argument, action and resource types in `protobuf/`.
+  The protocol includes binary protobuf, protobuf JSON and fully qualified
+  protobuf type names used in `Any` and `GetSchema`. The removed legacy
+  `BESSControl` service, test/benchmark schemas, and schemas owned by
+  separately built plugins are not covered.
+- Add new fields, enum values, types or RPCs without changing the meaning of
+  existing ones. A newer client checks `GetCapabilities`/`GetSchema` before
+  relying on an addition against an older daemon. Preserve service and method
+  names and RPC streaming shape, field names and numbers, enum names and
+  values, and the behavior of existing defaults and absent fields.
+- Deprecate in place, including behavior: do not remove a released field,
+  value, type or RPC within the major line. When an incompatible successor
+  removes a field or enum value, reserve both its number and its name; do not
+  reuse the old RPC or message name with a different meaning. Document the
+  replacement and migration before the incompatible release.
+- The C++, Go and Python SDKs implement this protocol; they are not a second
+  protocol or a guarantee that regenerated code has the same source layout.
+  Other languages can use generated stubs or schema discovery directly.
 
-The protobuf API (`protobuf/`) is the primary control boundary: the generic
-`bess.pb.v2.Control` service. The legacy `BESSControl` service is gone
-(D-140), so its methods are no longer served.
+`buf breaking` checks the current schemas against the immutable 1.0 image
+and, on branch pushes and pull requests, the previous branch schema. The
+second comparison protects additions made since 1.0. These checks fail CI
+and block packaging; no label bypasses them. `buf.yaml` uses `WIRE_JSON`
+plus explicit no-removal rules, because the encoding-only rules allow some
+removals that would break existing callers. The image contains imports for
+descriptor resolution, but the gate checks BESS-owned files, not Google's
+well-known types. Check locally with:
 
-- The surface may change without compatibility guarantees (D-173). A field,
-  enum value or message that no longer applies is deleted outright: its
-  number and name are not reserved, and no deprecation window is promised.
-- `buf breaking` (`WIRE_JSON`, `buf.yaml`, CI job "Protobuf compatibility")
-  runs and is advisory until a 1.0 compatibility policy exists. It is not a
-  required check, and a reported break does not block a pull request. No
-  `buf skip breaking` label is used.
-- Clients in other languages implement the protocol from the `.proto` files
-  of the revision they target; the Go SDK (`sdk/go`) and the C++ SDK
-  (`sdk/cpp`) are convenience and correctness layers over it
-  (docs/control-sdk.md), not a second protocol.
+```sh
+buf breaking --exclude-imports --against tools/bess-1.0.binpb
+```
+
+The image was captured with `buf build --exclude-source-info -o
+tools/bess-1.0.binpb`; its bundled `descriptor.proto` depends on the buf
+version, which the gate ignores (`--exclude-imports`). CI pins buf 1.76.0.
+Never regenerate it to accept a 1.x change. The schema
+gate is structural: it cannot detect changes to validation, side effects,
+recovery, visibility or default behavior. Use the
+[live SDK conformance suite](control-sdk.md#conformance-suite) for those.
+
+## Transport and SDK behavior
+
+gRPC service paths, streaming direction, typed refusals and the
+`TransactionChannel` frame acknowledgement are protocol contracts. A frame
+acknowledges individual transactions, in request order, each atomic and
+replayable by request ID; it is not a larger atomic transaction. How an SDK
+leases streams, queues concurrent callers, chooses frame boundaries, or backs
+off is not a wire promise. For example, Go may coalesce queued commits while
+C++ and Python currently send one per frame. Clients must not depend on
+coalescing, timing, a particular lock acquisition, or error message prose.
+
+The [listener and authentication policy](control-sdk.md#transport-security-d-214)
+defines how a client reaches that protocol: Unix sockets and loopback
+plaintext, TLS configuration for remote use, and explicit unsafe overrides
+are deployment settings, not properties encoded in protobuf descriptors.
+The Buf gate does not test connectivity, TLS, or SDK transport choices.
 
 ## C++ source API
 
@@ -62,7 +104,7 @@ running daemon in the test suite.
   header.
 - A deprecated C++ API keeps working for at least one release after the
   release that announces its replacement, and its removal is a decision
-  record. Protobuf has no such window before 1.0 (above).
+  record. Protobuf uses the 1.x policy above.
 
 ## Recorded breaks
 

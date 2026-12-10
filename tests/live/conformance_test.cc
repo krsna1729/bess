@@ -32,7 +32,6 @@
 
 namespace {
 
-using bess::live::LiveTest;
 using bess::live::Types;
 
 // 65.43.21.0 -> 12.34.56.78: the rule the commit cases leave behind, gate 1.
@@ -92,10 +91,11 @@ std::optional<std::vector<std::string>> GoCommand() {
   return argv;
 }
 
-class ConformanceTest : public LiveTest {
+class ConformanceTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    LiveTest::SetUp();
+    daemon_ = bess::live::Daemon::Launch({"--modules=" + bess::live::Env("BESS_SCOPE_PLUGIN_DIR")});
+    ASSERT_TRUE(daemon_->Alive()) << daemon_->Log();
     Types types(client());
     ASSERT_NO_FATAL_FAILURE(bess::live::ApplySteeringPipeline(types, client(), kSip, kDip));
     // No rule yet: the default gate.
@@ -125,6 +125,18 @@ class ConformanceTest : public LiveTest {
     ASSERT_TRUE(done) << done.error().message;
     EXPECT_TRUE(bess::live::SteeredTo(client(), 3));
   }
+
+  void TearDown() override {
+    if (HasFailure() && daemon_) {
+      ADD_FAILURE() << "bessd log:\n" << daemon_->Log();
+    }
+  }
+
+  bess::live::Daemon &daemon() { return *daemon_; }
+  bess::sdk::Client &client() { return daemon().client(); }
+
+ private:
+  std::unique_ptr<bess::live::Daemon> daemon_;
 };
 
 TEST_F(ConformanceTest, Cpp) {
