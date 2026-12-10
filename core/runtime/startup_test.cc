@@ -61,6 +61,19 @@ TEST(StartupDeathTest, InvalidEnvironmentValuesAreFatal) {
   EXPECT_DEATH(ApplyEnvironmentFlags(env.data()), "BESSD_BUFFERS=1000");
 }
 
+// One batch reserves half the high water up front, so the flag is bounded.
+TEST(StartupTest, RcuRetireHighWaterIsBounded) {
+  gflags::FlagSaver saver;
+  for (const char *bad : {"1", "1048577", "2147483647"}) {
+    EXPECT_TRUE(
+        gflags::SetCommandLineOption("rcu_retire_high_water", bad).empty())
+        << bad;
+  }
+  EXPECT_FALSE(
+      gflags::SetCommandLineOption("rcu_retire_high_water", "1048576").empty());
+  EXPECT_EQ(FLAGS_rcu_retire_high_water, 1048576);
+}
+
 TEST(StartupTest, UsableHugepagesRespectAncestorRemainingCapacity) {
   const fs::path root = fs::temp_directory_path() / "bess_startup_test";
   fs::remove_all(root);

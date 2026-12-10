@@ -70,10 +70,10 @@ using ScopeTable = SlotTable<ScopeId, Version>;
 // order, and no packet binds both. A Version that names objects created for it
 // -- a new action, a next hop -- is a scope replacement
 // (TransactionEngine::ScopeReplacement, D-213): the objects, the switch and the
-// erases of the old Version's entries nothing references any more are one
-// transaction, all or nothing. The objects publish first (nothing can name
-// them yet: an object something already names is refused), then the scope in
-// one store, then the erases. A plain operation on another resource in a
+// automatic erases of unreferenced objects the old Version directly named
+// are one transaction, all or nothing. The objects publish first (an object
+// something already names is refused), then the scope in one store, then the
+// erases. A plain operation on another resource in a
 // scope-snapshot transaction is still refused (Outcome::kUnsupported).
 template <typename Version>
 class ScopeResource final : public SlotResource<ScopeId, Version> {

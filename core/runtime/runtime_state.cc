@@ -6,6 +6,8 @@
 #include <cerrno>
 #include <sstream>
 
+#include "runtime/opts.h"
+
 #include "module.h"
 #include "port.h"
 #include "runtime/worker_manager.h"
@@ -231,7 +233,8 @@ RuntimeState::RuntimeState()
       // One domain for the whole runtime, sized by the worker id space: a
       // worker registers when its thread starts and unregisters when it is
       // done, so a recreated worker reuses its id.
-      rcu_(std::make_unique<rcu::RcuDomain>(Worker::kMaxWorkers)),
+      rcu_(std::make_unique<rcu::RcuDomain>(Worker::kMaxWorkers,
+                                           FLAGS_rcu_retire_high_water)),
       transactions_(std::make_unique<dataplane::TransactionEngine>(
           *rcu_, TransactionRefs())) {
   rcu_->set_memory_growth(RcuRetirements());
