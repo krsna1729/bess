@@ -1023,13 +1023,17 @@ TransactionEngine::Result TransactionEngine::ApplyImpl(
     w.removals_by_op[i] = r.footprint.removals;
     const size_t may_retire = size_t{footprint.retires} + size_t{footprint.removals};
     if (may_retire > retire_budget) {
+      // A scope replacement's operations and the retirements it causes
+      // (index n and above) cannot be split; a plain operation beside
+      // replacements can still move to a transaction of its own.
+      const bool replaced = i >= n || role(i) != Role::kPlain;
       Result result =
           reject(replacements.empty() ? 0 : i,
                  "transaction retires up to " + std::to_string(may_retire) +
                      " objects, more than one batch allows (" +
                      std::to_string(retire_budget) +
-                     (replacements.empty() ? "); split it"
-                                           : "); scope replacements are not split"));
+                     (replaced ? "); scope replacements are not split"
+                               : "); split it"));
       result.over_budget = true;
       result.may_retire = may_retire;
       return result;

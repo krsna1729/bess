@@ -162,8 +162,9 @@ class TransactionEngine {
     std::vector<RetiredKey> retired;
     // The retire-budget refusal specifically: the transaction is well-formed
     // but would retire more objects than one batch allows, so it must be
-    // split rather than fixed. ApplyBatched() reads it; a caller of Apply()
-    // finds the same fact in the failed operation's error text.
+    // split rather than fixed (a scope replacement cannot be split: it is
+    // refused). ApplyBatched() reads it; a caller of Apply() finds the same
+    // fact in the failed operation's error text.
     bool over_budget = false;
     // What the transaction may retire: all of it when applied, what was
     // reserved before the refusal when over budget. FitBatch() reads it.

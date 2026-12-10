@@ -42,5 +42,6 @@ DECLARE_bool(no_crashlog);
 DECLARE_int32(buffers);
 DECLARE_uint32(packet_data_room);
 DECLARE_string(iova);
+DECLARE_int32(rcu_retire_high_water);
 
 #endif  // BESS_RUNTIME_OPTS_H_

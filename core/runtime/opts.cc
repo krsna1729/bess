@@ -283,6 +283,26 @@ DEFINE_int32(buffers, 262144,
 static const bool _buffers_dummy[[maybe_unused]] =
     google::RegisterFlagValidator(&FLAGS_buffers, &ValidateBuffersPerSocket);
 
+// The ceiling bounds one batch: a resource clear and ApplyBatched size their
+// batches to half this value (TransactionEngine::retire_budget()) and reserve
+// it up front. The default must match RcuDomain::kDefaultRetireHighWater
+// (runtime_state.cc asserts it).
+static constexpr int32_t kMaxRetireHighWater = 1 << 20;
+static bool ValidateRcuRetireHighWater(const char *, int32_t value) {
+  if (value < 2 || value > kMaxRetireHighWater) {
+    LOG(ERROR) << "Invalid RCU retire high water: " << value
+               << " (must be in [2," << kMaxRetireHighWater << "])";
+    return false;
+  }
+  return true;
+}
+DEFINE_int32(rcu_retire_high_water, 4096,
+             "RCU pending-retirement high water (2 to 1048576); one "
+             "transaction can retire at most half this many objects");
+static const bool _rcu_retire_high_water_dummy[[maybe_unused]] =
+    google::RegisterFlagValidator(&FLAGS_rcu_retire_high_water,
+                                  &ValidateRcuRetireHighWater);
+
 static bool ValidatePacketDataRoom(const char *, uint32_t value) {
   if (value == 0 || value > bess::kMaxPacketDataSize) {
     LOG(ERROR) << "Invalid packet data room: " << value

@@ -6,7 +6,7 @@
 #include <cerrno>
 #include <sstream>
 
-#include <gflags/gflags.h>
+#include "runtime/opts.h"
 
 #include "module.h"
 #include "port.h"
@@ -17,15 +17,8 @@
 #include "traffic_class.h"
 #include "utils/common.h"
 
-DEFINE_int32(
-    rcu_retire_high_water, bess::rcu::RcuDomain::kDefaultRetireHighWater,
-    "RCU pending-retirement high water (at least 2); one transaction "
-    "can retire at most half this many objects");
-static const bool rcu_retire_high_water_valid[[maybe_unused]] =
-    gflags::RegisterFlagValidator(&FLAGS_rcu_retire_high_water,
-                                 [](const char *, int32_t value) {
-                                   return value >= 2;
-                                 });
+static_assert(bess::rcu::RcuDomain::kDefaultRetireHighWater == 4096,
+              "keep --rcu_retire_high_water's default (runtime/opts.cc) equal");
 
 namespace bess {
 namespace runtime {
