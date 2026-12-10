@@ -7693,7 +7693,8 @@ live-perf`, report-only, `continue-on-error`), a trend between runs.
 
 ## D-093 User decisions of 2026-10-05: public codecs, installed archives, TSan gates, keyless signing; MacTable fold deferred
 
-**Status:** accepted (2026-10-05, the user agreed with every recommendation below).
+**Status:** accepted (2026-10-05, the user agreed with every recommendation below). Item 6's verification
+identity is superseded by D-216.
 **Code (so far):** `tools/ci_profile.py` and `docs/ci-parity.md` (TSan gates), `.github/workflows/ci.yml` (signing).
 
 **Decisions.**
@@ -8860,6 +8861,8 @@ a second pass over the rows to hash them (D-015) through the table's hash pointe
 `core/modules/session_pipeline_test.cc`, `docs/dataplane-tables.md`.
 
 ## D-122 Release artifacts for arm64 as well as x86_64
+
+**Status:** the job split (one `package-release` matrix, one `publish-release` job) is superseded by D-216.
 
 **Context.** The release job built only x86_64 ("x86_64 only until the arm64 lanes gate"). The arm64 lanes
 (`gcc-arm64`, `clang-arm64` on `ubuntu-24.04-arm`) gate since D-093.
@@ -15150,3 +15153,28 @@ A Python grpcio 1.84 client offered `X25519MLKEM768` first, with its key share, 
 `live_client.py` pass against a daemon at 9aca28f7.
 
 **Revisit when** a 2.0 line is cut, or a structural change is needed that the frozen image refuses.
+
+## D-216 Releases: exact-ref signatures, a tag-only publish job, a signed wheel
+
+**Status:** accepted (2026-12-11). Supersedes D-093 item 6's verification identity and D-122's job layout.
+
+- **Two jobs.** `package-release` (one runner per architecture, `contents: read`, `id-token: write`) builds,
+  smokes, checksums and signs; it runs on `develop`, `master` and `v*` tag pushes, and a branch push only
+  uploads Actions artifacts. `publish-release` (`contents: write`, no checkout) runs only on a `v*` tag, after
+  both architectures, and creates the GitHub Release with `gh release create --verify-tag`.
+- **Exact-ref identity.** Each file is signed and then verified in the job against
+  `https://github.com/krsna1729/bess/.github/workflows/ci.yml@<ref>`. A user verifies a release with
+  `@refs/tags/<tag>`, not D-093's `ci.yml@.*`, which also accepted every `develop` artifact.
+- **One manifest per architecture covers every file.** `SHA256SUMS-<machine>` lists every file in `dist/`
+  and gets its own bundle.
+- **The Python wheel ships once,** from x64, built and tested by `python-sdk`. A tag must equal `v` plus the
+  wheel's version. The wheel carries `sdk/python/LICENSE`.
+- **Python indexes** are reached only through `publish-python.yml`: dispatched from the default branch, it
+  verifies the released wheel against the tag's signature, and uploads that wheel (no rebuild) to TestPyPI or
+  PyPI through Trusted Publishing from a protected environment. No tokens are stored.
+
+**Evidence.** actionlint passes on both workflows. The wheel builds with a `License-File` and passes Twine's
+strict metadata check. Hosted signing and publishing are not yet observed: the first `develop` push after
+this change is the rehearsal (docs/ci-parity.md).
+
+**Revisit when** a release needs another index, or GitHub artifact attestations replace the bundles.

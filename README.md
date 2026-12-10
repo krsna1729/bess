@@ -49,7 +49,7 @@ bessctl get -o yaml
 
 Other assets on the same release:
 
-- `bess-<tag>-linux-<machine>.tar.gz`: relocatable `bin/` and `share/bess/`.
+- `bess-<tag>-linux-<machine>.tar.gz` (and its `.sha256`): relocatable `bin/` and `share/bess/`.
   Install the runtime libraries with `sudo bash env/install-deps.sh runtime`
   from the matching source tag, then use the same commands with paths relative
   to the extracted directory.

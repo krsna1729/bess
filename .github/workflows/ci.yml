@@ -422,6 +422,7 @@ jobs:
 
       - name: Package release artifacts (tarball, .deb, runtime image, client)
         run: |
+          set -o pipefail  # a failed docker save must not ship a truncated image
           VERSION="${GITHUB_REF_NAME}"
           [ "$GITHUB_REF_TYPE" = tag ] || VERSION=$(git rev-parse --short HEAD)
           mkdir -p dist
@@ -471,7 +472,6 @@ jobs:
           cd dist
           manifest="SHA256SUMS-$(uname -m)"
           sha256sum -- * > "$manifest"
-          sha256sum --check "$manifest"
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
