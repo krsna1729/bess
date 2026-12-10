@@ -17,9 +17,6 @@
 #include "traffic_class.h"
 #include "utils/common.h"
 
-static_assert(bess::rcu::RcuDomain::kDefaultRetireHighWater == 4096,
-              "keep --rcu_retire_high_water's default (runtime/opts.cc) equal");
-
 namespace bess {
 namespace runtime {
 

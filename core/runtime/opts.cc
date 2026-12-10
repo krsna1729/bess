@@ -12,6 +12,7 @@
 
 #include "runtime/path.h"
 #include "packet.h"
+#include "rcu/rcu_domain.h"
 
 // Port this BESS instance listens on.
 // Panda came up with this default number
@@ -283,10 +284,9 @@ DEFINE_int32(buffers, 262144,
 static const bool _buffers_dummy[[maybe_unused]] =
     google::RegisterFlagValidator(&FLAGS_buffers, &ValidateBuffersPerSocket);
 
-// The ceiling bounds one batch: a resource clear and ApplyBatched size their
-// batches to half this value (TransactionEngine::retire_budget()) and reserve
-// it up front. The default must match RcuDomain::kDefaultRetireHighWater
-// (runtime_state.cc asserts it).
+// The ceiling bounds one batch: a resource clear reserves half this value
+// (TransactionEngine::retire_budget()) up front, and ApplyBatched grows its
+// batches back to at most that.
 static constexpr int32_t kMaxRetireHighWater = 1 << 20;
 static bool ValidateRcuRetireHighWater(const char *, int32_t value) {
   if (value < 2 || value > kMaxRetireHighWater) {
@@ -296,7 +296,8 @@ static bool ValidateRcuRetireHighWater(const char *, int32_t value) {
   }
   return true;
 }
-DEFINE_int32(rcu_retire_high_water, 4096,
+DEFINE_int32(rcu_retire_high_water,
+             bess::rcu::RcuDomain::kDefaultRetireHighWater,
              "RCU pending-retirement high water (2 to 1048576); one "
              "transaction can retire at most half this many objects");
 static const bool _rcu_retire_high_water_dummy[[maybe_unused]] =
