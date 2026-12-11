@@ -133,7 +133,12 @@ static const rte_eth_conf default_eth_conf(const rte_eth_dev_info &dev_info,
                                            PMDPort::SymmetricRss symmetric) {
   rte_eth_conf ret = {};
 
-  ret.rxmode.mq_mode = (nb_rxq > 1) ? RTE_ETH_MQ_RX_RSS : RTE_ETH_MQ_RX_NONE;
+  // RSS spreads several Rx queues, on a device that has it: since DPDK 26.11
+  // configure refuses RSS mode with several queues when
+  // flow_type_rss_offloads is 0 (vhost, net_ring, af_packet, af_xdp).
+  ret.rxmode.mq_mode =
+      (nb_rxq > 1 && dev_info.flow_type_rss_offloads != 0) ? RTE_ETH_MQ_RX_RSS
+                                                           : RTE_ETH_MQ_RX_NONE;
   ret.rxmode.offloads = 0;
   ret.txmode.offloads =
       PmdCapabilities::FromDeviceInfo(dev_info).ConfiguredTxOffloads();

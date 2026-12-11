@@ -592,3 +592,31 @@ TEST(PMDPortRxMarkTest, NullVdevAnswersEnotsupAndThePortStarts) {
   }
   EXPECT_EQ(0, rte_eal_hotplug_remove("vdev", kVdev));
 }
+
+// A device without RSS (net_ring: flow_type_rss_offloads is 0) takes more
+// than one Rx queue: since DPDK 26.11 (bd77d52b53) rte_eth_dev_configure
+// refuses RSS mode with several Rx queues on such a device, so the port asks
+// for none.
+TEST(PMDPortRssTest, MultiQueueDeviceWithoutRssStarts) {
+  InitEalOnce();
+  const char *kVdev = "net_ring_rss0";
+  ASSERT_EQ(0, rte_dev_probe(kVdev));
+  uint16_t port_id = 0;
+  ASSERT_EQ(0, rte_eth_dev_get_port_by_name(kVdev, &port_id));
+  rte_eth_dev_info dev_info{};
+  ASSERT_EQ(0, rte_eth_dev_info_get(port_id, &dev_info));
+  ASSERT_EQ(0u, dev_info.flow_type_rss_offloads);
+
+  bess::pb::PMDPortArg arg;
+  arg.set_port_id(port_id);
+  {
+    PMDPort port;
+    OneQueueEachWay(port);
+    port.num_queues[PACKET_DIR_INC] = 2;
+    port.num_queues[PACKET_DIR_OUT] = 2;
+    const CommandResponse resp = port.Init(arg);
+    EXPECT_EQ(0, resp.error().code()) << resp.error().errmsg();
+    port.DeInit();
+  }
+  EXPECT_EQ(0, rte_eal_hotplug_remove("vdev", kVdev));
+}
