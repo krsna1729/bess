@@ -1,6 +1,6 @@
 {
-  "version": "25.11.3",
-  "directory": "dpdk-25.11.3",
-  "url": "https://fast.dpdk.org/rel/dpdk-25.11.3.tar.xz",
-  "sha256": "3719acc586b310c4f60ba230683bf4f1e12c6f2f5bee11f7c01b1bbd0ded7490"
+  "version": "26.11",
+  "directory": "dpdk-26.11",
+  "url": "https://fast.dpdk.org/rel/dpdk-26.11.tar.xz",
+  "sha256": "392b7be5d830ecd6842ce12f5dbd530f8211c20efebc65e7992dfe15ee32ed33"
 }

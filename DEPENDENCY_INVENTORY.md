@@ -6,7 +6,7 @@ This is a source-level inventory of explicit dependency declarations in tracked 
 
 | Dependency / tool | Explicit version in the repository | Source and interpretation |
 |---|---|---|
-| DPDK | **25.11.3**, exact archive and SHA-256 `3719acc586b310c4f60ba230683bf4f1e12c6f2f5bee11f7c01b1bbd0ded7490`, plus the local patches in `deps/dpdk-patches/` (none when empty; D-131) | `deps/dpdk.json`, `deps/dpdk-patches/`; bootstrap downloads this archive, verifies the digest and applies the patches in order. |
+| DPDK | **26.11**, exact archive and SHA-256 `392b7be5d830ecd6842ce12f5dbd530f8211c20efebc65e7992dfe15ee32ed33`, plus the local patches in `deps/dpdk-patches/` (none when empty; D-131) | `deps/dpdk.json`, `deps/dpdk-patches/`; bootstrap downloads this archive, verifies the digest and applies the patches in order. |
 | Meson | `>=1.2.0` | `meson.build`; minimum, not a lock. |
 | libxdp | `>=1.2.2` when AF_XDP is enabled/required | `meson.build`, `tools/bootstrap_dpdk.py`; minimum only. |
 | GitHub Actions checkout | `actions/checkout@v7` | `.github/workflows/ci.yml`; major tag, not an immutable commit SHA. |
@@ -22,7 +22,7 @@ Meson discovers these through `pkg-config` or executable names. Except for the D
 
 | Dependency | Version declaration | Notes / source |
 |---|---|---|
-| DPDK (`libdpdk`) | 25.11.3 via `deps/dpdk.json` | Required; dynamically linked by default, optional static linking. |
+| DPDK (`libdpdk`) | 26.11 via `deps/dpdk.json` | Required; dynamically linked by default, optional static linking. |
 | libxdp | `>=1.2.2` | Required only when AF_XDP support is enabled/required. |
 | libbpf | None | Required with AF_XDP; no Meson minimum. |
 | glog (`libglog`) | None in Meson | Required. Source compatibility notes discuss glog `>=0.7`; see historical references. |
@@ -78,7 +78,7 @@ below.
 
 These explicit version mentions in repository documentation or compatibility code do not constrain the current build unless separately listed above.
 
-- `MODERNIZATION.md` records migration **DPDK 19.11.4 → 25.11.3** and mentions DPDK 20.11+/21.11 behavior. The current authoritative pin is `deps/dpdk.json` at 25.11.3.
+- `MODERNIZATION.md` records migration **DPDK 19.11.4 → 25.11.3** and mentions DPDK 20.11+/21.11 behavior. The current authoritative pin is `deps/dpdk.json` at 26.11 (bumped from 25.11.3).
 - `MODERNIZATION.md` records observed toolchains GCC 13.3/15/16, Clang 18.1.3/20, g++ 16, and MSVC 19.44; glibc 2.42+; and observed libraries glog 0.7/0.7.1, protobuf 36, gRPC 1.83, libxdp 1.6.3, and libbpf 1.7.0. It also mentions Python 3.12 compatibility. These are environment observations or compatibility references, not current constraints.
 - The same notes record Ubuntu package builds `libxdp-dev 1.4.2-1ubuntu4` and `libbpf-dev 1:1.3.0-2build2`; these are observations from a disposable environment, not apt pins.
 - A historical `MODERNIZATION.md` section says “current Ubuntu CI GCC 13.3 / Clang 18.1”, while the current workflow selects `gcc-14` and `clang-19`. Treat that prose as a stale snapshot.

@@ -745,7 +745,7 @@ so run it under `taskset` with two **physical** cores (on this machine CPUs 2 an
 
 ```
 ninja -C build/perf-release core/handoff_bench
-export LD_LIBRARY_PATH=$PWD/deps/dpdk-25.11.3/install/lib/x86_64-linux-gnu:$PWD/deps/dpdk-25.11.3/install/lib
+export LD_LIBRARY_PATH=$PWD/deps/dpdk-26.11/install/lib/x86_64-linux-gnu:$PWD/deps/dpdk-26.11/install/lib
 taskset -c 2,4 build/perf-release/core/handoff_bench --benchmark_repetitions=3 \
     --benchmark_report_aggregates_only=true --benchmark_min_time=0.3s \
     --benchmark_filter='BM_RoundTrip_(ptr_ring|elem|cached)'

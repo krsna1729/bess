@@ -1,6 +1,6 @@
 # vim: syntax=dockerfile
 
-# Ubuntu 24.04 is the supported container base for the DPDK 25.11 build.
+# Ubuntu 24.04 is the supported container base for the DPDK 26.11 build.
 ARG BASE_IMAGE=ubuntu:noble
 FROM ${BASE_IMAGE} AS runtime
 

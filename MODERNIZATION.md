@@ -9556,7 +9556,8 @@ DPDK source pinning by version + SHA256 is already complete.
 
 ### DPDK version discipline
 
-Stay on DPDK 25.11.3 until the current software architecture settles.
+DPDK is pinned at the 26.11 LTS (from 25.11.3 on 2026-12-11, D-218). Stay on 26.11.x until the current software
+architecture settles.
 
 Do not combine:
 

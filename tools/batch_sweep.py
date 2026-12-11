@@ -70,7 +70,7 @@ def run_benchmark(binary, burst, filter_regex, wrap_cmd, min_time):
     )
 
     env = os.environ.copy()
-    dpdk_lib = "/home/krsna1729/Projects/bess/deps/dpdk-25.11.3/install/lib"
+    dpdk_lib = "/home/krsna1729/Projects/bess/deps/dpdk-26.11/install/lib"
     if "LD_LIBRARY_PATH" in env:
         env["LD_LIBRARY_PATH"] = f"{dpdk_lib}:{env['LD_LIBRARY_PATH']}"
     else:
