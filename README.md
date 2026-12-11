@@ -1,5 +1,4 @@
-[![Build Status](https://travis-ci.org/NetSys/bess.svg?branch=master)](https://travis-ci.org/NetSys/bess)
-[![codecov](https://codecov.io/gh/NetSys/bess/graph/badge.svg)](https://codecov.io/gh/NetSys/bess)
+[![CI](https://github.com/krsna1729/bess/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/krsna1729/bess/actions/workflows/ci.yml)
 
 ## BESS (Berkeley Extensible Software Switch)
 
@@ -7,32 +6,65 @@ BESS (formerly known as [SoftNIC](https://www2.eecs.berkeley.edu/Pubs/TechRpts/2
 
 BESS was created by Sangjin Han and is developed at the University of California, Berkeley and at Nefeli Networks. [Contributors to BESS](https://github.com/NetSys/bess/blob/master/CONTRIBUTING.md) include students, researchers, and developers who care about networking with high performance and high customizability. BESS is open-source under a BSD license.
 
-If you are new to BESS, we recommend you start here:
+## Quickstart on Ubuntu 24.04
 
-1. [BESS Overview](https://github.com/NetSys/bess/wiki/BESS-Overview)
-2. [Build and Install BESS](https://github.com/NetSys/bess/wiki/Build-and-Install-BESS)
-3. [Write a BESS Configuration Script](https://github.com/NetSys/bess/wiki/Writing-a-BESS-Configuration-Script)
-4. [Connect BESS to a Network Interface, VM, or Container](https://github.com/NetSys/bess/wiki/Hooking-up-BESS-Ports)
+Choose a tag on [GitHub Releases](https://github.com/krsna1729/bess/releases).
+If there is no tagged release yet, [build from source](#build-with-meson).
+The daemon needs x86-64-v3 (including AVX2) on amd64 or Armv8.2-A on arm64.
+For this example, use a machine with at least two available CPUs on one
+NUMA node and no other BESS daemon on port 10514. No NIC binding, hugepage
+setup or Python installation is needed.
 
-To install BESS on Linux quickly, download a release from this repository's
-Releases: the `bess` .deb (`sudo apt install ./bess_<version>_amd64.deb`; the
-optional `bess-tools`, `bess-dev` and `bess-sdk` packages carry
-dpdk-devbind.py, the plugin headers and the C++
-control SDK) or the tarball. Neither needs Python; the tarball needs the
-libraries `env/install-deps.sh runtime` installs. With the tarball:
+With `curl` and [Cosign 3](https://docs.sigstore.dev/cosign/system_config/installation/)
+installed, run the following in an empty directory, replacing `vX.Y.Z`
+with the release tag:
 
-    sudo sysctl vm.nr_hugepages=1024  # For single NUMA node systems
-    tar -xf bess-<version>-linux-x86_64.tar.gz
-    cd bess-<version>-linux-x86_64
-    sudo bin/bessd -f    # in another terminal:
-    bin/bessctl apply share/bess/conf/samples/exactmatch.yaml && bin/bessctl resume
+```bash
+tag=vX.Y.Z
+verify_asset() {
+    local asset="$1" base="https://github.com/krsna1729/bess/releases/download/$tag"
+    curl --fail-early -fLS -O "$base/$asset" -O "$base/$asset.sigstore.json" &&
+    cosign verify-blob --bundle "$asset.sigstore.json" \
+        --certificate-identity "https://github.com/krsna1729/bess/.github/workflows/ci.yml@refs/tags/$tag" \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com "$asset"
+}
+deb="bess_${tag#v}_$(dpkg --print-architecture).deb"
+verify_asset "$deb" && sudo apt install "./$deb"
+```
 
-To drive a bessd from another host, take `bessctl-<version>-linux-<arch>` from
-the same release: bessctl alone, one file, built for the architecture's base
-ISA (`x86-64`, `armv8-a`) with its libraries linked in; it needs glibc 2.38 or
-newer and nothing else (D-136).
+Run the daemon in the foreground using ordinary memory:
 
-Documentation can be found [here](https://github.com/NetSys/bess/wiki/). Please consider [contributing](https://github.com/NetSys/bess/wiki/How-to-Contribute) to the project!
+```bash
+bessd -f --mem_backing=normal --skip_root_check
+```
+
+In another terminal, apply the installed sample, start its synthetic traffic,
+and inspect the pipeline. Stop the daemon with Ctrl-C in the first terminal.
+
+```bash
+bessctl apply /usr/local/share/bess/conf/samples/exactmatch.yaml &&
+bessctl resume &&
+bessctl get -o yaml
+```
+
+Other assets on the same release:
+
+- `bess-<tag>-linux-<machine>.tar.gz` (and its `.sha256`): relocatable `bin/` and `share/bess/`.
+  Install the runtime libraries with `sudo bash env/install-deps.sh runtime`
+  from the matching source tag, then use the same commands with paths relative
+  to the extracted directory.
+- `bess-image-<tag>-<machine>.tar.gz`: Docker image archive (`docker load -i`).
+- `bessctl-<tag>-linux-<machine>`: standalone controller for Linux with
+  glibc 2.38 or newer (`chmod +x` after verifying); see the
+  [remote control settings](docs/running-in-containers.md).
+- `bess-tools`, `bess-dev` and `bess-sdk` Debian packages: DPDK device tool,
+  plugin development files and C++ control SDK, respectively.
+- `bess_sdk-<version>-py3-none-any.whl`: optional [Python control SDK](sdk/python/README.md).
+
+`<machine>` is `x86_64` or `aarch64`. Each asset has its own Sigstore bundle;
+each architecture also has a signed `SHA256SUMS-<machine>` manifest.
+Verify the manifest signature first if using it for bulk `sha256sum -c`
+verification. See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
 
 ## Build with Meson
 
@@ -42,6 +74,8 @@ or building it, then applies the local patches in `deps/dpdk-patches/`, if any
 (D-131; see the README there).
 
 ```bash
+sudo bash env/install-deps.sh runtime
+sudo bash env/install-deps.sh build
 tools/bootstrap_dpdk.py --af-xdp auto --cpu x86-64-v3   # aarch64: --cpu armv8.2-a
 export PKG_CONFIG_PATH="$(tools/bootstrap_dpdk.py --print-pkg-config-path):${PKG_CONFIG_PATH}"
 meson setup build-meson -Dcpu=x86-64-v3 -Daf_xdp=auto   # aarch64: -Dcpu=armv8.2-a

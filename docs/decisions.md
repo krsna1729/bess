@@ -113,7 +113,7 @@ file is the reasoning.
 | D-090 | Plugin unload refuses while the plugin's code is reachable (roadmap 28.4) | accepted |
 | D-091 | Accepted: BM_ThreadsWorkerLocalUpdate +6.7% (2 threads), not attributable to a code change (roadmap 23.2) | accepted |
 | D-092 | Classified live perf tests; master vs develop: framework cost predates the roadmap, module costs located | accepted |
-| D-093 | User decisions of 2026-10-05: public codecs, installed archives, TSan gates, keyless signing; MacTable fold deferred | accepted |
+| D-093 | User decisions of 2026-10-05: public codecs, installed archives, TSan gates, keyless signing; MacTable fold deferred | accepted; signing identity superseded by D-216 |
 | D-094 | Experimental public codec facade (`init_context().codecs()`); R4 an installed-tree plugin driven over the control API | accepted |
 | D-095 | Installed static archives of route, dataplane core, RCU, flow and classifier (`bess-dev-static`); R1 linked without bessd | accepted |
 | D-096 | Static DPDK links its constructor-registered drivers (whole-archive kept); release smoke starts bessd | accepted |
@@ -142,7 +142,7 @@ file is the reasoning.
 | D-119 | Track's per-call overhead cut (cold CurrentWorkerId failure, initial-exec current_worker, static libraries as PIE); the hop without hooks is at master's cost, the gap left is Track's | accepted |
 | D-120 | bessctl is a mode of bessd (multi-call binary): `bin/bessctl` is a symlink to bessd, `bessd ctl` the same; the client runs first, unprivileged, on the SDK alone, with control_v2 registered once | accepted |
 | D-121 | ExactMatch: a fused kernel for a key that is one packet field of 1, 2, 4 or 8 bytes (load, mask, CRC32C and key row in one pass, then a prehashed lookup), chosen when a generation is built; 33 fewer instructions per packet on M.exactmatch; the generic path for every other layout | accepted |
-| D-122 | Release artifacts for arm64 as well as x86_64: `publish-release` runs on `ubuntu-24.04` and `ubuntu-24.04-arm`; every file name carries the architecture (`SHA256SUMS-<machine>`) | accepted |
+| D-122 | Release artifacts for arm64 as well as x86_64: the release build runs on `ubuntu-24.04` and `ubuntu-24.04-arm`; every file name carries the architecture (`SHA256SUMS-<machine>`) | accepted; job layout superseded by D-216 |
 | D-123 | Process placement: one memory node per bessd (chosen at startup from its CPUs' nodes and the memory it may use; everything allocated there), one reserved control CPU, automatic SMT-striped worker CPUs; anything on another node is diagnosed, never refused; only a CPU outside the set is an error | accepted |
 | D-124 | WildcardMatch masks: a fixed-width masking kernel for every key width 1-64 (8-, 4-, 2-, 1-byte steps) replaces the byte loop for widths other than 1/2/4/8 (13-byte key live: -19%); grouping tuples that share a field layout and per-worker tables (mode W) evaluated and not adopted | accepted |
 | D-125 | HTTP inside bessd, off by default: protobuf-JSON over the Control RPCs, WatchEvents as server-sent events, Prometheus `/metrics` (replaces tools/bess_prometheus.py), a compiled-in page; every request a call on bessd's own gRPC server over an in-process channel | accepted |
@@ -7693,7 +7693,8 @@ live-perf`, report-only, `continue-on-error`), a trend between runs.
 
 ## D-093 User decisions of 2026-10-05: public codecs, installed archives, TSan gates, keyless signing; MacTable fold deferred
 
-**Status:** accepted (2026-10-05, the user agreed with every recommendation below).
+**Status:** accepted (2026-10-05, the user agreed with every recommendation below). Item 6's verification
+identity is superseded by D-216.
 **Code (so far):** `tools/ci_profile.py` and `docs/ci-parity.md` (TSan gates), `.github/workflows/ci.yml` (signing).
 
 **Decisions.**
@@ -8860,6 +8861,8 @@ a second pass over the rows to hash them (D-015) through the table's hash pointe
 `core/modules/session_pipeline_test.cc`, `docs/dataplane-tables.md`.
 
 ## D-122 Release artifacts for arm64 as well as x86_64
+
+**Status:** the job split (one `package-release` matrix, one `publish-release` job) is superseded by D-216.
 
 **Context.** The release job built only x86_64 ("x86_64 only until the arm64 lanes gate"). The arm64 lanes
 (`gcc-arm64`, `clang-arm64` on `ubuntu-24.04-arm`) gate since D-093.
@@ -15150,3 +15153,28 @@ A Python grpcio 1.84 client offered `X25519MLKEM768` first, with its key share, 
 `live_client.py` pass against a daemon at 9aca28f7.
 
 **Revisit when** a 2.0 line is cut, or a structural change is needed that the frozen image refuses.
+
+## D-216 Releases: exact-ref signatures, a tag-only publish job, a signed wheel
+
+**Status:** accepted (2026-12-11). Supersedes D-093 item 6's verification identity and D-122's job layout.
+
+- **Two jobs.** `package-release` (one runner per architecture, `contents: read`, `id-token: write`) builds,
+  smokes, checksums and signs; it runs on `develop`, `master` and `v*` tag pushes, and a branch push only
+  uploads Actions artifacts. `publish-release` (`contents: write`, no checkout) runs only on a `v*` tag, after
+  both architectures, and creates the GitHub Release with `gh release create --verify-tag`.
+- **Exact-ref identity.** Each file is signed and then verified in the job against
+  `https://github.com/krsna1729/bess/.github/workflows/ci.yml@<ref>`. A user verifies a release with
+  `@refs/tags/<tag>`, not D-093's `ci.yml@.*`, which also accepted every `develop` artifact.
+- **One manifest per architecture covers every file.** `SHA256SUMS-<machine>` lists every file in `dist/`
+  and gets its own bundle.
+- **The Python wheel ships once,** from x64, built and tested by `python-sdk`. A tag must equal `v` plus the
+  wheel's version. The wheel carries `sdk/python/LICENSE`.
+- **Python indexes** are reached only through `publish-python.yml`: dispatched from the default branch, it
+  verifies the released wheel against the tag's signature, and uploads that wheel (no rebuild) to TestPyPI or
+  PyPI through Trusted Publishing from a protected environment. No tokens are stored.
+
+**Evidence.** actionlint passes on both workflows. The wheel builds with a `License-File` and passes Twine's
+strict metadata check. Hosted signing and publishing are not yet observed: the first `develop` push after
+this change is the rehearsal (docs/ci-parity.md).
+
+**Revisit when** a release needs another index, or GitHub artifact attestations replace the bundles.

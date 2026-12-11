@@ -186,9 +186,44 @@ same script (`env/install-deps.sh`). The container is limited to 8 CPUs and
   fresh runner image; a local tree is incremental.
 - **Ubuntu 26.04 lanes.** `gcc-u26` and `clang-u26` (GCC 15, Clang 22) run in CI
   as experiments that cannot block a merge. They are not part of this profile.
-- **The release job** (`publish-release`: static standalone binaries, `NDEBUG`,
-  the `full` DPDK profile) is a separate configuration. This script does not
-  build it. It uses gcc-14, the same compiler as the `gcc` lane.
+- **The release build** (`package-release` in `ci.yml`: static standalone
+  binaries, `NDEBUG`, the `full` DPDK profile) is a separate configuration.
+  This script does not build it. It uses gcc-14, the same compiler as the
+  `gcc` lane. A push to `develop` or `master` signs and checks the packages
+  and uploads Actions artifacts without publishing. A `v*` tag also runs
+  `publish-release` after both architectures finish.
+
+## First release and Python index publishing
+
+1. Merge the release changes to the default branch. The branch CI run is
+   the rehearsal: download both `bess-<commit>-linux-*` Actions artifacts,
+   verify their bundles using `ci.yml@refs/heads/<branch>` as the workflow
+   ref in the [quickstart's Cosign command](../README.md#quickstart-on-ubuntu-2404),
+   and try the packaged sample and the wheel. No branch push creates a release.
+2. Once approved, a maintainer with tag-push permission creates and pushes
+   the protected `v<version>` tag at that tested commit. Its version must
+   match `[project].version` in `sdk/python/pyproject.toml`. The CI workflow
+   signs with GitHub OIDC (`id-token: write`) and uploads to GitHub Releases
+   with the repository `GITHUB_TOKEN` (`contents: write`). No PAT, stored
+   signing key or registry credential is needed. Restrict `v*` tag creation
+   to release maintainers and block tag updates and deletion.
+3. To use a Python index, create separate GitHub environments called
+   `testpypi` and `pypi`, restrict them to deployments from the default
+   branch, and require reviewers (disable self-approval for production).
+   In each index, a maintainer account configures a
+   [pending Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+   for project `bess-sdk`, owner `krsna1729`, repository `bess`, workflow
+   `publish-python.yml`, and the matching environment name. If the project
+   already exists, its owners must grant the publisher instead. A pending
+   publisher does not reserve the name. No PyPI API tokens are needed.
+4. Dispatch **Publish Python SDK** from the default branch with the
+   published tag and `index: verify` first. It checks the published
+   wheel against the exact tag signature without uploading to any index.
+   After review, dispatch again with `testpypi`; once that package is
+   verified, dispatch with `pypi` and approve the protected environment.
+   Both uploads use the verified wheel, not a rebuild. A PyPI version
+   and its filename cannot be reused; do not move a released Git tag to
+   correct a package. Increment the version for a corrected release.
 
 ## Two mistakes this prevents
 
