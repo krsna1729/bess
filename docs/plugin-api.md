@@ -101,8 +101,9 @@ BESS installs development headers and a standard pkg-config file:
   # plus Cflags from required dependencies (libglog, protobuf).
   ```
 
-`bess-dev` does not require `grpc++`. Plugins that use gRPC must declare it
-as their own dependency.
+`bess-dev` does not require `grpc++`. Against a shared-library bessd, a plugin
+that uses gRPC declares it as its own dependency; against a static bessd it
+takes only gRPC's compile flags (`pkg-config --cflags grpc++`), not its libraries.
 
 **A staged prefix.** `bess-dev.pc` names the prefix it was configured with
 (`prefix=/usr/local` for a normal install). A `--destdir` install — a stage, or
@@ -121,11 +122,28 @@ builds reach a stage. Passing `-I<stage>/include/bess
 **ISA.** A plugin compiles for bessd's ISA (M21). `bess-dev` does not
 `Requires: libdpdk`, because pkg-config would append the `-march`/`-mrtm`
 DPDK was built with after bessd's and the last `-march` wins; it carries the
-DPDK compile flags bessd used (machine flags removed) and DPDK's shared-library
-link flags instead, so the DPDK prefix is the one bessd was built against.
+DPDK compile flags bessd used (machine flags removed) instead, so the DPDK
+prefix is the one bessd was built against.
 With `-Dcpu=native` "bessd's ISA" means the build machine's. bessd's `-Dtune`
 (`-mtune`) is not part of it: tuning changes no instruction a CPU must support,
 so `bess-dev` does not carry it and a plugin picks its own (D-127).
+
+**What a plugin links (D-217).** A library bessd links statically, the plugin
+resolves from bessd, which exports what it contains; `bess-dev` then carries
+that library's compile flags and no link flags. With static DPDK
+(`-Ddpdk_link=static`, or `-Dstatic_binary=standalone` as the release ships)
+that is DPDK; with static dependencies (`-Dstatic_binary=standalone`) also glog
+and protobuf, which `bess-dev` then no longer `Requires`. gflags stays shared
+and is not part of `bess-dev`. Against a shared-library bessd, `bess-dev` gives
+DPDK's link flags and requires glog and protobuf as usual.
+
+Against a static bessd, a plugin may use only the symbols bessd contains
+(`nm -D --defined-only bessd`); any other fails the plugin's `dlopen` with an
+undefined symbol. Do not add `libdpdk`, `protobuf`, `libglog`, `grpc++` or absl to the
+plugin's link yourself: a second copy runs its registrations again, and bessd
+aborts (DPDK's constructors `rte_panic` at `dlopen`; a second protobuf runtime
+aborts). The release's `release-verify` step checks the standalone plugins for
+both.
 
 **Logging.** Include `"utils/logging.h"`, never `<glog/logging.h>` directly. glog
 and protobuf's absl logging both define `LOG`/`CHECK`/`VLOG`; the header included
@@ -1097,7 +1115,7 @@ nor a packet's parse, length or exclusive ownership.
    Loads all `.so` modules found in the directory before starting listening for RPCs.
 2. **Runtime CLI command**:
    `bessctl plugin import /path/to/my_module.so`
-3. **Symbol resolution**: `bessd` is linked with `-rdynamic` (`export_dynamic: true` in Meson). Symbols defined in `libbess_framework`, `libbess_execution`, `libbess_eal`, and `libdpdk` are exported, allowing loaded modules to resolve runtime methods without duplicating engine code.
+3. **Symbol resolution**: `bessd` is linked with `-rdynamic` (`export_dynamic: true` in Meson). Symbols defined in `libbess_framework`, `libbess_execution`, `libbess_eal`, and whatever bessd links statically (DPDK; glog and protobuf in a standalone bessd) are exported, allowing loaded modules to resolve runtime methods without duplicating engine code (see **What a plugin links** above).
    A plugin never links the static archives of section 6: `bessd` already
    provides those symbols, and a second copy in the plugin would have state of
    its own (the EAL's, the RCU domain's).
@@ -1118,7 +1136,7 @@ itself never does:
 ```sh
 pkg-config --libs bess-dev-static
 # -L${libdir}/bess -lbess_route -lbess_flow -lbess_classifier -lbess_stats -lbess_dataplane_core -lbess_eal -lbess_rcu -lbess_utils
-# then bess-dev's flags (DPDK's shared libraries, glog, protobuf) and gflags
+# then DPDK's shared libraries, glog and protobuf (from bess-dev, or from bess-dev-static itself for what bessd links statically, D-217) and gflags
 ```
 
 A program (no `bessd`, no `Module`, no framework) owns an

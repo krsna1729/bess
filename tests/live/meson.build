@@ -16,7 +16,7 @@ scope_fixture = shared_module(
   ['../../examples/appliances/vswitch/vswitch_appliance.cc', scope_fixture_proto,
    proto_ready_marker],
   include_directories: [include_directories('../../examples/appliances'), core_include, core_pb_inc],
-  dependencies: [dpdk_dep, glog_dep, protobuf_dep, grpcpp_dep],
+  dependencies: plugin_deps,
   cpp_args: proto_codegen_args + cpp.get_supported_arguments('-fno-gnu-unique'),
   build_rpath: dpdk_libdir,
 )

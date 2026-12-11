@@ -340,14 +340,34 @@ version_h = custom_target(
 # Plugins compile for bessd's ISA (M21): libdpdk is not a `requires`, because
 # pkg-config would emit DPDK's own -march/-mrtm after BESS's flags and the
 # last -march wins. Instead the package carries BESS's ISA flags, the DPDK
-# cflags BESS itself compiles with (filtered above) and DPDK's shared-library
-# link flags. The DPDK prefix is therefore fixed at BESS's build time, as it
-# already was inside libdpdk.pc.
-dpdk_plugin_libs = run_command(
+# cflags BESS itself compiles with (filtered above) and, when bessd links
+# DPDK's shared libraries, their link flags. The DPDK prefix is therefore
+# fixed at BESS's build time, as it already was inside libdpdk.pc.
+# Decision D-217: a library bessd links statically gets no link flags in
+# bess-dev. bessd exports what it contains (-rdynamic), and a plugin that also
+# loaded the shared copy ran its registrations a second time: librte_*.so's
+# constructors (rte_panic at dlopen), a second protobuf runtime. A symbol such
+# a bessd does not contain fails the plugin's dlopen as undefined. Static DPDK
+# (dpdk_is_static) drops DPDK's link flags; static dependencies
+# (static_binary) turn glog and protobuf from `requires` into their cflags.
+# gflags stays shared in a standalone bessd and is not part of bess-dev. A
+# program without bessd still needs them: bess-dev-static carries them then.
+# (A fully_static bessd exports no symbols, so no plugin resolves against it.)
+dpdk_shared_libs = run_command(
   pkg_config, '--libs', 'libdpdk',
   env: pkg_config_env,
   check: true,
 ).stdout().strip().split()
+dpdk_plugin_libs = dpdk_is_static ? [] : dpdk_shared_libs
+plugin_runtime_pcs = ['libglog', 'protobuf']
+plugin_runtime_cflags = []
+if is_static_deps
+  plugin_runtime_cflags = run_command(
+    pkg_config, '--cflags', '--static', plugin_runtime_pcs,
+    env: pkg_config_env,
+    check: true,
+  ).stdout().strip().split()
+endif
 pkg = import('pkgconfig')
 pkg.generate(
   name: 'bess-dev',
@@ -355,10 +375,10 @@ pkg.generate(
   description: 'BESS dataplane plugin and module development headers',
   version: meson.project_version(),
   subdirs: ['bess', 'bess/core'],
-  extra_cflags: bess_isa_args + bess_abi_args + dpdk_pc_cflags +
+  extra_cflags: bess_isa_args + bess_abi_args + dpdk_pc_cflags + plugin_runtime_cflags +
                 ['-D_GNU_SOURCE', '-DGLOG_USE_GLOG_EXPORT', '-include', 'cinttypes'],
   libraries: dpdk_plugin_libs,
-  requires: ['libglog', 'protobuf'],
+  requires: is_static_deps ? [] : plugin_runtime_pcs,
 )
 
 # Every test declares its memory (tests/memory/meson.build: test_memory_mb)

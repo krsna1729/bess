@@ -188,6 +188,9 @@ STANDALONE_PLUGINS = ('standalone_pass', 'standalone_macswap',
                       'standalone_range_gate', 'standalone_flow_count',
                       'standalone_appliance', 'standalone_requests',
                       'standalone_rule_tables')
+# Libraries a static bessd links in (D-217); a plugin must not load a shared
+# copy of one bessd does not itself load (release-verify).
+STATIC_RUNTIMES = ('librte_', 'libprotobuf', 'libutf8_', 'libabsl_', 'libglog', 'libgrpc')
 LOCAL_JOB_CAP = 8
 
 
@@ -503,20 +506,17 @@ def step_test_tsan(s):
               cwd=s.build_dir / 'core')
 
 
-def step_verify_install(s):
-    if s.sanitize:
-        print('skipped: a sanitizer lane installs nothing (the gating lanes verify the install)')
-        return
-    env = s.env_with_dpdk()
+def stage_install(s, env):
+    """Installs the build into s.stage and points env's pkg-config at it.
+
+    Returns the staged prefix (None in a dry run)."""
     # meson install never removes what an earlier install left: a header since
     # moved or dropped would still be checked (and fail, or pass) as installed.
     if not s.dry_run:
         shutil.rmtree(s.stage, ignore_errors=True)
     s.run(['meson', 'install', '-C', s.build_dir, '--destdir', s.stage], env=env)
     if s.dry_run:
-        print('+ check installed headers, build standalone plugins, the SDK client and the static '
-              'router, check bessd')
-        return
+        return None
     # The installed .pc files name the real prefix
     # (/usr/local). Consumers here must see the stage and nothing else: copies
     # whose prefix is the stage's, first on the path, so a BESS install already
@@ -540,13 +540,16 @@ def step_verify_install(s):
             text.replace(f'prefix={prefix}', f'prefix={stage_prefix}', 1))
     env['PKG_CONFIG_PATH'] = os.pathsep.join([str(staged_pc), env['PKG_CONFIG_PATH']])
     env['CXX'] = s.env['CXX']
-    include = stage_prefix / 'include/bess'
-    s.run([sys.executable, s.root / 'tools' / 'check_installed_headers.py',
-           '--include-dir', include / 'core', '--march', s.cpu], env=env)
+    return stage_prefix
+
+
+def build_standalone_plugins(s, env):
+    """Builds examples/standalone_plugin against the staged bess-dev; returns the plugins."""
     # A fresh builddir: a configured one keeps the bess-dev it resolved before.
     shutil.rmtree(s.standalone, ignore_errors=True)
     s.run(['meson', 'setup', s.standalone, 'examples/standalone_plugin'], env=env)
     s.run(['meson', 'compile', '-C', s.standalone], env=env)
+    plugins = []
     for plugin in STANDALONE_PLUGINS:
         so = s.standalone / f'lib{plugin}.so'
         if not so.is_file():
@@ -555,6 +558,24 @@ def step_verify_install(s):
                                  capture_output=True, text=True, check=True).stdout
         if 'bess_plugin_descriptor_v1' not in symbols:
             raise SystemExit(f'{so} does not export bess_plugin_descriptor_v1')
+        plugins.append(so)
+    return plugins
+
+
+def step_verify_install(s):
+    if s.sanitize:
+        print('skipped: a sanitizer lane installs nothing (the gating lanes verify the install)')
+        return
+    env = s.env_with_dpdk()
+    stage_prefix = stage_install(s, env)
+    if s.dry_run:
+        print('+ check installed headers, build standalone plugins, the SDK client and the static '
+              'router, check bessd')
+        return
+    include = stage_prefix / 'include/bess'
+    s.run([sys.executable, s.root / 'tools' / 'check_installed_headers.py',
+           '--include-dir', include / 'core', '--march', s.cpu], env=env)
+    build_standalone_plugins(s, env)
     # The C++ control SDK from its installed headers, archive and bess-sdk.pc.
     shutil.rmtree(s.sdk_client, ignore_errors=True)
     s.run(['meson', 'setup', s.sdk_client, 'examples/sdk_client'], env=env)
@@ -816,6 +837,9 @@ def step_release_verify(s):
     if s.dry_run:
         print(f'+ ldd {bessd} must name no librte_* and no libbess-sdk')
         print(f'+ {bessctl} must be a symlink to {bessd} and run')
+        print('+ meson install to the stage; standalone plugins built from its bess-dev must '
+              'need no library bessd links statically (DPDK, protobuf, glog, ...) and resolve '
+              'every import from bessd, its libraries or their own')
         return
     if not bessd.is_file():
         raise SystemExit(f'{bessd} was not built')
@@ -834,6 +858,50 @@ def step_release_verify(s):
         raise SystemExit(f'{bessctl} is not a symlink to {bessd}')
     s.run([bessctl, '--help'], env=s.env_with_dpdk())
     print('bessctl is bessd, with the SDK linked in, and runs')
+    # A plugin for this bessd resolves what bessd links statically from it
+    # (-rdynamic, D-217): a shared copy it also loaded would run its
+    # registrations a second time (DPDK's constructors panic at dlopen, a second
+    # protobuf runtime aborts), and a symbol bessd lacks would fail the dlopen.
+    env = s.env_with_dpdk()
+    stage_install(s, env)
+    defined = {}
+
+    def exports(path):
+        if path not in defined:
+            defined[path] = {line.split()[-1].split('@')[0] for line in subprocess.run(
+                ['nm', '-D', '--defined-only', path], capture_output=True, text=True,
+                check=True).stdout.splitlines()}
+        return defined[path]
+
+    def loads(path):
+        listing = subprocess.run(['ldd', path], capture_output=True, text=True,
+                                 check=True).stdout
+        if 'not found' in listing:
+            raise SystemExit(f'{path} needs a library that is not found:\n{listing}')
+        return [token for token in listing.split() if token.startswith('/')]
+
+    def needed(path):
+        return re.findall(r'\(NEEDED\).*\[([^]]+)\]', subprocess.run(
+            ['readelf', '-d', path], capture_output=True, text=True, check=True).stdout)
+
+    scope = [bessd, *loads(bessd)]
+    bessd_loads = {Path(path).name for path in scope}
+    for so in build_standalone_plugins(s, env):
+        doubled = [lib for lib in needed(so)
+                   if lib.startswith(STATIC_RUNTIMES) and lib not in bessd_loads]
+        if doubled:
+            raise SystemExit(f'{so} links shared copies of libraries bessd links statically: '
+                             f'{doubled}')
+        available = set().union(*(exports(path) for path in scope + loads(so)))
+        undefined = {fields[-1].split('@')[0] for fields in map(str.split, subprocess.run(
+            ['nm', '-D', '--undefined-only', so], capture_output=True, text=True,
+            check=True).stdout.splitlines()) if fields[-2] == 'U'}
+        missing = sorted(undefined - available)
+        if missing:
+            raise SystemExit(f'{so} imports symbols neither bessd nor a library resolves: '
+                             f'{missing}')
+    print('the standalone plugins link no second copy of what bessd links statically and '
+          'resolve every import')
 
 
 def client_build_dir(s):

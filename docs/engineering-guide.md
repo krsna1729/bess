@@ -398,5 +398,6 @@ point with `AllocationFaults`/`ForEachFailurePoint` (8c4a4433).
   narrowing (52f261d4); widen before a multiply (820c9146).
 - An absolute `-I` made depfiles stale under ccache (f79063f5). A static
   `bessd` loaded a second protobuf runtime (3f021949) and needs DPDK drivers
-  whole-archive (e7fcedb7). Put the ISA baseline in cache keys (68d2b677).
+  whole-archive (e7fcedb7); its plugins link none of what it contains (D-217).
+  Put the ISA baseline in cache keys (68d2b677).
   Inline asm needs earlyclobber and memory clobbers (f79c20c8, ddae0181).
