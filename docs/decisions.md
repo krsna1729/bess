@@ -6559,7 +6559,8 @@ has removed) a rule: a rule the device took is always tracked.
 **Status:** accepted (2026-10-04). ARM64 is compiled and tested only by CI's new experimental lanes; nothing was built
 for aarch64 on this machine. *Location rule amended by D-190*: ISA code may also live in an owner's
 `<owner>_kernels.{h,cc}` file; single-owner kernels moved out of `core/arch/` (`byte_match.h`, `vlan.h`,
-`word_probe.h`, and `masked_addr.h` from D-147). The guarantees below are unchanged.
+`word_probe.h`, and `masked_addr.h` from D-147). The guarantees below are unchanged. *Amended by D-217*:
+`bess-dev.pc` carries DPDK link flags only when bessd links DPDK's shared libraries.
 **Code:** `core/arch/` (new: `cpu.h`, `crc32c.h`, `signal_context.h`, `checksum_kernels.h`, `byte_match.h`, `vlan.h`,
 `tag_match.h`, `word_probe.h`, `fp_env.h`, tests); `core/utils/{copy,bits,checksum,time,common,mcslock,syscallthread,
 cuckoo_map}.h`, `http_parser.cc`; `core/utils/simd.{h,cc}` deleted; modules (vif, vlan_*, l2_table, l2_forward,
@@ -7791,7 +7792,8 @@ and then removed with the session. Mutant: the action codec decoding key `id + 1
 
 ## D-095 Installed static archives of route, dataplane core, RCU, flow and classifier (`bess-dev-static`); R1 linked without bessd
 
-**Status:** accepted (2026-10-05; D-093 item 2).
+**Status:** accepted (2026-10-05; D-093 item 2). *Amended by D-217*: when bessd links DPDK (or glog and
+protobuf) statically, `bess-dev` carries none of their link flags, and `bess-dev-static` carries them itself.
 **Code:** `core/meson.build` (`bess_route`, `bess_dataplane_core`, `bess_rcu`, `bess_eal`, `bess_utils`, `bess_flow`,
 `bess_classifier` installed in
 `${libdir}/bess`; `bess-dev-static.pc`), `examples/static_router/` (new), `tools/ci_profile.py` (`verify-install`
@@ -15178,3 +15180,40 @@ strict metadata check. Hosted signing and publishing are not yet observed: the f
 this change is the rehearsal (docs/ci-parity.md).
 
 **Revisit when** a release needs another index, or GitHub artifact attestations replace the bundles.
+
+## D-217 A plugin of a static bessd links none of what bessd contains
+
+**Status:** accepted (2026-12-11). Amends D-071 (bess-dev's DPDK link flags) and D-095 (bess-dev-static's DPDK,
+glog and protobuf through `Requires: bess-dev`).
+**Code:** `meson.build`, `core/meson.build` (`plugin_deps`, `bess-dev-static.pc`), `sample_plugin/meson.build`,
+`tests/live/meson.build`, `tools/ci_profile.py` (`release-verify`), `docs/plugin-api.md`, `docs/ci-parity.md`.
+
+**Context.** `bess-dev.pc` gave every plugin DPDK's shared link flags and `Requires: libglog, protobuf`, also when
+bessd links them statically (`-Ddpdk_link=static`, `-Dstatic_binary=standalone`, the release). Such a bessd
+exports what it contains (`-rdynamic`), so a plugin loading the shared copy ran its registrations a second time: a
+UPF plugin built against the release aborted bessd at `dlopen` (`__rte_panic` from `librte_ring.so.26`'s tailq
+constructor), and a static bessd already aborted once on a second protobuf runtime (3f021949). In-tree plugins
+linked `dpdk_dep`, which in a static-DPDK build put all of DPDK into the plugin (24 MB `libsequential_update.so`,
+2553 `rte_` symbols defined), with the same panic.
+
+**Decision.**
+- A library bessd links statically is resolved from bessd. `bess-dev` then carries its compile flags and no link
+  flags: DPDK's when `dpdk_is_static`; glog's and protobuf's (cflags instead of `Requires`) when `static_binary` is
+  not `none`. gflags, shared in a standalone bessd, is not part of `bess-dev`. In-tree plugins use `plugin_deps`,
+  the same rule for DPDK, glog, protobuf and gRPC.
+- A plugin may use only the symbols such a bessd contains; any other fails its `dlopen` as undefined.
+- `bess-dev-static` (programs without bessd) carries what `bess-dev` leaves out: DPDK's shared link flags and
+  `Requires: libglog, protobuf`. It links as before.
+- `release-verify` builds the standalone plugins from the staged release install and fails if one needs a shared
+  `librte_*`, protobuf, absl, glog or gRPC library bessd does not load, or imports a symbol that neither bessd, the
+  libraries bessd loads nor the plugin's own resolve.
+
+**Evidence.** Local, `-Dcpu=native -Dbuildtype=release`, DPDK 25.11.3 static archives. A `-Ddpdk_link=static` bessd
+with DPDK's libdir on `LD_LIBRARY_PATH`: before, the standalone plugins (NEEDED `librte_mbuf`, `librte_mempool`,
+`librte_eal`) panic on `RTE_RING` and the static-linked `libsequential_update.so` on `VFIO_CDX_RESOURCE_LIST`;
+after, no `librte_*` NEEDED, 316 KB `libsequential_update.so` with no `rte_` definitions, and the seven standalone
+plugins and `libsequential_update.so` load. On a `-Dstatic_binary=standalone` build, `release-verify`'s check passes, and fails on the old plugins and on
+a library importing an undefined `rte_` symbol. On Arch, glog and protobuf have no static archives, so this
+machine's standalone bessd links them shared; their static case is checked by CI's release job only.
+
+**Revisit when** a plugin needs a DPDK library bessd does not link, or bessd stops exporting its symbols.

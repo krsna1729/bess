@@ -193,8 +193,10 @@ same script (`env/install-deps.sh`). The container is limited to 8 CPUs and
   and uploads Actions artifacts without publishing. A `v*` tag also runs
   `publish-release` after both architectures finish. Its `release-verify`
   step also stages the install and builds the standalone plugins from the
-  staged `bess-dev`: each must need no `librte_*` and import only DPDK
-  symbols the static bessd exports (plugin-api.md, DPDK linkage).
+  staged `bess-dev`: none may need a shared copy of a library bessd links
+  statically (DPDK, protobuf, absl, glog, gRPC), and every import must
+  resolve from bessd, the libraries it loads or the plugin's own (plugin-api.md,
+  D-217).
 
 ## First release and Python index publishing
 

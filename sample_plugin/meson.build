@@ -8,7 +8,7 @@ sample_plugin = shared_module(
     proto_ready_marker,  # core pb/*.pb.h, reached through module.h
   ],
   include_directories: [core_include, core_pb_inc, sample_pb_inc],
-  dependencies: [dpdk_dep, glog_dep, protobuf_dep, grpcpp_dep],
+  dependencies: plugin_deps,
   # A plugin must stay unloadable. GCC's default -fgnu-unique gives a static
   # local inside an inline function STB_GNU_UNIQUE binding, and protobuf's
   # generated enum helpers instantiate one (NameOfDenseEnum's static string)
@@ -32,7 +32,7 @@ incompatible_probe = shared_module(
   'incompatible_probe',
   ['modules/incompatible_probe.cc', proto_ready_marker],
   include_directories: [core_include, core_pb_inc, sample_pb_inc],
-  dependencies: [dpdk_dep, glog_dep, protobuf_dep, grpcpp_dep],
+  dependencies: plugin_deps,
   build_rpath: dpdk_libdir,
   install: false,
 )

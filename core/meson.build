@@ -232,8 +232,17 @@ resume_hook_sources = files(
 # listed it passed all of DPDK's -l flags on to the final link again (13
 # copies in one --start-group), and GNU ld 2.42 then ran for hours on some
 # links (core/runtime_startup_test in the Clang CI lanes). Every executable
-# and plugin links the full dpdk_dep once, through runtime_deps or directly.
+# and plugin links the full dpdk_dep once, through runtime_deps or directly;
+# a plugin of a static-DPDK bessd links none (plugin_deps).
 dpdk_compile_dep = dpdk_dep.partial_dependency(compile_args: true, includes: true)
+# Decision D-217: what an in-tree plugin links. A library bessd links
+# statically, bessd exports (-rdynamic) and a plugin takes only its compile
+# flags: a second copy in the plugin runs its registrations again (DPDK's
+# constructors panic at dlopen; a second protobuf runtime aborts).
+plugin_deps = [dpdk_is_static ? dpdk_compile_dep : dpdk_dep]
+foreach dep : [glog_dep, protobuf_dep, grpcpp_dep]
+  plugin_deps += is_static_deps ? dep.partial_dependency(compile_args: true, includes: true) : dep
+endforeach
 low_level_compile_deps = [dpdk_compile_dep, glog_dep]
 runtime_compile_deps = low_level_compile_deps + [
   gflags_dep, protobuf_dep, bess_proto_headers_dep,
@@ -341,10 +350,10 @@ bess_route = static_library(
   install: true,
   install_dir: bess_archive_dir,
 )
-# Archives first, most dependent first; then DPDK's shared libraries (from
-# bess-dev, or here when bessd links DPDK statically and bess-dev carries
-# none), bess-dev's other flags, and what the EAL archive needs (process
-# options).
+# Archives first, most dependent first; then DPDK's shared libraries, glog and
+# protobuf (from bess-dev, or here for what bessd links statically and bess-dev
+# therefore leaves out, D-217), bess-dev's other flags, and what the EAL
+# archive needs (process options).
 pkg.generate(
   name: 'bess-dev-static',
   filebase: 'bess-dev-static',
@@ -353,7 +362,7 @@ pkg.generate(
   libraries: ['-L${libdir}/bess', '-lbess_route', '-lbess_flow', '-lbess_classifier',
               '-lbess_stats', '-lbess_dataplane_core', '-lbess_eal', '-lbess_rcu', '-lbess_utils']
              + (dpdk_is_static ? dpdk_shared_libs : []),
-  requires: ['bess-dev', 'gflags'],
+  requires: ['bess-dev', 'gflags'] + (is_static_deps ? plugin_runtime_pcs : []),
   requires_private: ['libpcap'],
   # A plugin must not link these: it would carry a second EAL and RCU state
   # (framework/plugin.h refuses to compile with this define).
