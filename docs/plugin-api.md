@@ -101,8 +101,9 @@ BESS installs development headers and a standard pkg-config file:
   # plus Cflags from required dependencies (libglog, protobuf).
   ```
 
-`bess-dev` does not require `grpc++`. Plugins that use gRPC must declare it
-as their own dependency.
+`bess-dev` does not require `grpc++`. Against a shared-library bessd, a plugin
+that uses gRPC declares it as its own dependency; against a static bessd it
+takes only gRPC's compile flags (`pkg-config --cflags grpc++`), not its libraries.
 
 **A staged prefix.** `bess-dev.pc` names the prefix it was configured with
 (`prefix=/usr/local` for a normal install). A `--destdir` install — a stage, or
@@ -138,7 +139,7 @@ DPDK's link flags and requires glog and protobuf as usual.
 
 Against a static bessd, a plugin may use only the symbols bessd contains
 (`nm -D --defined-only bessd`); any other fails the plugin's `dlopen` with an
-undefined symbol. Do not add `libdpdk`, `protobuf` or `libglog` to the
+undefined symbol. Do not add `libdpdk`, `protobuf`, `libglog`, `grpc++` or absl to the
 plugin's link yourself: a second copy runs its registrations again, and bessd
 aborts (DPDK's constructors `rte_panic` at `dlopen`; a second protobuf runtime
 aborts). The release's `release-verify` step checks the standalone plugins for
