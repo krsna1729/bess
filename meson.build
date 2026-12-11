@@ -340,14 +340,21 @@ version_h = custom_target(
 # Plugins compile for bessd's ISA (M21): libdpdk is not a `requires`, because
 # pkg-config would emit DPDK's own -march/-mrtm after BESS's flags and the
 # last -march wins. Instead the package carries BESS's ISA flags, the DPDK
-# cflags BESS itself compiles with (filtered above) and DPDK's shared-library
-# link flags. The DPDK prefix is therefore fixed at BESS's build time, as it
-# already was inside libdpdk.pc.
-dpdk_plugin_libs = run_command(
+# cflags BESS itself compiles with (filtered above) and, when bessd links
+# DPDK's shared libraries, their link flags. The DPDK prefix is therefore
+# fixed at BESS's build time, as it already was inside libdpdk.pc.
+# A bessd with static DPDK gets no DPDK link flags in bess-dev: it exports the
+# DPDK it contains (-rdynamic), and a plugin that also loaded librte_*.so ran
+# DPDK's constructors a second time (rte_panic at dlopen). A DPDK symbol such
+# a bessd does not contain fails the plugin's dlopen as undefined. A program
+# without bessd still needs DPDK: bess-dev-static carries the flags then.
+# (A fully_static bessd exports no symbols, so no plugin resolves against it.)
+dpdk_shared_libs = run_command(
   pkg_config, '--libs', 'libdpdk',
   env: pkg_config_env,
   check: true,
 ).stdout().strip().split()
+dpdk_plugin_libs = dpdk_is_static ? [] : dpdk_shared_libs
 pkg = import('pkgconfig')
 pkg.generate(
   name: 'bess-dev',

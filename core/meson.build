@@ -341,15 +341,18 @@ bess_route = static_library(
   install: true,
   install_dir: bess_archive_dir,
 )
-# Archives first, most dependent first; then bess-dev's flags and DPDK's
-# shared libraries, and what the EAL archive needs (process options).
+# Archives first, most dependent first; then DPDK's shared libraries (from
+# bess-dev, or here when bessd links DPDK statically and bess-dev carries
+# none), bess-dev's other flags, and what the EAL archive needs (process
+# options).
 pkg.generate(
   name: 'bess-dev-static',
   filebase: 'bess-dev-static',
   description: 'BESS route, flow index, classifier, keyed counters, dataplane and RCU archives for programs without bessd (experimental)',
   version: meson.project_version(),
   libraries: ['-L${libdir}/bess', '-lbess_route', '-lbess_flow', '-lbess_classifier',
-              '-lbess_stats', '-lbess_dataplane_core', '-lbess_eal', '-lbess_rcu', '-lbess_utils'],
+              '-lbess_stats', '-lbess_dataplane_core', '-lbess_eal', '-lbess_rcu', '-lbess_utils']
+             + (dpdk_is_static ? dpdk_shared_libs : []),
   requires: ['bess-dev', 'gflags'],
   requires_private: ['libpcap'],
   # A plugin must not link these: it would carry a second EAL and RCU state

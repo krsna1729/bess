@@ -121,11 +121,21 @@ builds reach a stage. Passing `-I<stage>/include/bess
 **ISA.** A plugin compiles for bessd's ISA (M21). `bess-dev` does not
 `Requires: libdpdk`, because pkg-config would append the `-march`/`-mrtm`
 DPDK was built with after bessd's and the last `-march` wins; it carries the
-DPDK compile flags bessd used (machine flags removed) and DPDK's shared-library
-link flags instead, so the DPDK prefix is the one bessd was built against.
+DPDK compile flags bessd used (machine flags removed) instead, so the DPDK
+prefix is the one bessd was built against.
 With `-Dcpu=native` "bessd's ISA" means the build machine's. bessd's `-Dtune`
 (`-mtune`) is not part of it: tuning changes no instruction a CPU must support,
 so `bess-dev` does not carry it and a plugin picks its own (D-127).
+
+**DPDK linkage.** A bessd that links DPDK's shared libraries gives `bess-dev`
+their link flags. A bessd with static DPDK (`-Ddpdk_link=static`, or
+`-Dstatic_binary=standalone` as the release ships) gives none: the plugin
+resolves DPDK from bessd, which exports the DPDK it contains. Such a plugin may
+use only the DPDK symbols that bessd links (`nm -D --defined-only bessd`); one
+it does not fails the plugin's `dlopen` with an undefined symbol. Do not add
+`libdpdk` to the plugin's link yourself: the second copy's constructors abort
+bessd at `dlopen` (`rte_panic`). The release's `release-verify` step checks the
+standalone plugins for both.
 
 **Logging.** Include `"utils/logging.h"`, never `<glog/logging.h>` directly. glog
 and protobuf's absl logging both define `LOG`/`CHECK`/`VLOG`; the header included
@@ -1097,7 +1107,7 @@ nor a packet's parse, length or exclusive ownership.
    Loads all `.so` modules found in the directory before starting listening for RPCs.
 2. **Runtime CLI command**:
    `bessctl plugin import /path/to/my_module.so`
-3. **Symbol resolution**: `bessd` is linked with `-rdynamic` (`export_dynamic: true` in Meson). Symbols defined in `libbess_framework`, `libbess_execution`, `libbess_eal`, and `libdpdk` are exported, allowing loaded modules to resolve runtime methods without duplicating engine code.
+3. **Symbol resolution**: `bessd` is linked with `-rdynamic` (`export_dynamic: true` in Meson). Symbols defined in `libbess_framework`, `libbess_execution`, `libbess_eal`, and, when bessd links DPDK statically, DPDK are exported, allowing loaded modules to resolve runtime methods without duplicating engine code (see **DPDK linkage** above).
    A plugin never links the static archives of section 6: `bessd` already
    provides those symbols, and a second copy in the plugin would have state of
    its own (the EAL's, the RCU domain's).
@@ -1118,7 +1128,7 @@ itself never does:
 ```sh
 pkg-config --libs bess-dev-static
 # -L${libdir}/bess -lbess_route -lbess_flow -lbess_classifier -lbess_stats -lbess_dataplane_core -lbess_eal -lbess_rcu -lbess_utils
-# then bess-dev's flags (DPDK's shared libraries, glog, protobuf) and gflags
+# then DPDK's shared libraries (from bess-dev, or from bess-dev-static itself when bessd links DPDK statically), glog, protobuf and gflags
 ```
 
 A program (no `bessd`, no `Module`, no framework) owns an

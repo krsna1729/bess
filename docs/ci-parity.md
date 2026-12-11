@@ -191,7 +191,10 @@ same script (`env/install-deps.sh`). The container is limited to 8 CPUs and
   This script does not build it. It uses gcc-14, the same compiler as the
   `gcc` lane. A push to `develop` or `master` signs and checks the packages
   and uploads Actions artifacts without publishing. A `v*` tag also runs
-  `publish-release` after both architectures finish.
+  `publish-release` after both architectures finish. Its `release-verify`
+  step also stages the install and builds the standalone plugins from the
+  staged `bess-dev`: each must need no `librte_*` and import only DPDK
+  symbols the static bessd exports (plugin-api.md, DPDK linkage).
 
 ## First release and Python index publishing
 
