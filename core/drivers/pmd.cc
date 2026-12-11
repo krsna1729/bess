@@ -883,7 +883,7 @@ void PMDPort::DeInit() {
 
     if (dev_info.device) {
       const rte_bus *bus = rte_bus_find_by_device(dev_info.device);
-      if (rte_eth_dev_get_name_by_port(dpdk_port_id_, name) == 0) {
+      if (rte_eth_dev_get_name_by_port(dpdk_port_id_, name, sizeof(name)) == 0) {
         rte_eth_dev_close(dpdk_port_id_);
         ret = rte_eal_hotplug_remove(rte_bus_name(bus), name);
         if (ret < 0) {
