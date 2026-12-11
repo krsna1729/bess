@@ -4,16 +4,20 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <vector>
+
 #include <rte_errno.h>
 #include <rte_eal.h>
+#include <rte_malloc.h>
 #include <rte_mempool.h>
 #include <rte_memzone.h>
-#include <rte_vfio.h>
 
 #include "dpdk.h"
 #include "framework/memory_scope.h"
@@ -40,12 +44,75 @@ void FreeMemzone(rte_mempool_memhdr *, void *mz) {
   rte_memzone_free(static_cast<const rte_memzone *>(mz));
 }
 
-// A normal-page part mapped into the VFIO container (D-206).
-void UnmapDma(rte_mempool_memhdr *memhdr, void *opaque) {
-  const auto va = reinterpret_cast<uint64_t>(memhdr->addr);
-  rte_vfio_container_dma_unmap(RTE_VFIO_DEFAULT_CONTAINER_FD, va, va,
-                               memhdr->len);
-  DoMunmap(memhdr, opaque);
+// A pool's normal-page part (D-206), mapped into the VFIO container when it
+// can be. DPDK 26.11 made rte_vfio_* internal; what DPDK maps into the
+// container by itself is heap memory with an IOVA, so the part is memory of
+// an external heap of its own ("bess-pool-<n>"), added with IOVA = VA: DPDK
+// announces it and the container maps it (or maps it when the first device
+// attaches, walking heap memsegs), and unmaps it when it is removed. The
+// part is allocated from that heap, so the heap's element headers, which
+// live in the memory itself, survive until the removal. The memsegs are
+// 2 MiB, like hugepage ones: the container maps each memseg separately, and
+// VFIO type1 allows 65535 mappings a container (dma_entry_limit), 256 MiB
+// of 4 KiB pages. Best effort: heaps (RTE_MAX_HEAPS) and memseg lists are
+// few, and at most one part a pool, one pool a socket, takes one of each.
+constexpr size_t kDmaPage = 2 * kMB;
+
+struct NormalPart {
+  char *base;   // the mapping: kDmaPage of heap headers, then the part
+  size_t len;
+  char *part;   // where the pool's objects are, `len - kDmaPage` long
+  char heap[32];  // DPDK's heap names (RTE_HEAP_NAME_MAX_LEN); "" if unmapped
+};
+
+// Moves the part into a heap of its own; false leaves it unmapped.
+bool MapForDma(NormalPart &p, size_t align) {
+  static std::atomic<unsigned> next{0};
+  snprintf(p.heap, sizeof(p.heap), "bess-pool-%u",
+           next.fetch_add(1, std::memory_order_relaxed));
+  if (rte_malloc_heap_create(p.heap) == 0) {
+    std::vector<rte_iova_t> iovas(p.len / kDmaPage);
+    for (size_t i = 0; i < iovas.size(); i++) {
+      iovas[i] = reinterpret_cast<uintptr_t>(p.base) + i * kDmaPage;
+    }
+    // DPDK zeroes the memory as it adds it, so all of it is resident.
+    if (rte_malloc_heap_memory_add(p.heap, p.base, p.len, iovas.data(),
+                                   static_cast<unsigned>(iovas.size()),
+                                   kDmaPage) == 0) {
+      // The heap's one free element ends where the part does, and the part
+      // is aligned, so the allocation is the part.
+      void *block =
+          rte_malloc_socket(nullptr, p.len - kDmaPage,
+                            static_cast<unsigned>(align),
+                            rte_malloc_heap_get_socket(p.heap));
+      if (block == p.part) {
+        return true;
+      }
+      rte_free(block);
+      rte_malloc_heap_memory_remove(p.heap, p.base, p.len);
+    }
+    rte_malloc_heap_destroy(p.heap);
+  }
+  p.heap[0] = '\0';
+  return false;
+}
+
+void FreeNormalPart(NormalPart *p) {
+  if (p->heap[0] != '\0') {
+    // The part goes back to the heap whole, so the removal (which unmaps
+    // it from the container) finds one free element.
+    rte_free(p->part);
+    rte_malloc_heap_memory_remove(p->heap, p->base, p->len);
+    rte_malloc_heap_destroy(p->heap);
+  }
+  if (munmap(p->base, p->len) < 0) {
+    PLOG(WARNING) << "munmap()";
+  }
+  delete p;
+}
+
+void FreeNormalPartChunk(rte_mempool_memhdr *, void *part) {
+  FreeNormalPart(static_cast<NormalPart *>(part));
 }
 
 }  // namespace
@@ -473,38 +540,37 @@ void DpdkPacketPool::PopulateNormalPages() {
   if (needed < 0) {
     return;
   }
-  const size_t page = static_cast<size_t>(getpagesize());
-  const size_t bytes = (static_cast<size_t>(needed) + page - 1) / page * page;
-  utils::AdmitNormalMemory(bytes);
-  const size_t start = std::max(page_size, page);
-  // Map a start page more than the part and trim it to a start-aligned
-  // `bytes` (untouched, so the extra never becomes resident).
-  void *raw = mmap(nullptr, bytes + start, PROT_READ | PROT_WRITE,
+  // The part is whole DMA pages on a start-aligned address, after a DMA
+  // page for the heap's headers (MapForDma).
+  const size_t bytes =
+      (static_cast<size_t>(needed) + kDmaPage - 1) / kDmaPage * kDmaPage;
+  const size_t len = kDmaPage + bytes;
+  utils::AdmitNormalMemory(len);
+  const size_t start = std::max(
+      {page_size, static_cast<size_t>(getpagesize()), kDmaPage});
+  // Map a start more than that and trim it so the part begins on one (the
+  // extra is untouched, so it never becomes resident).
+  void *raw = mmap(nullptr, len + start, PROT_READ | PROT_WRITE,
                    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   if (raw == MAP_FAILED) {
     PLOG(WARNING) << name_ << ": mmap() of the normal-page part";
     return;
   }
-  auto *addr = static_cast<char *>(raw) +
-               (start - reinterpret_cast<uintptr_t>(raw) % start) % start;
-  auto *raw_end = static_cast<char *>(raw) + bytes + start;
-  if (addr != raw) {
-    munmap(raw, static_cast<size_t>(addr - static_cast<char *>(raw)));
+  auto *addr = static_cast<char *>(raw) + kDmaPage;
+  addr += (start - reinterpret_cast<uintptr_t>(addr) % start) % start;
+  auto *base = addr - kDmaPage;
+  auto *raw_end = static_cast<char *>(raw) + len + start;
+  if (base != raw) {
+    munmap(raw, static_cast<size_t>(base - static_cast<char *>(raw)));
   }
-  if (addr + bytes != raw_end) {
-    munmap(addr + bytes, static_cast<size_t>(raw_end - (addr + bytes)));
+  if (base + len != raw_end) {
+    munmap(base + len, static_cast<size_t>(raw_end - (base + len)));
   }
-  const auto va = reinterpret_cast<uint64_t>(addr);
-  const bool dma_mapped = rte_vfio_container_dma_map(
-                              RTE_VFIO_DEFAULT_CONTAINER_FD, va, va, bytes) == 0;
-  if (rte_mempool_populate_iova(pool_, addr, va, bytes,
-                                dma_mapped ? UnmapDma : DoMunmap,
-                                nullptr) <= 0) {
-    if (dma_mapped) {
-      rte_vfio_container_dma_unmap(RTE_VFIO_DEFAULT_CONTAINER_FD, va, va,
-                                   bytes);
-    }
-    munmap(addr, bytes);
+  auto *p = new NormalPart{base, len, addr, {}};
+  MapForDma(*p, start);
+  if (rte_mempool_populate_iova(pool_, addr, reinterpret_cast<uint64_t>(addr),
+                                bytes, FreeNormalPartChunk, p) <= 0) {
+    FreeNormalPart(p);
     return;
   }
   utils::NotePlacement(bytes, utils::TableBacking::kNormal);
