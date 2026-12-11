@@ -82,12 +82,12 @@
 //     time. A producer pinned against a saturated consumer shows up here
 //     before it shows up in throughput.
 //   - prod_cache / cons_cache: mean default-cache occupancy (objects) of
-//     each worker at epoch boundaries, read from the public
-//     `struct rte_mempool`'s local_cache[]. This is the cache-imbalance
+//     each worker at epoch boundaries, read from DPDK's default caches
+//     (rte_mempool_default_cache). This is the cache-imbalance
 //     signal: a producer that keeps draining its cache and a consumer that
 //     keeps filling one is exactly the cross-worker failure mode a large
 //     per-lcore cache can create. Note rte_mempool_avail_count() *includes*
-//     cache contents (DPDK 25.11 adds every local_cache[].len to the backend
+//     cache contents (DPDK adds every default cache's len to the backend
 //     count), so availability alone can never show this split.
 //   - cache_len (local family): same reading for the single-thread case --
 //     how much the alloc/free loop parks in its own cache.
@@ -463,18 +463,19 @@ void CheckCacheInPlay(rte_mempool *mp, unsigned cache_size) {
       << ", lcore_mode=" << LcoreModeName(g_lcore_mode) << ")";
 }
 
-// DPDK's per-lcore default cache occupancy, read out of the public
-// `struct rte_mempool` (local_cache[] -> len). It is reported separately
+// DPDK's per-lcore default cache occupancy (rte_mempool_default_cache ->
+// len; since DPDK 26.11 a cache's objs[] is flexible, so the caches are
+// sizeof_cache_per_lcore apart, not an array). It is reported separately
 // from rte_mempool_avail_count() on purpose: avail_count *folds the default
-// caches into its count* (verified in DPDK 25.11, rte_mempool.c: it adds
-// every mp->local_cache[lcore].len to the backend count), so it says
-// nothing about the cache-versus-ring split -- which is the interesting
-// quantity for a cross-worker workload. 0 whenever no cache is in play.
+// caches into its count* (rte_mempool.c adds every default cache's len to
+// the backend count), so it says nothing about the cache-versus-ring split
+// -- which is the interesting quantity for a cross-worker workload. 0
+// whenever no cache is in play.
 uint64_t CacheLen(rte_mempool *mp, unsigned lcore_id) {
   if (mp->cache_size == 0 || lcore_id == static_cast<unsigned>(LCORE_ID_ANY)) {
     return 0;
   }
-  return mp->local_cache[lcore_id].len;
+  return rte_mempool_default_cache(mp, lcore_id)->len;
 }
 
 rte_ring *CreateRing() {
