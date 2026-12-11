@@ -15308,6 +15308,51 @@ BESS (release notes, API changes section, and the sources):
 - The live, bessctl and sdk suites: 18 of 18 (`live_conformance` with `BESS_SKIP_GO=1`: no Go toolchain here).
   `bessd` links `librte_eal.so.27`.
 - `check_link_graph.py --build-dir` (22 libraries, 68 edges, no violations), `check_includes.py`, `check_limits.py`.
+- `PMDPortRssTest.MultiQueueDeviceWithoutRssStarts` (a 2x2-queue `net_ring`): errno 22 from `rte_eth_dev_configure`
+  before the RSS change, passes after; `drivers_pmd_test` 25 of 25.
+- **Performance, 25.11.3 -> 26.11** (MODERNIZATION.md's version discipline). A: develop `ff89bae6` on 25.11.3 with its
+  five patches; B: this branch on 26.11; both `-Dbuildtype=release -Dcpu=x86-64-v3`, GCC 16.2.1, shared DPDK built
+  alike (`bootstrap_dpdk.py --cpu x86-64-v3 --profile bess`). B also carries this branch's BESS changes (the copy
+  and RSS ones are off these paths). Primary evidence: user-space instructions per iteration on a P-core (CPU 6),
+  `perf stat -e cpu_core/instructions/u` over two fixed iteration counts, the difference over the extra iterations
+  (start-up cancels):
+
+  | benchmark | A | B | B/A |
+  |---|---|---|---|
+  | `BM_PacketAllocFree` | 95.0 | 99.0 | 1.042 |
+  | `BM_PacketAllocFreeBulk` (32) | 745.8 | 759.7 | 1.019 |
+  | `BM_EnsureWritableSharedCow/bytes:256` | 1001.0 | 990.0 | 0.989 |
+  | `BM_PmdNullTx` /1, /32 | 675.0, 2232.2 | 650.1, 2122.2 | 0.963, 0.951 |
+  | `BM_PmdNullTxEndToEnd` /1, /32 | 326.0, 1906.1 | 294.7, 1768.6 | 0.904, 0.928 |
+  | `BM_PmdRingRoundTrip` /1, /32 | 790.0, 1836.1 | 764.2, 1806.6 | 0.967, 0.984 |
+  | `BM_PmdRingRoundTripEndToEnd` /1, /32 | 447.5, 1503.5 | 399.6, 1437.6 | 0.893, 0.956 |
+  | `BM_MempoolLocal/ring_mp_mc` cache 0, batch 1 / 32 | 249.9, 1554.2 | 250.0, 1525.0 | 1.001, 0.981 |
+  | `BM_MempoolLocal/ring_mp_mc` cache 512, batch 1 / 32 | 178.0, 1327.1 | 161.0, 1271.9 | 0.905, 0.958 |
+  | `BM_LookupRouteTable/1024/0` | 710.5 | 706.0 | 0.994 |
+  | `BM_LookupRouter` /1024, /65536 | 1312.4, 1416.8 | 1313.6, 1400.6 | 1.001, 0.989 |
+  | `BM_LookupRouterFib` /1024, /65536 | 1432.5, 1487.1 | 1407.9, 1490.8 | 0.983, 1.003 |
+  | `BM_UpdateInPlace/1024`, `BM_UpdateInPlaceFib/1024` | 11070.9, 5500.7 | 10917.3, 5446.8 | 0.986, 0.990 |
+
+  Not counted: the two-thread benchmarks (`ring_bench`, `BM_MempoolPipeline`: a spinning peer's instructions are
+  in the count) and `BM_NextHopUpdate` (two counts disagreed by 0.67-1.05x: its work per iteration varies).
+  The one increase, `BM_PacketAllocFree` +4, is the free side: BESS's compiled copy of the inline
+  `rte_pktmbuf_free` now saves five callee-saved registers and the frame pointer and realigns the stack to 32 bytes
+  (`and $-32, %rsp`) on every call, about +9 instructions, because the put path's new flush (`f5e1310f16`: flush
+  `size / 2` and `rte_memcpy` the upper half down; 67 AVX moves in that copy, none in 25.11's) is inlined into it;
+  the flush itself never runs in this loop. (`BM_PacketAllocFreeBulk`'s +14 per 32 packets is not analysed.) The alloc side lost about 4 (`b815acfdfc`: the cache address check is an `__rte_assume`, the cache found
+  through `local_cache` and `sizeof_cache_per_lcore`). Not a BESS misuse; nothing changed for it.
+  Timing, `tools/ab_bench.py` ABBA, 12 runs a side, 0.3 s, `taskset -c 6` (two-thread ones `-c 4,6`), B/A paired
+  median (min..max), pairs B faster. **Loaded host (load 6-10, `--allow-busy`), the +/-3% band is not reliable;
+  time-only regressions with flat or lower instruction counts are not treated as regressions:**
+  `BM_PacketAllocFree` 1.062 (0.87..1.51) 3/12; `BM_PacketAllocFreeBulk` 1.105 (0.49..3.03) 4/12;
+  `BM_EnsureWritableSharedCow/bytes:256` 1.126 (0.88..2.08) 1/12; `BM_PmdNullTx` /1 1.029, /32 1.007;
+  `BM_PmdNullTxEndToEnd` /1 0.962 11/12, /32 1.211 (0.63..3.57) 1/12; `BM_PmdRingRoundTrip` /1 1.026, /32 0.931 9/12;
+  `BM_PmdRingRoundTripEndToEnd` /1 0.927 10/12, /32 0.905 9/12; `BM_RingRte{Mpsc,RtsSc,HtsSc}/1` 1.372, 1.063,
+  1.068 (min 0.54-0.57, no clear difference); `BM_MempoolLocal/ring_mp_mc` cache 0 batch 1 1.110 (0.97..1.17) 2/12,
+  cache 512 batch 1 0.893 12/12, cache 0 batch 32 0.970 9/12, cache 512 batch 32 1.004;
+  `BM_MempoolPipeline/ring_mp_mc` (cross-worker alloc/free) cache 0/512 x batch 1/32: 0.968, 0.883, 0.892, 0.930
+  (no clear difference); route: `BM_LookupRouter/65536` 1.062 (0.12..4.47) 3/12, the rest 0.92-1.06, no clear
+  difference.
 - Not verified here: a VFIO device mapping the part (this host has no device on `vfio-pci`), arm64, a static release
   build.
 
