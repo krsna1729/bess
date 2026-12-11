@@ -15231,8 +15231,8 @@ machine's standalone bessd links them shared; their static case is checked by CI
 **Status:** accepted (2026-12-11). Amends D-206 (how the normal-page part reaches the VFIO container), D-018
 (`BpfProgram::Repair` removed) and D-132's patch table (`0001`, `0002` removed, D-131).
 **Code:** `deps/dpdk.json`, `deps/dpdk-patches/`, `core/packet_pool.cc` and `packet_pool_test.cc`,
-`core/utils/bpf_program.cc`, `core/drivers/pmd.cc`, `core/packet.{h,cc}`, `core/packet_reshape.cc`, and the tests
-beside them.
+`core/utils/bpf_program.cc`, `core/drivers/pmd.cc` and `pmd_test.cc`, `core/packet.{h,cc}`,
+`core/packet_reshape.cc`, `core/mempool_bench.cc`, `tools/run_m0_baseline.py`, and the tests beside them.
 
 **Context.** The pin moves from 25.11.3 to 26.11.0 (tag `v26.11`, 2026-11-26), the next LTS. What changed under
 BESS (release notes, API changes section, and the sources):
@@ -15243,10 +15243,19 @@ BESS (release notes, API changes section, and the sources):
   fixed: the converter's index register (`2e2f0d720c`) and the x86 JIT's `jset #k` immediate (`c66c83e9d9`).
 - `rte_pktmbuf_copy` copies an empty packet (`8a75c9af63`; it returned NULL), and keeps the fresh mbuf's own
   `RTE_MBUF_F_EXTERNAL` (a pinned-buffer pool).
+- `rte_eth_dev_configure` refuses an RSS Rx mode with more than one Rx queue on a device whose
+  `flow_type_rss_offloads` is 0 (`bd77d52b53`, `-EINVAL`): vhost, `net_ring`, `af_packet` and `af_xdp`. BESS asked
+  for RSS whenever a port had more than one Rx queue, so such multi-queue ports (`bessctl/conf/port/vhost`) failed.
+- A mempool's default caches are no longer an array (`objs[]` is flexible; they are `sizeof_cache_per_lcore`
+  apart), and the cache fills to its size and flushes half, a bulk put above half the size bypassing it
+  (`7dbec9e69c`, `f5e1310f16`, `b815acfdfc`).
 - `cd9aeda9c4` and `3add793a84` (patches `0001`, `0002`, `Accepted`) are in 26.11; `0003`-`0005` apply unchanged.
 
 **Decision.**
 - **Pin 26.11** (`deps/dpdk.json`), carrying `0003`-`0005`.
+- **RSS only on a device that has it**: a port asks for `RTE_ETH_MQ_RX_RSS` when it has more than one Rx queue and
+  the device's `flow_type_rss_offloads` is not 0, else `RTE_ETH_MQ_RX_NONE` (each queue receives what the device
+  puts on it). `mempool_bench` reads a default cache with `rte_mempool_default_cache`.
 - **The normal-page part is memory of an external heap of its own** (`bess-pool-<n>`): the mapping holds one 2 MiB
   page for the heap's headers, then the part, whole 2 MiB pages on an address aligned to the pool's page size. The
   heap gets it with IOVA = VA in 2 MiB memsegs, and the part is one `rte_malloc_socket` allocation from that heap,
@@ -15269,7 +15278,7 @@ BESS (release notes, API changes section, and the sources):
     at 256 MiB, and past that the first device attach fails ("DMA remapping failed"). 2 MiB, as for hugepages, gives
     128 GiB. The cost is the part rounded up to 2 MiB plus a 2 MiB header page, admitted with it.
   - Limits: a part takes one heap (`RTE_MAX_HEAPS` 32, shared with the sockets' and `bess-normal`) and one memseg
-    list (`RTE_MAX_MEMSEG_LISTS` 128); a pool has at most one part, and BESS makes one pool per socket
+    list (`RTE_MAX_MEMSEG_LISTS` 128); a pool has at most one part, and BESS makes one pool, on the memory node
     (`CreateDefaultPools`).
   - Cost: DPDK zeroes the memory as it adds it, under the EAL memory lock (`malloc_heap.c:1299`, about 0.6 s per
     GiB, limits.md), so the whole part is resident from creation; admission already counted it, and with a container
@@ -15279,8 +15288,9 @@ BESS (release notes, API changes section, and the sources):
     and the container's attach-time walk skips non-heap external memory. No public VFIO call remains in 26.11.
 - **`BpfProgram` loads the converted program as it is**: the repair pass is gone with the bugs.
 - **An empty packet's copy is an empty packet** (`PacketCopy`, `PacketCopyWithMetadata`, the bulk copy): DPDK's,
-  so nullptr means allocation failure only. Replicate and a Bridge flood now send copies of an empty packet, as of
-  any other; `ReplaceWithCopy` (packet reshape) lost its empty-packet branch. The bulk copy adds the source's
+  so nullptr means allocation failure only. Replicate now sends copies of an empty packet, as of any other (a
+  Bridge drops a frame shorter than an Ethernet header before it floods); `ReplaceWithCopy` (packet reshape) lost
+  its empty-packet branch. The bulk copy adds the source's
   `ol_flags` to the fresh mbuf's, as `rte_pktmbuf_copy` now does.
 
 **Evidence.** Local, `debugoptimized` `-Dcpu=x86-64-v3` build, shared DPDK 26.11 (`install-ci-gcc`), GCC 16.2.1:

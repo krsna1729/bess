@@ -55,7 +55,8 @@ void FreeMemzone(rte_mempool_memhdr *, void *mz) {
 // 2 MiB, like hugepage ones: the container maps each memseg separately, and
 // VFIO type1 allows 65535 mappings a container (dma_entry_limit), 256 MiB
 // of 4 KiB pages. Best effort: heaps (RTE_MAX_HEAPS) and memseg lists are
-// few, and at most one part a pool, one pool a socket, takes one of each.
+// few, and a pool has at most one part (CreateDefaultPools makes one pool,
+// on the memory node), which takes one of each.
 constexpr size_t kDmaPage = 2 * kMB;
 
 struct NormalPart {
