@@ -73,8 +73,8 @@ TEST(ReplicateTest, TheOriginalLeavesOnTheFirstConfiguredGate) {
 }
 
 // One burst of every kind of packet keeps its order on every gate: one
-// segment, a chain, a clone. An empty packet has no copy (rte_pktmbuf_copy
-// makes none); the original still leaves on the first gate.
+// segment, a chain, a clone, an empty packet (copied as an empty packet
+// since DPDK 26.11); the original leaves on the first gate.
 TEST(ReplicateTest, AMixedBurstReachesEveryGateInOrder) {
   ModuleHarness h;
   Module *rep = h.Create("Replicate", Gates({0, 1, 2}));
@@ -94,11 +94,10 @@ TEST(ReplicateTest, AMixedBurstReachesEveryGateInOrder) {
   auto out = h.RunPackets(
       rep, 0, {MakePacket(a), MakePacket(b, 20), clone, MakePacket(Bytes()), MakePacket(a)},
       rep, {0, 1, 2});
-  const std::vector<Bytes> originals = {a, b, c, Bytes(), a};
-  const std::vector<Bytes> copies = {a, b, c, a};
-  EXPECT_EQ(originals, out[0]);
-  EXPECT_EQ(copies, out[1]);
-  EXPECT_EQ(copies, out[2]);
+  const std::vector<Bytes> sent = {a, b, c, Bytes(), a};
+  EXPECT_EQ(sent, out[0]);
+  EXPECT_EQ(sent, out[1]);
+  EXPECT_EQ(sent, out[2]);
   EXPECT_EQ(c, PacketBytes(original)) << "the clone's parent is untouched";
   bess::PacketFree(original);
 }

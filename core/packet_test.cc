@@ -385,8 +385,9 @@ TEST(PacketCopyBulkTest, LinearCopiesMatchPacketCopyWithMetadata) {
 
 // The packets the bulk cannot copy keep PacketCopyWithMetadata's copy in
 // their own slots, between bulk-copied ones: a chain (also first, so not
-// what picks the pool), an empty packet (no copy), another pool's packet,
-// and one too long for a fresh mbuf's headroom (a chain copy).
+// what picks the pool), another pool's packet, and one too long for a fresh
+// mbuf's headroom (a chain copy). An empty packet among them is bulk-copied
+// to the same empty packet PacketCopyWithMetadata makes.
 TEST(PacketCopyBulkTest, OtherPacketsKeepPacketCopyWithMetadata) {
   bess::PlainPacketPool pool(64);
   bess::PlainPacketPool other_pool(16);
@@ -401,7 +402,6 @@ TEST(PacketCopyBulkTest, OtherPacketsKeepPacketCopyWithMetadata) {
   bess::PacketRef(chain).metadata<uint32_t *>()[0] = 0xdeadbeef;
   bess::PacketHandle empty = MarkedPacket(&pool, 0, 9);
   ASSERT_NE(empty, nullptr);
-  ASSERT_EQ(bess::PacketCopyWithMetadata(empty), nullptr);
   const std::vector<bess::PacketHandle> srcs = {
       chain,
       MarkedPacket(&pool, 60, 10),
@@ -421,11 +421,10 @@ TEST(PacketCopyBulkTest, OtherPacketsKeepPacketCopyWithMetadata) {
     for (size_t k = 0; k < kCopies; k++) {
       SCOPED_TRACE(testing::Message() << "packet " << i << " copy " << k);
       bess::PacketHandle copy = dsts[i * kCopies + k];
-      if (srcs[i] == empty) {
-        EXPECT_EQ(copy, nullptr);
-        continue;
-      }
       ASSERT_NE(copy, nullptr);
+      if (srcs[i] == empty) {
+        EXPECT_EQ(copy->pkt_len, 0u);
+      }
       if (srcs[i] == srcs.back()) {
         EXPECT_EQ(srcs[i]->nb_segs, 1);
         EXPECT_EQ(copy->nb_segs, 2);
