@@ -240,7 +240,8 @@ dpdk_compile_dep = dpdk_dep.partial_dependency(compile_args: true, includes: tru
 # flags: a second copy in the plugin runs its registrations again (DPDK's
 # constructors panic at dlopen; a second protobuf runtime aborts).
 plugin_deps = [dpdk_is_static ? dpdk_compile_dep : dpdk_dep]
-foreach dep : [glog_dep, protobuf_dep, grpcpp_dep]
+plugin_deps += glog_is_static ? glog_dep.partial_dependency(compile_args: true, includes: true) : glog_dep
+foreach dep : [protobuf_dep, grpcpp_dep]
   plugin_deps += is_static_deps ? dep.partial_dependency(compile_args: true, includes: true) : dep
 endforeach
 low_level_compile_deps = [dpdk_compile_dep, glog_dep]
@@ -362,7 +363,7 @@ pkg.generate(
   libraries: ['-L${libdir}/bess', '-lbess_route', '-lbess_flow', '-lbess_classifier',
               '-lbess_stats', '-lbess_dataplane_core', '-lbess_eal', '-lbess_rcu', '-lbess_utils']
              + (dpdk_is_static ? dpdk_shared_libs : []),
-  requires: ['bess-dev', 'gflags'] + (is_static_deps ? plugin_runtime_pcs : []),
+  requires: ['bess-dev', 'gflags'] + plugin_static_pcs,
   requires_private: ['libpcap'],
   # A plugin must not link these: it would carry a second EAL and RCU state
   # (framework/plugin.h refuses to compile with this define).

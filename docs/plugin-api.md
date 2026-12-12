@@ -132,17 +132,18 @@ so `bess-dev` does not carry it and a plugin picks its own (D-127).
 resolves from bessd, which exports what it contains; `bess-dev` then carries
 that library's compile flags and no link flags. With static DPDK
 (`-Ddpdk_link=static`, or `-Dstatic_binary=standalone` as the release ships)
-that is DPDK; with static dependencies (`-Dstatic_binary=standalone`) also glog
-and protobuf, which `bess-dev` then no longer `Requires`. gflags stays shared
-and is not part of `bess-dev`. Against a shared-library bessd, `bess-dev` gives
-DPDK's link flags and requires glog and protobuf as usual.
+that is DPDK; in the standalone release build, it is also protobuf. The
+standalone daemon and its plugins share one glog library: Ubuntu's static
+glog cannot export its logging symbols from bessd. `bess-dev` still requires
+glog; gflags stays shared and is not part of `bess-dev`. Against a
+shared-library bessd, `bess-dev` gives DPDK's link flags and requires glog and
+protobuf as usual.
 
-Against a static bessd, a plugin may use only the symbols bessd contains
-(`nm -D --defined-only bessd`); any other fails the plugin's `dlopen` with an
-undefined symbol. Do not add `libdpdk`, `protobuf`, `libglog`, `grpc++` or absl to the
-plugin's link yourself: a second copy runs its registrations again, and bessd
-aborts (DPDK's constructors `rte_panic` at `dlopen`; a second protobuf runtime
-aborts). The release's `release-verify` step checks the standalone plugins for
+For libraries linked statically into bessd, plugins can only use symbols bessd
+exports (`nm -D --defined-only bessd`); missing symbols fail `dlopen`. Do not
+add copies of these libraries to the plugin's link: their registrations run
+again and can abort bessd (as with DPDK and protobuf). The release's
+`release-verify` step checks the standalone plugins for
 both.
 
 **Logging.** Include `"utils/logging.h"`, never `<glog/logging.h>` directly. glog
