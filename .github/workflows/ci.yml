@@ -32,9 +32,8 @@ permissions:
   contents: read
 
 env:
-  # The CPU floor is per architecture and comes from tools/ci_profile.py
-  # (x86_64: x86-64-v3, decision D-016; aarch64: armv8.2-a, M21). The first
-  # step of each job writes it to CPU and fails loudly if the runner lacks it.
+  # CPU targets come from tools/ci_profile.py: verification uses x86-64-v3,
+  # standalone releases use haswell, and both use armv8.2-a on arm64.
   AF_XDP: required
   FIFO_TEST_TIMEOUT: 200
 
@@ -391,8 +390,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve the CPU floor
-        run: echo "CPU=$(python3 tools/ci_profile.py cpu)" >> "$GITHUB_ENV"
+      - name: Resolve and check the release CPU target
+        run: |
+          echo "CPU=$(python3 tools/ci_profile.py release-cpu)" >> "$GITHUB_ENV"
+          python3 tools/ci_profile.py check-release-cpu
 
       - name: Install build dependencies
         run: |

@@ -147,6 +147,10 @@ CPU_FLOOR = {
     'x86_64': 'x86-64-v3',
     'aarch64': 'armv8.2-a',
 }
+# Official standalone daemons use GCC's Haswell target on x86_64, not the
+# verification floor. GCC 14 adds these features above x86-64-v3; HLE's
+# prefixes are safe without TSX, and GCC 14's Haswell target does not add AES.
+HASWELL_FEATURES = ('fsgsbase', 'pclmulqdq', 'rdrand', 'xsave', 'xsaveopt')
 # The /proc/cpuinfo features -march=armv8.2-a lets the compiler use.
 ARM64_FLOOR_FEATURES = ('fp', 'asimd', 'crc32', 'atomics', 'asimdrdm')
 # The architecture's base ISA, for the standalone client (D-136): it runs on an
@@ -204,6 +208,10 @@ def cpu_floor(arch):
     return CPU_FLOOR[arch]
 
 
+def release_cpu(arch):
+    return 'haswell' if arch == 'x86_64' else cpu_floor(arch)
+
+
 def meson_options(s):
     options = [
         f'-Dcpu={s.cpu}',
@@ -247,7 +255,8 @@ class Setup:
         if self.arch != host_arch() and not (args.dry_run or args.step == 'info'):
             raise SystemExit(f'--arch {self.arch} on a {host_arch()} machine: only '
                              '--dry-run and info can show another architecture')
-        self.cpu = cpu_floor(self.arch)
+        release = args.step == 'release' or args.step.startswith('release-')
+        self.cpu = release_cpu(self.arch) if release else cpu_floor(self.arch)
         self.arch_generic = args.arch_generic
         self.release_semantics = args.release_semantics
         self.sanitize = args.sanitize
@@ -274,6 +283,7 @@ class Setup:
                     'A diagnostic that exists in only one compiler version can '
                     'still differ from CI.')
             self.name = args.name or (f'ci-{family}' + ('-generic' if self.arch_generic else '')
+                                      + ('-standalone' if release else '')
                                       + ('-release' if self.release_semantics else '')
                                       + SANITIZERS.get(self.sanitize, ''))
         self.root = Path(args.root).resolve() if args.root else ROOT
@@ -790,10 +800,9 @@ def step_live_perf(s):
 EXTRA_STEPS = [('live-perf', step_live_perf), ('bench-build', step_bench_build)]
 
 
-# The release job (publish-release in ci.yml): a static standalone bessd built
-# with the same compiler as the gating gcc lane, the `full` DPDK profile, and
-# no benchmarks or sample plugin. It shares this script's compiler and CPU
-# authority; only the options below are release-specific. Not part of `all`.
+# The packaging job (package-release in ci.yml): a static standalone bessd
+# built with the gating gcc compiler, the release CPU target, and the `full`
+# DPDK profile. No benchmarks or sample plugin; not part of `all`.
 def release_meson_options(s):
     return [
         f'-Dcpu={s.cpu}',
@@ -1070,11 +1079,26 @@ def check_cpu(arch):
     print(f'this CPU supports the {arch} floor {cpu}')
 
 
+def check_release_cpu(arch):
+    check_cpu(arch)
+    if arch != 'x86_64':
+        return
+    flags = next((line.split(':', 1)[1].split()
+                  for line in Path('/proc/cpuinfo').read_text().splitlines()
+                  if line.startswith('flags')), [])
+    missing = [flag for flag in HASWELL_FEATURES if flag not in flags]
+    if missing:
+        prefix = '::error::' if os.environ.get('GITHUB_ACTIONS') == 'true' else ''
+        raise SystemExit(f'{prefix}this CPU lacks {", ".join(missing)}, which haswell needs')
+    print('this CPU supports the GCC 14 haswell release target')
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('step', choices=[n for n, _ in STEPS + RELEASE_STEPS + EXTRA_STEPS]
-                        + ['all', 'release', 'info', 'check-pins', 'check-cpu', 'cpu', 'lanes'])
+                        + ['all', 'release', 'info', 'check-pins', 'check-cpu',
+                           'check-release-cpu', 'cpu', 'release-cpu', 'lanes'])
     parser.add_argument('--compiler', choices=sorted(PINS))
     parser.add_argument('--cc')
     parser.add_argument('--cxx')
@@ -1111,6 +1135,12 @@ def main():
     if args.step == 'cpu':
         print(cpu_floor(args.arch or host_arch()))
         return 0
+    if args.step == 'release-cpu':
+        print(release_cpu(args.arch or host_arch()))
+        return 0
+    if args.step == 'check-release-cpu':
+        check_release_cpu(host_arch())
+        return 0
     if args.step == 'check-cpu':
         check_cpu(host_arch())
         return 0
@@ -1122,6 +1152,8 @@ def main():
         return 0
     if args.step == 'all' and not args.dry_run:
         s.tree_before = tree_state(s.root)
+    if args.step == 'release':
+        s.run([sys.executable, s.root / 'tools' / 'ci_profile.py', 'check-release-cpu'])
     groups = {'all': STEPS, 'release': RELEASE_STEPS}
     for name, function in STEPS + RELEASE_STEPS + EXTRA_STEPS:
         if args.step == name or name in [n for n, _ in groups.get(args.step, [])]:

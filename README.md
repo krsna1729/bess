@@ -10,7 +10,27 @@ BESS was created by Sangjin Han and is developed at the University of California
 
 Choose a tag on [GitHub Releases](https://github.com/krsna1729/bess/releases).
 If there is no tagged release yet, [build from source](#build-with-meson).
-The daemon needs x86-64-v3 (including AVX2) on amd64 or Armv8.2-A on arm64.
+Official Linux amd64 daemon packages, tarballs and images target GCC's
+`-march=haswell` (Haswell-class CPUs and compatible newer CPUs). The arm64
+daemon still requires Armv8.2-A. On amd64, check from the host or guest where
+the daemon will run, before starting it:
+
+```bash
+/lib64/ld-linux-x86-64.so.2 --help | grep -F 'x86-64-v3 (supported'
+awk -F: '/^flags[[:space:]]*:/ {
+    for (i = 1; i <= split($2, flags, " "); i++) have[flags[i]] = 1
+    n = split("fsgsbase pclmulqdq rdrand xsave xsaveopt", needed, " ")
+    for (i = 1; i <= n; i++)
+        if (!(needed[i] in have)) { print "Missing: " needed[i]; missing = 1 }
+    found = 1; exit
+} END { exit !found || missing }' /proc/cpuinfo
+```
+
+Both commands must succeed. The GCC 14 target does not require AES or TSX.
+If either check fails, [build from source for an older CPU](#older-amd64-cpus).
+The separate `bessctl-<tag>-linux-x86_64` download uses the base x86-64 ISA;
+the `bessctl` bundled with the daemon shares its CPU requirements.
+
 For this example, use a machine with at least two available CPUs on one
 NUMA node and no other BESS daemon on port 10514. No NIC binding, hugepage
 setup or Python installation is needed.
@@ -117,6 +137,25 @@ Before you change code, read [docs/engineering-guide.md](docs/engineering-guide.
 the packet-safety, layering, performance and change rules that review checks.
 DPDK is consumed through `pkg-config` and is dynamically linked by default.
 Use `-Ddpdk_link=static` only when a static DPDK link is intentional.
+
+### Older amd64 CPUs
+
+For an older host that supports x86-64-v2 (including SSE4.2), build both
+DPDK and BESS for `-march=x86-64-v2`. Install the source build prerequisites
+above first. Use a separate DPDK variant and build directory so the build
+never picks up a DPDK library compiled for a newer CPU:
+
+```bash
+tools/bootstrap_dpdk.py --af-xdp auto --cpu x86-64-v2 --variant x86-64-v2 --jobs 2
+export PKG_CONFIG_PATH="$(tools/bootstrap_dpdk.py --variant x86-64-v2 --print-pkg-config-path)${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+meson setup build/x86-64-v2 -Dcpu=x86-64-v2 -Daf_xdp=auto -Dbuildtype=release
+meson compile -C build/x86-64-v2 -j2 core/bessd bessctl/bessctl
+build/x86-64-v2/core/bessd --version
+```
+
+DPDK requires SSE4.2 on x86; this override is not for CPUs lacking it.
+
+### Verify the source build
 
 Useful Meson-native checks:
 

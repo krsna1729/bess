@@ -83,6 +83,18 @@ for it (`CPU_FLOOR`). `--arch` only shows another architecture's commands
   `develop` from `9b68a07f` to `459a18f4` with every pull request green. It
   is not a required check, because a pull request without C++ changes does
   not run it.
+- **Standalone packaging.** On Ubuntu 24.04, `package-release` uses GCC 14
+  and full DPDK. On amd64 the release profile passes `-Dcpu=haswell` to
+  BESS and `--cpu haswell` to `bootstrap_dpdk.py` (DPDK's
+  `-Dcpu_instruction_set=haswell`); both compile with `-march=haswell`.
+  `release-cpu` supplies the DPDK cache key's CPU target; `check-release-cpu`
+  verifies the runner before the build. Arm64 targets are unchanged. The
+  separate standalone `bessctl` uses the base ISA on both architectures.
+  To print the packaging build commands without compiling:
+
+  ```sh
+  tools/ci_profile.py release --cc gcc-14 --cxx g++-14 --name standalone --jobs 2 --dry-run
+  ```
 - **Which lanes gate.** `gcc`, `clang`, `clang-tsan` (TSan over
   `tools/sanitizers/tsan_tests.txt`), `clang-asan` (ASan and UBSan, and
   clang-tidy; required since its first fully green run, 5c409d37),
