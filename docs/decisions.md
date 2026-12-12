@@ -15206,12 +15206,13 @@ linked `dpdk_dep`, which in a static-DPDK build put all of DPDK into the plugin 
 
 **Decision.**
 - A library bessd links statically is resolved from bessd. `bess-dev` then carries its compile flags and no link
-  flags: DPDK's when `dpdk_is_static`; glog's and protobuf's (cflags instead of `Requires`) when `static_binary` is
-  not `none`. gflags, shared in a standalone bessd, is not part of `bess-dev`. In-tree plugins use `plugin_deps`,
-  the same rule for DPDK, glog, protobuf and gRPC.
+  flags: DPDK's when `dpdk_is_static`, protobuf's when `static_binary` is not `none`, and glog's only when
+  `fully_static` (which cannot load plugins). In a standalone build, bessd and its plugins use the same shared
+  glog because Ubuntu's glog archive hides the logging symbols. gflags stays shared and is not part of
+  `bess-dev`. In-tree plugins use `plugin_deps`, the same rule for DPDK, glog, protobuf and gRPC.
 - A plugin may use only the symbols such a bessd contains; any other fails its `dlopen` as undefined.
 - `bess-dev-static` (programs without bessd) carries what `bess-dev` leaves out: DPDK's shared link flags and
-  `Requires: libglog, protobuf`. It links as before.
+  `Requires` for any glog and protobuf omitted by `bess-dev`.
 - `release-verify` builds the standalone plugins from the staged release install and fails if one needs a shared
   `librte_*`, protobuf, absl, glog or gRPC library bessd does not load, or imports a symbol that neither bessd, the
   libraries bessd loads nor the plugin's own resolve.
@@ -15220,9 +15221,10 @@ linked `dpdk_dep`, which in a static-DPDK build put all of DPDK into the plugin 
 with DPDK's libdir on `LD_LIBRARY_PATH`: before, the standalone plugins (NEEDED `librte_mbuf`, `librte_mempool`,
 `librte_eal`) panic on `RTE_RING` and the static-linked `libsequential_update.so` on `VFIO_CDX_RESOURCE_LIST`;
 after, no `librte_*` NEEDED, 316 KB `libsequential_update.so` with no `rte_` definitions, and the seven standalone
-plugins and `libsequential_update.so` load. On a `-Dstatic_binary=standalone` build, `release-verify`'s check passes, and fails on the old plugins and on
-a library importing an undefined `rte_` symbol. On Arch, glog and protobuf have no static archives, so this
-machine's standalone bessd links them shared; their static case is checked by CI's release job only.
+plugins and `libsequential_update.so` load. The check fails on the old plugins and on a library importing an
+undefined `rte_` symbol. Arch has no static glog archive, so the original check passed there. Native release
+jobs on Ubuntu 24.04 failed on amd64 and arm64: the archive defines `LogMessage::stream()` and
+`LogMessageFatal`'s constructor and destructor with hidden visibility, so `-rdynamic` cannot export them.
 
 **Revisit when** a plugin needs a DPDK library bessd does not link, or bessd stops exporting its symbols.
 
