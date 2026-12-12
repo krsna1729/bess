@@ -4,13 +4,13 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <sys/mman.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <format>
 #include <vector>
 
 #include <rte_errno.h>
@@ -69,8 +69,9 @@ struct NormalPart {
 // Moves the part into a heap of its own; false leaves it unmapped.
 bool MapForDma(NormalPart &p, size_t align) {
   static std::atomic<unsigned> next{0};
-  snprintf(p.heap, sizeof(p.heap), "bess-pool-%u",
-           next.fetch_add(1, std::memory_order_relaxed));
+  *std::format_to_n(p.heap, sizeof(p.heap) - 1, "bess-pool-{}",
+                    next.fetch_add(1, std::memory_order_relaxed))
+       .out = '\0';
   if (rte_malloc_heap_create(p.heap) == 0) {
     std::vector<rte_iova_t> iovas(p.len / kDmaPage);
     for (size_t i = 0; i < iovas.size(); i++) {
