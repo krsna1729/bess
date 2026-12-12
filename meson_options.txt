@@ -40,7 +40,7 @@ option('static_binary',
        type: 'combo',
        choices: ['none', 'standalone', 'fully_static'],
        value: 'none',
-       description: 'Build standalone (all static dependencies + libstdc++) or fully static binary for release CI')
+       description: 'Build a standalone release (static DPDK and C++ runtime, shared libnuma) or request a fully static link')
 option('transaction_trace',
        type: 'boolean',
        value: false,
