@@ -1541,12 +1541,13 @@ class RteFib {
 };
 
 // D-130's reproducers for the defect in rte_fib's DIR24_8 update loop
-// (lib/fib/dir24_8.c, modify_fib(); DPDK 25.11.3 and upstream main as of
-// 2026-10, fixed by deps/dpdk-patches/0001). Changing a prefix walks the
-// routes it covers, moving a left edge past each. When the covered routes run
-// contiguously up to 255.255.255.255, stepping past the last one wraps the
-// edge to 0; unpatched, the "edge already there" branch does not check for
-// the wrap, and the final install_to_fib(0, 0) overwrites every tbl24 entry.
+// (lib/fib/dir24_8.c, modify_fib(); DPDK 25.11.3, fixed upstream in
+// cd9aeda9c4, in DPDK 26.11; carried as deps/dpdk-patches/0001 before).
+// Changing a prefix walks the routes it covers, moving a left edge past each.
+// When the covered routes run contiguously up to 255.255.255.255, stepping
+// past the last one wraps the edge to 0; unpatched, the "edge already there"
+// branch does not check for the wrap, and the final install_to_fib(0, 0)
+// overwrites every tbl24 entry.
 // Entry 34's "next hop matching no rule" at 512K routes, and its 64K churn
 // failure, were this.
 struct WrapCase {
@@ -1608,12 +1609,11 @@ uint64_t RunDefaultOverClassDE(int form) {
   return fib.Lookup(Ip(10, 1, 2, 3));
 }
 
-// The DPDK this tree builds must carry deps/dpdk-patches/0001 (D-130): the
-// rte_fib backend gives wrong answers without it.
+// The DPDK this tree builds must have the D-130 fix (upstream since 26.11):
+// the rte_fib backend gives wrong answers without it.
 TEST(RteFibTest, D130PatchIsInEffect) {
   constexpr const char *kMissing =
-      " -- rte_fib lacks the D-130 fix: build against a DPDK with "
-      "deps/dpdk-patches applied";
+      " -- rte_fib lacks the D-130 fix: build against DPDK 26.11 or later";
   const WrapCase add = RunWrapCase(false);
   EXPECT_EQ(1u, add.covered) << "add /31 over two /32s" << kMissing;
   EXPECT_EQ(7u, add.unrelated) << "add /31 over two /32s" << kMissing;

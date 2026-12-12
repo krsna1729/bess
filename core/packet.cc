@@ -68,17 +68,18 @@ PacketHandle PacketCopyWithMetadata(PacketHandle src) {
 namespace {
 
 // A packet PacketCopyBulkWithMetadata copies from the bulk allocation: one
-// segment with bytes (rte_pktmbuf_copy copies no empty packet), from `pool`.
+// segment, from `pool`.
 bool CopiesFromBulk(PacketHandle src, const rte_mempool *pool) {
-  return src->nb_segs == 1 && src->pkt_len != 0 && src->pool == pool;
+  return src->nb_segs == 1 && src->pool == pool;
 }
 
 // rte_pktmbuf_copy of a one-segment `src` into `dst`, fresh from
 // rte_pktmbuf_alloc_bulk (rte_pktmbuf_alloc's reset), plus the metadata:
-// the header fields __rte_pktmbuf_copy_hdr copies, ol_flags without the
-// indirect and external bits, and the bytes at dst's default headroom. A
-// packet longer than that room gets PacketCopyWithMetadata's chain instead,
-// and `dst` is freed.
+// the header fields __rte_pktmbuf_copy_hdr copies, src's ol_flags without
+// the indirect and external bits added to dst's own (a pinned-buffer pool's
+// external bit), and the bytes at dst's default headroom. A packet longer
+// than that room gets PacketCopyWithMetadata's chain instead, and `dst` is
+// freed.
 PacketHandle CopyLinearInto(PacketHandle src, PacketHandle dst) {
   const uint32_t len = src->pkt_len;
   if (unlikely(len > rte_pktmbuf_tailroom(dst))) {
@@ -86,7 +87,7 @@ PacketHandle CopyLinearInto(PacketHandle src, PacketHandle dst) {
     return PacketCopyWithMetadata(src);
   }
   __rte_pktmbuf_copy_hdr(dst, src);
-  dst->ol_flags = src->ol_flags & ~(RTE_MBUF_F_INDIRECT | RTE_MBUF_F_EXTERNAL);
+  dst->ol_flags |= src->ol_flags & ~(RTE_MBUF_F_INDIRECT | RTE_MBUF_F_EXTERNAL);
   utils::CopyInlined(rte_pktmbuf_mtod(dst, void *),
                      rte_pktmbuf_mtod(src, const void *), len);
   dst->data_len = static_cast<uint16_t>(len);

@@ -6,7 +6,7 @@
 **Baseline date:** 2026-10-01  
 **Status:** implementation roadmap / architecture contract  
 **Language baseline:** C++23  
-**Primary dataplane substrate:** DPDK 25.11.x  
+**Primary dataplane substrate:** DPDK 26.11.x  
 **Build system:** Meson/Ninja
 
 ---

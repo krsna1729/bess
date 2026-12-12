@@ -84,20 +84,10 @@ namespace {
 
 // Replaces `packet` with a direct, exclusive copy of the whole packet,
 // the BESS private area included, and frees the original reference. On
-// failure `packet` is unchanged. rte_pktmbuf_copy copies no packet of
-// length 0, so the copy of an empty packet is a new empty mbuf with the
-// head's metadata.
+// failure `packet` is unchanged.
 std::expected<void, ReshapeError> ReplaceWithCopy(
     ::bess::PacketHandle &packet) noexcept {
-  ::bess::PacketHandle replacement = nullptr;
-  if (packet->pkt_len == 0) {
-    replacement = rte_pktmbuf_alloc(packet->pool);
-    if (replacement != nullptr) {
-      CopyPacketHeadMetadata(replacement, packet);
-    }
-  } else {
-    replacement = ::bess::PacketCopy(packet);
-  }
+  ::bess::PacketHandle replacement = ::bess::PacketCopy(packet);
   if (replacement == nullptr) {
     return std::unexpected(ReshapeError::kAllocationFailed);
   }

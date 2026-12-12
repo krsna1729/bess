@@ -134,7 +134,7 @@ def run_current_only(args):
         for name, reason in missing.items():
             print(f"SKIP {name}: {reason}", file=sys.stderr)
 
-    env = {'LD_LIBRARY_PATH': '/home/krsna1729/Projects/bess/deps/dpdk-25.11.3/install/lib'}
+    env = {'LD_LIBRARY_PATH': '/home/krsna1729/Projects/bess/deps/dpdk-26.11/install/lib'}
     targets = {
         'current_v3': {
             'label': 'Current (x86-64-v3)',
@@ -295,12 +295,12 @@ def main():
         'current_v3': {
             'label': 'Current (x86-64-v3)',
             'binary': f"/home/krsna1729/Projects/bess/build/perf-release/core/{cfg['c_bin']}",
-            'env': {'LD_LIBRARY_PATH': '/home/krsna1729/Projects/bess/deps/dpdk-25.11.3/install/lib'}
+            'env': {'LD_LIBRARY_PATH': '/home/krsna1729/Projects/bess/deps/dpdk-26.11/install/lib'}
         },
         'current_nat': {
             'label': 'Current (native)',
             'binary': f"/home/krsna1729/Projects/bess/build/perf-release-native/core/{cfg['c_bin']}",
-            'env': {'LD_LIBRARY_PATH': '/home/krsna1729/Projects/bess/deps/dpdk-25.11.3/install/lib'}
+            'env': {'LD_LIBRARY_PATH': '/home/krsna1729/Projects/bess/deps/dpdk-26.11/install/lib'}
         }
     }
     # The baseline trees are build output that lives outside the repo: say so

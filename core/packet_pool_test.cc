@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <rte_malloc.h>
+#include <rte_memory.h>
 
 #include <optional>
 #include <string>
@@ -79,8 +80,22 @@ void ExpectEveryPacketUsable(PacketPool &pool) {
   }
 }
 
+// External 2 MiB memseg lists: the normal-page part's heap, which maps it
+// for DMA (D-206), while the pool holds it.
+int DmaHeapLists() {
+  int n = 0;
+  rte_memseg_list_walk(
+      [](const rte_memseg_list *msl, void *arg) {
+        *static_cast<int *>(arg) += msl->external && msl->page_sz == 2 * kMB;
+        return 0;
+      },
+      &n);
+  return n;
+}
+
 TEST(PacketPoolTest, OverflowsToNormalPagesWhenHugepagesRunOut) {
   NativeAsHugepages backing{utils::MemoryPolicy{}};
+  const int lists = DmaHeapLists();
   std::optional<DpdkPacketPool> pool;
   {
     FillNativeHeap full(8 * kMB);
@@ -93,8 +108,10 @@ TEST(PacketPoolTest, OverflowsToNormalPagesWhenHugepagesRunOut) {
   EXPECT_GT(row->normal_bytes, 0u);
   EXPECT_EQ(row->glibc_bytes, 0u);
   ExpectEveryPacketUsable(*pool);
+  EXPECT_EQ(DmaHeapLists(), lists + 1);
   pool.reset();
   EXPECT_FALSE(PoolRow());
+  EXPECT_EQ(DmaHeapLists(), lists);
 }
 
 TEST(PacketPoolTest, WithNormalPagesForbiddenThePoolIsSmaller) {

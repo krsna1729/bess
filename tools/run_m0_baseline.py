@@ -13,8 +13,10 @@ One command (builds, measures every group under CPU isolation, summarizes):
 
 Layout: A is the detached worktree ../base at f4fdab03 (override: M0_BASE), B is
 this checkout; both have build/perf-release configured with the same compiler, -O3
-(buildtype=release), -Dcpu=x86-64-v3 and the same DPDK install (the main
-checkout's; override: M0_DPDK_PKGCONFIG; the lock: M0_LOCK). `measure`
+(buildtype=release) and -Dcpu=x86-64-v3, each against the main checkout's DPDK
+install it builds with: A against 25.11.3 (override: M0_DPDK_PKGCONFIG_A), B
+against the pin in deps/dpdk.json (override: M0_DPDK_PKGCONFIG), so B vs A
+includes the DPDK bump (D-218); the lock: M0_LOCK. `measure`
 refuses to start unless A is at f4fdab03, every
 compared benchmark source is byte-identical apart from D-059's logging include
 (route_bench.cc is the one documented API-adapted exception;
@@ -48,7 +50,14 @@ MAIN = Path(subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=
 BASE = Path(os.environ.get("M0_BASE", ROOT.parent / "base"))
 REV_A = "f4fdab03c10f9f0b39147a59230d2a678e6050a8"
 LOCK = os.environ.get("M0_LOCK", str(MAIN / ".scratch/build.lock"))
-PKG = os.environ.get("M0_DPDK_PKGCONFIG", str(MAIN / "deps/dpdk-25.11.3/install/lib/pkgconfig"))
+# A (f4fdab03) builds only against DPDK 25.11.3; B builds against the pin.
+PKG = {
+    BASE: os.environ.get("M0_DPDK_PKGCONFIG_A",
+                         str(MAIN / "deps/dpdk-25.11.3/install/lib/pkgconfig")),
+    ROOT: os.environ.get("M0_DPDK_PKGCONFIG", str(
+        MAIN / "deps" / json.loads((ROOT / "deps/dpdk.json").read_text())["directory"]
+        / "install/lib/pkgconfig")),
+}
 BUILD = "build/perf-release"
 SLOT_SOURCE = ROOT / "tools/m0_slot_table_bench.cc"
 SLOT_TARGET = "m0_slot_table_bench"
@@ -277,9 +286,10 @@ def metadata(cpus):
         "cpu_state": per_cpu,
         "no_turbo": read("/sys/devices/system/cpu/intel_pstate/no_turbo"),
         "isolation": own_cpuset(),
-        "dpdk_pkg_config": PKG,
-        "dpdk_version": run(["env", f"PKG_CONFIG_PATH={PKG}", "pkg-config", "--modversion",
-                             "libdpdk"]).strip(),
+        "dpdk_pkg_config": {"A": PKG[BASE], "B": PKG[ROOT]},
+        "dpdk_version": {side: run(["env", f"PKG_CONFIG_PATH={PKG[root]}", "pkg-config",
+                                    "--modversion", "libdpdk"]).strip()
+                         for side, root in (("A", BASE), ("B", ROOT))},
         "meson_options": "buildtype=release (-O3), cpu=x86-64-v3",
     }
 
@@ -290,7 +300,7 @@ def cmd_build(o):
     for root in (BASE, ROOT):
         if not (root / BUILD).exists():
             run(["meson", "setup", root / BUILD, root, "-Dbuildtype=release",
-                 "-Dcpu=x86-64-v3", f"-Dpkg_config_path={PKG}"], env={**os.environ, "CC": "gcc",
+                 "-Dcpu=x86-64-v3", f"-Dpkg_config_path={PKG[root]}"], env={**os.environ, "CC": "gcc",
                                                                        "CXX": "g++"})
         print(run(["ninja", "-C", root / BUILD, f"-j{o.jobs}", *[f"core/{t}" for t in TARGETS]])
               .splitlines()[-1])
@@ -393,8 +403,11 @@ def cmd_measure(o):
     raw.mkdir(parents=True, exist_ok=True)
     report = {"source_proof": proof, "metadata": meta, "cases": [], "complete": False}
     out_json = outdir / f"{o.group}.json"
-    dpdk_lib = Path(PKG).parent.parent / "lib"
-    env = {**os.environ, "LD_LIBRARY_PATH": f"{dpdk_lib / 'x86_64-linux-gnu'}:{dpdk_lib}"}
+    env = {}
+    for side, root in (("A", BASE), ("B", ROOT)):
+        dpdk_lib = Path(PKG[root]).parent.parent / "lib"
+        env[side] = {**os.environ,
+                     "LD_LIBRARY_PATH": f"{dpdk_lib / 'x86_64-linux-gnu'}:{dpdk_lib}"}
     started = time.monotonic()
     for group, target, filt, metric, higher in CASES:
         if group != o.group or (o.only and target not in o.only):
@@ -405,7 +418,7 @@ def cmd_measure(o):
         for i, side in enumerate(order):
             path = binary(BASE if side == "A" else ROOT, target)
             out = raw / f"{target}.{len(runs[side]) + 1:02d}{side}.{i:02d}.json"
-            runs[side].append(one_run(path, filt, o.min_time, cpus, out, env))
+            runs[side].append(one_run(path, filt, o.min_time, cpus, out, env[side]))
             print(".", end="", flush=True, file=sys.stderr)
         rows = compare(runs["A"], runs["B"], metric, higher)
         if not rows:

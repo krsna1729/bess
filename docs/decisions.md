@@ -1164,6 +1164,8 @@ E-core cost comes from the insert and shuffle uops.
 
 **Status:** open, deferred (2026-09-26). The BPF module still uses the
 BESS JIT. The work queue is in MODERNIZATION §31.6.
+**Amended by D-218 (2026-12-11):** DPDK 26.11 fixes both bugs below (`2e2f0d720c` in the converter, `c66c83e9d9`
+in the x86 JIT), so `BpfProgram::Repair` is gone and `rte_bpf_load` takes the converted program as it is.
 **Code:** `core/utils/bpf_program.{h,cc}` (`BpfProgram`, not yet used by
 the module), `core/utils/bpf_program_test.cc`.
 
@@ -9572,6 +9574,10 @@ as `rte_lpm`; `rte_lpm` stays the default.
   | 0005 fib | a /24's tbl8 group is folded away as soon as its entries are equal, and a rule longer than /24 that repeats its parent's next hop gets none; a later change or delete of a covering rule then needs a group per such /24, and fails with `-ENOSPC` after writing part of its range | `RteFibTest.D132ChangesNeverAllocate`, `RouteTableTest.ChangesAndDeletesNeverFailWithAStalledReader/Fib` |
 
   Each test fails without its patch and passes with the series (run both ways).
+
+  **Amended by D-218 (2026-12-11, DPDK 26.11 pin):** DPDK 26.11.0 contains `cd9aeda9c4` and `3add793a84`, so `0001`
+  and `0002` were removed (D-131). The three pending patches are carried unchanged against 26.11 as
+  `0003`-`0005`; `RteFibTest.D130PatchIsInEffect` now passes on the upstream fix.
 - **Groups live as in `rte_lpm` (0005).** A /24 has a tbl8 group exactly while it holds a rule longer than /24:
   the first such rule's add allocates it, even when it changes no next hop, and the delete of the last one frees
   it. So changing or deleting an existing rule never allocates and cannot fail, which `Router`'s and
@@ -9652,7 +9658,7 @@ or when a deployment's tables are large or churn enough to make `rte_fib` the be
 `protobuf/module_msg.proto` (`RouteBackend`, `IPLookupArg.backend`, `RouterArg.backend`),
 `core/modules/ip_lookup.cc`, `core/modules/router.cc`, `core/testing/route_backends.h`, the route tests,
 `core/route/route_bench.cc`, `core/fib_bench.cc`, `tools/live_perf.py` (`M.iplookup/fib`),
-`deps/dpdk-patches/0001-0005`.
+`deps/dpdk-patches/0003-0005` (`0001`-`0002` upstream since DPDK 26.11).
 
 ## D-129 Resources vs actions: declared resources are desired state, actions are verbs
 
@@ -14496,7 +14502,9 @@ admitted as `n*sizeof(T)`, short of malloc's chunk (the UPF F-TEID mirror by 16 
   the pool's socket, halving the chunk on `ENOMEM` down to the minimum object chunk, then -- fallback allowed and
   IOVA-as-VA -- one anonymous normal-page mapping for the rest, admitted against the limit and mapped into the
   default VFIO container (best effort; `bess-normal` memsegs carry no IOVA). With `--mem_fallback=false` or IOVA-as-PA
-  the pool is smaller (a WARNING), and fatal only at zero.
+  the pool is smaller (a WARNING), and fatal only at zero. **Amended by D-218 (2026-12-11, DPDK 26.11):** 26.11 made
+  `rte_vfio_*` internal, so the part is the memory of an external heap of its own, added with IOVA = VA, and the
+  pool's objects are one allocation from it; DPDK maps it into the container.
 - **Reported per resource.** `GetResourceStatus.memory.modules[]` gains `hugepage_bytes`, `normal_bytes`,
   `glibc_bytes` (they sum to `admitted_bytes`); `memory` gains `spilled_bytes`. `fallback` now reads "normal pages
   past the hugepages are allowed".
@@ -15217,3 +15225,136 @@ a library importing an undefined `rte_` symbol. On Arch, glog and protobuf have 
 machine's standalone bessd links them shared; their static case is checked by CI's release job only.
 
 **Revisit when** a plugin needs a DPDK library bessd does not link, or bessd stops exporting its symbols.
+
+## D-218 DPDK 26.11 LTS; a pool's normal-page part is mapped for DMA as heap memory
+
+**Status:** accepted (2026-12-11). Amends D-206 (how the normal-page part reaches the VFIO container), D-018
+(`BpfProgram::Repair` removed) and D-132's patch table (`0001`, `0002` removed, D-131).
+**Code:** `deps/dpdk.json`, `deps/dpdk-patches/`, `core/packet_pool.cc` and `packet_pool_test.cc`,
+`core/utils/bpf_program.cc`, `core/drivers/pmd.cc` and `pmd_test.cc`, `core/packet.{h,cc}`,
+`core/packet_reshape.cc`, `core/mempool_bench.cc`, `tools/run_m0_baseline.py`, and the tests beside them.
+
+**Context.** The pin moves from 25.11.3 to 26.11.0 (tag `v26.11`, 2026-11-26), the next LTS. What changed under
+BESS (release notes, API changes section, and the sources):
+- `rte_vfio_*` is internal. `DpdkPacketPool` mapped its normal-page part (D-206) with
+  `rte_vfio_container_dma_map(RTE_VFIO_DEFAULT_CONTAINER_FD, va, va, len)` and unmapped it when the pool freed it.
+- `rte_eth_dev_get_name_by_port` takes the buffer's size.
+- `bpf_def.h` is private (`struct ebpf_insn` is `struct rte_ebpf_insn`), and both DPDK bugs D-018 worked around are
+  fixed: the converter's index register (`2e2f0d720c`) and the x86 JIT's `jset #k` immediate (`c66c83e9d9`).
+- `rte_pktmbuf_copy` copies an empty packet (`8a75c9af63`; it returned NULL), and keeps the fresh mbuf's own
+  `RTE_MBUF_F_EXTERNAL` (a pinned-buffer pool).
+- `rte_eth_dev_configure` refuses an RSS Rx mode with more than one Rx queue on a device whose
+  `flow_type_rss_offloads` is 0 (`bd77d52b53`, `-EINVAL`): vhost, `net_ring`, `af_packet` and `af_xdp`. BESS asked
+  for RSS whenever a port had more than one Rx queue, so such multi-queue ports (`bessctl/conf/port/vhost`) failed.
+- A mempool's default caches are no longer an array (`objs[]` is flexible; they are `sizeof_cache_per_lcore`
+  apart), and the cache fills to its size and flushes half, a bulk put above half the size bypassing it
+  (`7dbec9e69c`, `f5e1310f16`, `b815acfdfc`).
+- `cd9aeda9c4` and `3add793a84` (patches `0001`, `0002`, `Accepted`) are in 26.11; `0003`-`0005` apply unchanged.
+
+**Decision.**
+- **Pin 26.11** (`deps/dpdk.json`), carrying `0003`-`0005`.
+- **RSS only on a device that has it**: a port asks for `RTE_ETH_MQ_RX_RSS` when it has more than one Rx queue and
+  the device's `flow_type_rss_offloads` is not 0, else `RTE_ETH_MQ_RX_NONE` (each queue receives what the device
+  puts on it). `mempool_bench` reads a default cache with `rte_mempool_default_cache`.
+- **The normal-page part is memory of an external heap of its own** (`bess-pool-<n>`): the mapping holds one 2 MiB
+  page for the heap's headers, then the part, whole 2 MiB pages on an address aligned to the pool's page size. The
+  heap gets it with IOVA = VA in 2 MiB memsegs, and the part is one `rte_malloc_socket` allocation from that heap,
+  which the pool is populated over. Freeing the pool frees the allocation, removes the memory from the heap, destroys
+  the heap and unmaps. If the heap cannot be made (heaps or memseg lists exhausted, an allocation elsewhere than the
+  part), the part is populated unmapped, as before: best effort.
+  - Why a heap: 26.11 leaves DPDK mapping, on its own, only memseg memory with an IOVA. A heap's additions and
+    removals are announced (`malloc_heap_add_external_memory`, `destroy_elem`), and the VFIO callback maps or unmaps
+    each memseg of an external list at its IOVA (`vfio_mem_event_callback`, `lib/eal/linux/eal_vfio.c`); when the
+    first device attaches, the container maps every memseg list but external ones that are not a heap
+    (`type1_map`, `cdev_map`). So a pool made at startup, before any port, is mapped when the first VFIO device
+    attaches -- what `rte_vfio_container_dma_map`'s replayed user maps gave.
+  - Why the part is allocated from the heap: a heap's free element header lives in the memory itself, and removal
+    reads it (`malloc_heap_remove_external_memory`: the first element must be free and the whole length).
+    Populating the pool over the heap's memory overwrites that header, so removal fails or reads garbage: the VFIO
+    mapping, the memseg list and the heap leak, and the `munmap` leaves a memseg list over unmapped memory. As an
+    allocation, the objects never touch the header.
+  - Why 2 MiB memsegs: the callback and the attach-time walk map an external list one memseg per
+    `VFIO_IOMMU_MAP_DMA`, and VFIO type1 allows a container 65,535 mappings (`dma_entry_limit`): 4 KiB memsegs stop
+    at 256 MiB, and past that the first device attach fails ("DMA remapping failed"). 2 MiB, as for hugepages, gives
+    128 GiB. The cost is the part rounded up to 2 MiB plus a 2 MiB header page, admitted with it.
+  - Limits: a part takes one heap (`RTE_MAX_HEAPS` 32, shared with the sockets' and `bess-normal`) and one memseg
+    list (`RTE_MAX_MEMSEG_LISTS` 128); a pool has at most one part, and BESS makes one pool, on the memory node
+    (`CreateDefaultPools`).
+  - Cost: DPDK zeroes the memory as it adds it, under the EAL memory lock (`malloc_heap.c:1299`, about 0.6 s per
+    GiB, limits.md), so the whole part is resident from creation; admission already counted it, and with a container
+    the mapping pins it anyway. Its 2 MiB memsegs keep it out of `UnfaultedHeapBytes` (normal-page heaps only).
+  - Rejected: `rte_extmem_register` + `rte_dev_dma_map`. It maps for one `rte_device`: no device exists when the
+    default pools are made, so every port attach would map every part and every pool free unmap it from every device,
+    and the container's attach-time walk skips non-heap external memory. No public VFIO call remains in 26.11.
+- **`BpfProgram` loads the converted program as it is**: the repair pass is gone with the bugs.
+- **An empty packet's copy is an empty packet** (`PacketCopy`, `PacketCopyWithMetadata`, the bulk copy): DPDK's,
+  so nullptr means allocation failure only. Replicate now sends copies of an empty packet, as of any other (a
+  Bridge drops a frame shorter than an Ethernet header before it floods); `ReplaceWithCopy` (packet reshape) lost
+  its empty-packet branch. The bulk copy adds the source's
+  `ol_flags` to the fresh mbuf's, as `rte_pktmbuf_copy` now does.
+
+**Evidence.** Local, `debugoptimized` `-Dcpu=x86-64-v3` build, shared DPDK 26.11 (`install-ci-gcc`), GCC 16.2.1:
+- `tools/bootstrap_dpdk.py --check-patches`: 3 patches apply cleanly to dpdk-26.11.
+- `route_route_test` 80 of 80 (`RteFibTest.D130PatchIsInEffect` on the upstream fix,
+  `RteFibTest.D132ChangesNeverAllocate`, 36 `RouteTableTest` cases with `MemoryCostIsWhatCreateAllocates/Fib`), `utils_bpf_program_test` 4 of 4
+  (`SameVerdictsAsLibpcapOnWholeAndSplitPackets` and `RunsAsNativeCodeOnX86` without the repair pass),
+  `drivers_pmd_test` 24 of 24, `packet_pool_test` 3 of 3.
+- `PacketPoolTest.OverflowsToNormalPagesWhenHugepagesRunOut` checks the part's heap memseg list exists while the pool
+  does and is gone after; it fails when the part is not given back to the heap before removal (mutation run), the
+  removal failure an overwritten header causes.
+- The unit, architecture and plugin suites (`meson test --num-processes 2`, no benchmarks, live, bessctl or sdk):
+  234 of 234 after a clean rebuild, `packet_reshape_test` included; before the empty-packet change, `packet_test`
+  and `modules_replicate_test` failed on DPDK 26.11's empty copy.
+- The live, bessctl and sdk suites: 18 of 18 (`live_conformance` with `BESS_SKIP_GO=1`: no Go toolchain here).
+  `bessd` links `librte_eal.so.27`.
+- `check_link_graph.py --build-dir` (22 libraries, 68 edges, no violations), `check_includes.py`, `check_limits.py`.
+- `PMDPortRssTest.MultiQueueDeviceWithoutRssStarts` (a 2x2-queue `net_ring`): errno 22 from `rte_eth_dev_configure`
+  before the RSS change, passes after; `drivers_pmd_test` 25 of 25.
+- **Performance, 25.11.3 -> 26.11** (MODERNIZATION.md's version discipline). A: develop `ff89bae6` on 25.11.3 with its
+  five patches; B: this branch on 26.11; both `-Dbuildtype=release -Dcpu=x86-64-v3`, GCC 16.2.1, shared DPDK built
+  alike (`bootstrap_dpdk.py --cpu x86-64-v3 --profile bess`). B also carries this branch's BESS changes (the copy
+  and RSS ones are off these paths). Primary evidence: user-space instructions per iteration on a P-core (CPU 6),
+  `perf stat -e cpu_core/instructions/u` over two fixed iteration counts, the difference over the extra iterations
+  (start-up cancels):
+
+  | benchmark | A | B | B/A |
+  |---|---|---|---|
+  | `BM_PacketAllocFree` | 95.0 | 99.0 | 1.042 |
+  | `BM_PacketAllocFreeBulk` (32) | 745.8 | 759.7 | 1.019 |
+  | `BM_EnsureWritableSharedCow/bytes:256` | 1001.0 | 990.0 | 0.989 |
+  | `BM_PmdNullTx` /1, /32 | 675.0, 2232.2 | 650.1, 2122.2 | 0.963, 0.951 |
+  | `BM_PmdNullTxEndToEnd` /1, /32 | 326.0, 1906.1 | 294.7, 1768.6 | 0.904, 0.928 |
+  | `BM_PmdRingRoundTrip` /1, /32 | 790.0, 1836.1 | 764.2, 1806.6 | 0.967, 0.984 |
+  | `BM_PmdRingRoundTripEndToEnd` /1, /32 | 447.5, 1503.5 | 399.6, 1437.6 | 0.893, 0.956 |
+  | `BM_MempoolLocal/ring_mp_mc` cache 0, batch 1 / 32 | 249.9, 1554.2 | 250.0, 1525.0 | 1.001, 0.981 |
+  | `BM_MempoolLocal/ring_mp_mc` cache 512, batch 1 / 32 | 178.0, 1327.1 | 161.0, 1271.9 | 0.905, 0.958 |
+  | `BM_LookupRouteTable/1024/0` | 710.5 | 706.0 | 0.994 |
+  | `BM_LookupRouter` /1024, /65536 | 1312.4, 1416.8 | 1313.6, 1400.6 | 1.001, 0.989 |
+  | `BM_LookupRouterFib` /1024, /65536 | 1432.5, 1487.1 | 1407.9, 1490.8 | 0.983, 1.003 |
+  | `BM_UpdateInPlace/1024`, `BM_UpdateInPlaceFib/1024` | 11070.9, 5500.7 | 10917.3, 5446.8 | 0.986, 0.990 |
+
+  Not counted: the two-thread benchmarks (`ring_bench`, `BM_MempoolPipeline`: a spinning peer's instructions are
+  in the count) and `BM_NextHopUpdate` (two counts disagreed by 0.67-1.05x: its work per iteration varies).
+  The one increase, `BM_PacketAllocFree` +4, is the free side: BESS's compiled copy of the inline
+  `rte_pktmbuf_free` now saves five callee-saved registers and the frame pointer and realigns the stack to 32 bytes
+  (`and $-32, %rsp`) on every call, about +9 instructions, because the put path's new flush (`f5e1310f16`: flush
+  `size / 2` and `rte_memcpy` the upper half down; 67 AVX moves in that copy, none in 25.11's) is inlined into it;
+  the flush itself never runs in this loop. (`BM_PacketAllocFreeBulk`'s +14 per 32 packets is not analysed.) The alloc side lost about 4 (`b815acfdfc`: the cache address check is an `__rte_assume`, the cache found
+  through `local_cache` and `sizeof_cache_per_lcore`). Not a BESS misuse; nothing changed for it.
+  Timing, `tools/ab_bench.py` ABBA, 12 runs a side, 0.3 s, `taskset -c 6` (two-thread ones `-c 4,6`), B/A paired
+  median (min..max), pairs B faster. **Loaded host (load 6-10, `--allow-busy`), the +/-3% band is not reliable;
+  time-only regressions with flat or lower instruction counts are not treated as regressions:**
+  `BM_PacketAllocFree` 1.062 (0.87..1.51) 3/12; `BM_PacketAllocFreeBulk` 1.105 (0.49..3.03) 4/12;
+  `BM_EnsureWritableSharedCow/bytes:256` 1.126 (0.88..2.08) 1/12; `BM_PmdNullTx` /1 1.029, /32 1.007;
+  `BM_PmdNullTxEndToEnd` /1 0.962 11/12, /32 1.211 (0.63..3.57) 1/12; `BM_PmdRingRoundTrip` /1 1.026, /32 0.931 9/12;
+  `BM_PmdRingRoundTripEndToEnd` /1 0.927 10/12, /32 0.905 9/12; `BM_RingRte{Mpsc,RtsSc,HtsSc}/1` 1.372, 1.063,
+  1.068 (min 0.54-0.57, no clear difference); `BM_MempoolLocal/ring_mp_mc` cache 0 batch 1 1.110 (0.97..1.17) 2/12,
+  cache 512 batch 1 0.893 12/12, cache 0 batch 32 0.970 9/12, cache 512 batch 32 1.004;
+  `BM_MempoolPipeline/ring_mp_mc` (cross-worker alloc/free) cache 0/512 x batch 1/32: 0.968, 0.883, 0.892, 0.930
+  (no clear difference); route: `BM_LookupRouter/65536` 1.062 (0.12..4.47) 3/12, the rest 0.92-1.06, no clear
+  difference.
+- Not verified here: a VFIO device mapping the part (this host has no device on `vfio-pci`), arm64, a static release
+  build.
+
+**Revisit when** DPDK offers a public DMA map of user memory without a device, or a pool needs more than one
+normal-page part.
