@@ -291,7 +291,7 @@ bess::PacketHandle MarkedPacket(bess::PacketPool *pool, size_t len,
 std::vector<uint8_t> AllBytes(bess::PacketHandle pkt) {
   std::vector<uint8_t> out(pkt->pkt_len);
   const void *read = rte_pktmbuf_read(pkt, 0, pkt->pkt_len, out.data());
-  if (read != nullptr && read != out.data()) {
+  if (!out.empty() && read != nullptr && read != out.data()) {
     std::memcpy(out.data(), read, out.size());
   }
   return out;
