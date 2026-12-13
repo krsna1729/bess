@@ -430,6 +430,7 @@ jobs:
           python3 tools/package_release.py deb --build build/standalone --version "$VERSION" --out dist
           DEB=$(cd dist && ls bess_*.deb)
           docker build -f env/runtime.Dockerfile --build-arg DEB="$DEB" -t bess:"$VERSION" dist
+          test "$(docker image inspect --format '{{len .RootFS.Layers}}' bess:"$VERSION")" = 1
           # Exercise the installed .deb in the image, not the build tree.
           # --version alone missed a broken static DPDK mempool (D-096).
           docker run --rm --entrypoint /usr/local/bin/bessd bess:"$VERSION" --version
@@ -455,6 +456,18 @@ jobs:
             trap - EXIT
           '
           ARCH=$(uname -m)
+          # Collect exact Ubuntu sources from the same image we are about to
+          # export. A missing source version stops the job before signing.
+          docker run --rm --entrypoint bash \
+            --mount "type=bind,src=$PWD/tools/release-ubuntu-source.sh,dst=/collect-source.sh,readonly" \
+            bess:"$VERSION" -euo pipefail -c '
+              export TMPDIR=/work
+              mkdir -p "$TMPDIR"
+              dpkg-query -W -f='\''${db:Status-Abbrev}\t${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n'\'' \
+                | awk -F "\t" '\''$1 ~ /^ii / {print substr($0, 5)}'\'' >/work/installed.tsv
+              bash /collect-source.sh /work/installed.tsv /work/sources >&2
+              tar -C /work/sources -cf - .
+            ' > "dist/bess-image-$VERSION-$ARCH.ubuntu-source.tar"
           docker save bess:"$VERSION" | gzip > dist/bess-image-"$VERSION"-"$ARCH".tar.gz
           # bessctl alone, for hosts that only drive a bessd (D-136).
           install -m 0755 build/client-standalone/bessctl/bessctl-standalone \
