@@ -133,7 +133,7 @@ dpdk_is_static = (get_option('dpdk_link') == 'static') or is_static_deps
 # compiler's major version differs ("generated with LTO version 13.1 instead of
 # the expected 14.0"). BESS is not built with LTO: ignore the sections and link
 # the machine code the fat objects also carry (D-055). A standalone binary
-# carries its C++ runtime, as its libraries are static too.
+# carries its own C++ runtime.
 static_exe_link_args = []
 if is_static_deps
   assert(not get_option('b_lto'), 'static builds are linked with -fno-lto; b_lto must be off')
@@ -228,6 +228,9 @@ foreach arg : run_command(
 ).stdout().strip().split(' ')
   if arg == ''
     continue
+  elif static_binary_opt == 'standalone' and (arg in ['-lnuma', '-l:libnuma.a', 'libnuma.a'] or arg.endswith('/libnuma.a'))
+    # Replace DPDK's transitive NUMA link flag with the explicit shared input below.
+    continue
   elif arg == '-Wl,--whole-archive'
     dpdk_in_whole = true
   elif arg == '-Wl,--no-whole-archive'
@@ -279,7 +282,19 @@ grpcpp_dep = dependency('grpc++', method: 'pkg-config', static: is_static_deps, 
 libunwind_dep = dependency('libunwind', method: 'pkg-config', static: is_static_deps, required: true)
 zlib_dep = dependency('zlib', method: 'pkg-config', static: is_static_deps, required: true)
 pcap_dep = dependency('libpcap', method: 'pkg-config', static: is_static_deps, required: true)
-numa_dep = dependency('numa', method: 'pkg-config', static: is_static_deps, required: true)
+numa_dep = dependency('numa', method: 'pkg-config', static: static_binary_opt == 'fully_static', required: true)
+if static_binary_opt == 'standalone'
+  # A shared preference can fall back to an archive. Name the shared file
+  # explicitly so the daemon uses the host's libnuma implementation.
+  numa_shared = numa_dep.get_variable(pkgconfig: 'libdir') / 'libnuma.so'
+  if not fs.is_file(numa_shared)
+    error('Standalone builds require the shared libnuma development library: ' + numa_shared)
+  endif
+  numa_dep = declare_dependency(
+    dependencies: numa_dep.partial_dependency(compile_args: true, includes: true),
+    link_args: [numa_shared],
+  )
+endif
 
 common_deps = [
   dpdk_dep,

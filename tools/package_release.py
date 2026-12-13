@@ -54,6 +54,20 @@ def deb_version(version: str) -> str:
     return v if v[:1].isdigit() else f'0.0~git{v}'
 
 
+def check_shared_numa(binary: Path) -> None:
+    dynamic = run(['readelf', '-d', binary], capture_output=True, text=True).stdout
+    if not re.search(r'\(NEEDED\).*\[libnuma\.so(?:\.[^]]+)?\]', dynamic):
+        raise SystemExit(f'{binary} must directly need shared libnuma')
+    # bessd exports its definitions for plugins, even when stripped. DPDK
+    # supplies its own numa_error handler; it is not evidence of an archive.
+    defined = run(['nm', '-D', '--defined-only', '--format=posix', binary],
+                  capture_output=True, text=True).stdout
+    names = (line.split()[0].split('@', 1)[0] for line in defined.splitlines())
+    embedded = sorted(name for name in names if name.startswith('numa_') and name != 'numa_error')
+    if embedded:
+        raise SystemExit(f'{binary} embeds libnuma symbols: ' + ', '.join(embedded))
+
+
 def stage_install(build: str, stage: Path) -> tuple[str, str]:
     """`meson install` of `build` into `stage`; the prefix and libdir, relative."""
     run(['meson', 'install', '-C', build, '--destdir', stage, '--quiet'])
@@ -63,6 +77,8 @@ def stage_install(build: str, stage: Path) -> tuple[str, str]:
     bessctl = stage / prefix / 'bin' / 'bessctl'  # the C++ one (G1.7): bessd (D-120)
     if not bessctl.is_symlink() or os.readlink(bessctl) != 'bessd':
         raise SystemExit(f'{bessctl} is not a symlink to bessd')
+    if build_option(build, 'static_binary') == 'standalone':
+        check_shared_numa(bessctl.with_name('bessd'))
     return prefix, lib
 
 
