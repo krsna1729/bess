@@ -273,10 +273,12 @@ if get_option('af_xdp') == 'required'
   endforeach
 endif
 
-glog_dep = dependency('libglog', method: 'pkg-config', static: is_static_deps, required: true)
-# gflags must match glog's shared/static state to avoid double registration in gflags,
-# but must be static in a fully_static build
-gflags_dep = dependency('gflags', method: 'pkg-config', static: (static_binary_opt == 'fully_static'), required: true)
+# Ubuntu's static glog hides its logging symbols even with -rdynamic. Use
+# one shared glog for bessd and its plugins; fully_static cannot load plugins.
+glog_is_static = (static_binary_opt == 'fully_static')
+glog_dep = dependency('libglog', method: 'pkg-config', static: glog_is_static, required: true)
+# Match glog's linkage to avoid double registration in gflags.
+gflags_dep = dependency('gflags', method: 'pkg-config', static: glog_is_static, required: true)
 protobuf_dep = dependency('protobuf', method: 'pkg-config', static: is_static_deps, required: true)
 grpcpp_dep = dependency('grpc++', method: 'pkg-config', static: is_static_deps, required: true)
 libunwind_dep = dependency('libunwind', method: 'pkg-config', static: is_static_deps, required: true)
@@ -284,16 +286,22 @@ zlib_dep = dependency('zlib', method: 'pkg-config', static: is_static_deps, requ
 pcap_dep = dependency('libpcap', method: 'pkg-config', static: is_static_deps, required: true)
 numa_dep = dependency('numa', method: 'pkg-config', static: static_binary_opt == 'fully_static', required: true)
 if static_binary_opt == 'standalone'
-  # A shared preference can fall back to an archive. Name the shared file
-  # explicitly so the daemon uses the host's libnuma implementation.
-  numa_shared = numa_dep.get_variable(pkgconfig: 'libdir') / 'libnuma.so'
-  if not fs.is_file(numa_shared)
-    error('Standalone builds require the shared libnuma development library: ' + numa_shared)
-  endif
-  numa_dep = declare_dependency(
-    dependencies: numa_dep.partial_dependency(compile_args: true, includes: true),
-    link_args: [numa_shared],
-  )
+  # A shared preference can fall back to an archive. Standalone bessd must
+  # use the same glog and gflags libraries as its plugins, and shared NUMA.
+  standalone_deps = {}
+  foreach name, dep : {'glog': glog_dep, 'gflags': gflags_dep, 'numa': numa_dep}
+    shared = dep.get_variable(pkgconfig: 'libdir') / ('lib' + name + '.so')
+    if not fs.is_file(shared)
+      error('Standalone builds require the shared ' + name + ' development library: ' + shared)
+    endif
+    standalone_deps += {name: declare_dependency(
+      dependencies: dep.partial_dependency(compile_args: true, includes: true),
+      link_args: [shared],
+    )}
+  endforeach
+  glog_dep = standalone_deps['glog']
+  gflags_dep = standalone_deps['gflags']
+  numa_dep = standalone_deps['numa']
 endif
 
 common_deps = [
@@ -362,11 +370,10 @@ version_h = custom_target(
 # bess-dev. bessd exports what it contains (-rdynamic), and a plugin that also
 # loaded the shared copy ran its registrations a second time: librte_*.so's
 # constructors (rte_panic at dlopen), a second protobuf runtime. A symbol such
-# a bessd does not contain fails the plugin's dlopen as undefined. Static DPDK
-# (dpdk_is_static) drops DPDK's link flags; static dependencies
-# (static_binary) turn glog and protobuf from `requires` into their cflags.
-# gflags stays shared in a standalone bessd and is not part of bess-dev. A
-# program without bessd still needs them: bess-dev-static carries them then.
+# a bessd does not contain fails the plugin's dlopen as undefined. Standalone
+# bessd takes DPDK and protobuf statically and shares glog with its plugins.
+# gflags is not part of bess-dev. For a program without bessd, bess-dev-static
+# carries the libraries that bess-dev omits.
 # (A fully_static bessd exports no symbols, so no plugin resolves against it.)
 dpdk_shared_libs = run_command(
   pkg_config, '--libs', 'libdpdk',
@@ -374,11 +381,19 @@ dpdk_shared_libs = run_command(
   check: true,
 ).stdout().strip().split()
 dpdk_plugin_libs = dpdk_is_static ? [] : dpdk_shared_libs
-plugin_runtime_pcs = ['libglog', 'protobuf']
+plugin_shared_pcs = []
+plugin_static_pcs = []
+foreach pc, linked_statically : {'libglog': glog_is_static, 'protobuf': is_static_deps}
+  if linked_statically
+    plugin_static_pcs += pc
+  else
+    plugin_shared_pcs += pc
+  endif
+endforeach
 plugin_runtime_cflags = []
-if is_static_deps
+if plugin_static_pcs.length() > 0
   plugin_runtime_cflags = run_command(
-    pkg_config, '--cflags', '--static', plugin_runtime_pcs,
+    pkg_config, '--cflags', '--static', plugin_static_pcs,
     env: pkg_config_env,
     check: true,
   ).stdout().strip().split()
@@ -393,7 +408,7 @@ pkg.generate(
   extra_cflags: bess_isa_args + bess_abi_args + dpdk_pc_cflags + plugin_runtime_cflags +
                 ['-D_GNU_SOURCE', '-DGLOG_USE_GLOG_EXPORT', '-include', 'cinttypes'],
   libraries: dpdk_plugin_libs,
-  requires: is_static_deps ? [] : plugin_runtime_pcs,
+  requires: plugin_shared_pcs,
 )
 
 # Every test declares its memory (tests/memory/meson.build: test_memory_mb)
