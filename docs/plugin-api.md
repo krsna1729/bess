@@ -1116,7 +1116,12 @@ nor a packet's parse, length or exclusive ownership.
    Loads all `.so` modules found in the directory before starting listening for RPCs.
 2. **Runtime CLI command**:
    `bessctl plugin import /path/to/my_module.so`
-3. **Symbol resolution**: `bessd` is linked with `-rdynamic` (`export_dynamic: true` in Meson). Symbols defined in `libbess_framework`, `libbess_execution`, `libbess_eal`, and whatever bessd links statically (DPDK; glog and protobuf in a standalone bessd) are exported, allowing loaded modules to resolve runtime methods without duplicating engine code (see **What a plugin links** above).
+3. **Symbol resolution**: `bessd` is linked with `-rdynamic`
+   (`export_dynamic: true` in Meson). It exports symbols from
+   `libbess_framework`, `libbess_execution`, `libbess_eal`, and statically
+   linked libraries (DPDK and protobuf in a standalone `bessd`). A standalone
+   daemon and its plugins use the same shared glog. See **What a plugin links**
+   above.
    A plugin never links the static archives of section 6: `bessd` already
    provides those symbols, and a second copy in the plugin would have state of
    its own (the EAL's, the RCU domain's).

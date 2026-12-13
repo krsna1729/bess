@@ -286,16 +286,22 @@ zlib_dep = dependency('zlib', method: 'pkg-config', static: is_static_deps, requ
 pcap_dep = dependency('libpcap', method: 'pkg-config', static: is_static_deps, required: true)
 numa_dep = dependency('numa', method: 'pkg-config', static: static_binary_opt == 'fully_static', required: true)
 if static_binary_opt == 'standalone'
-  # A shared preference can fall back to an archive. Name the shared file
-  # explicitly so the daemon uses the host's libnuma implementation.
-  numa_shared = numa_dep.get_variable(pkgconfig: 'libdir') / 'libnuma.so'
-  if not fs.is_file(numa_shared)
-    error('Standalone builds require the shared libnuma development library: ' + numa_shared)
-  endif
-  numa_dep = declare_dependency(
-    dependencies: numa_dep.partial_dependency(compile_args: true, includes: true),
-    link_args: [numa_shared],
-  )
+  # A shared preference can fall back to an archive. Standalone bessd must
+  # use the same glog and gflags libraries as its plugins, and shared NUMA.
+  standalone_deps = {}
+  foreach name, dep : {'glog': glog_dep, 'gflags': gflags_dep, 'numa': numa_dep}
+    shared = dep.get_variable(pkgconfig: 'libdir') / ('lib' + name + '.so')
+    if not fs.is_file(shared)
+      error('Standalone builds require the shared ' + name + ' development library: ' + shared)
+    endif
+    standalone_deps += {name: declare_dependency(
+      dependencies: dep.partial_dependency(compile_args: true, includes: true),
+      link_args: [shared],
+    )}
+  endforeach
+  glog_dep = standalone_deps['glog']
+  gflags_dep = standalone_deps['gflags']
+  numa_dep = standalone_deps['numa']
 endif
 
 common_deps = [
@@ -364,10 +370,10 @@ version_h = custom_target(
 # bess-dev. bessd exports what it contains (-rdynamic), and a plugin that also
 # loaded the shared copy ran its registrations a second time: librte_*.so's
 # constructors (rte_panic at dlopen), a second protobuf runtime. A symbol such
-# a bessd does not contain fails the plugin's dlopen as undefined. When linked
-# statically, DPDK drops its link flags and protobuf and glog contribute only
-# cflags. gflags is not part of bess-dev. A program without bessd still needs
-# these libraries: bess-dev-static carries them then.
+# a bessd does not contain fails the plugin's dlopen as undefined. Standalone
+# bessd takes DPDK and protobuf statically and shares glog with its plugins.
+# gflags is not part of bess-dev. For a program without bessd, bess-dev-static
+# carries the libraries that bess-dev omits.
 # (A fully_static bessd exports no symbols, so no plugin resolves against it.)
 dpdk_shared_libs = run_command(
   pkg_config, '--libs', 'libdpdk',
