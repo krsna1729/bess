@@ -54,6 +54,10 @@ Other assets on the same release:
   from the matching source tag, then use the same commands with paths relative
   to the extracted directory.
 - `bess-image-<tag>-<machine>.tar.gz`: Docker image archive (`docker load -i`).
+  Its signed `bess-image-<tag>-<machine>.ubuntu-source.tar` companion contains
+  the corresponding Ubuntu packages' source files, the installed package
+  inventory, and checksums. The image contains one final filesystem layer
+  and does not redistribute package versions replaced during the build.
 - `bessctl-<tag>-linux-<machine>`: standalone controller for Linux with
   glibc 2.38 or newer (`chmod +x` after verifying); see the
   [remote control settings](docs/running-in-containers.md).
