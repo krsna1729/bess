@@ -15094,12 +15094,12 @@ recorded traffic would remain readable later (harvest now, decrypt later).
 - **TLS 1.3 only, through gRPC's TLS credentials.** `grpc::experimental::TlsServerCredentials` uses a
   `FileWatcherCertificateProvider`, which reads the files again every 60 s so certificates can rotate without
   a restart. TLS 1.2 is refused when bessd is built against gRPC 1.61 or later, the first release with
-  `set_min_tls_version`. With an older gRPC (Ubuntu 24.04 and CI ship 1.51) the listener accepts TLS 1.2 as
+  `set_min_tls_version`. With an older gRPC (Ubuntu 24.04 and 26.04 ship 1.51) the listener accepts TLS 1.2 as
   well, still with a required and verified client certificate, and bessd logs a warning at startup;
-  `RefusesTls12()` reports which, and the test checks the warning is true. bessd does not set key-exchange
-  groups, so the TLS library's defaults decide them. OpenSSL 3.5 and later put `X25519MLKEM768` first, and
-  gRPC 1.84 does not pin a classical curve. Setting the groups explicitly would need gRPC 1.84's
-  `set_key_exchange_groups`, which the CI distribution's gRPC (1.51) does not have.
+  `RefusesTls12()` reports which, and the test checks the warning is true. BESS does not set key-exchange
+  groups. gRPC 1.51 pins a classical group; gRPC 1.81 and later let OpenSSL 3 use its default groups.
+  OpenSSL 3.5 and later prefer `X25519MLKEM768`. Verify the negotiated group rather than inferring it from
+  the `openssl` executable's version.
 - **Check before `-k`, build after the fork.** The refusals and the file checks create no gRPC object and run
   before the pidfile step. `-k` stops a running bessd there, so a refused restart leaves it serving, and the
   reason reaches the starting terminal. The credentials start gRPC's threads (its timer threads, and the
@@ -15129,11 +15129,11 @@ required.
   consent. An address without a host is left to the bind, which names the expected form
   (`HttpDefaultTest.AddressWithoutHostIsRefused` in `live_http`).
 - `ServesOnlyClientsTheCaSigned` runs an in-process `ApiServer` over TLS on a unix socket. It accepts a client
-  certificate signed by the CA. It refuses no certificate, a certificate from another CA, plaintext, and an
-  `openssl s_client -tls1_2` handshake. An `s_client -tls1_3` handshake must succeed first, so a broken
-  `s_client` command cannot pass the TLS 1.2 check. With OpenSSL 3.6.5 on this host,
-  `s_client -groups X25519MLKEM768` printed `Negotiated TLS1.3 group: X25519MLKEM768`. Where `openssl` lacks
-  ML-KEM, the test skips only the group check and prints why.
+  certificate signed by the CA. It refuses no certificate, a certificate from another CA and plaintext.
+  An `openssl s_client -tls1_3` handshake must succeed before the TLS 1.2 check, which follows the linked
+  gRPC's minimum-version support. When the CLI can offer ML-KEM, the test requires a hybrid-only handshake
+  with gRPC 1.81 and later, or a successful handshake with a classical fallback on older gRPC. When the CLI
+  lacks ML-KEM, only the group check is skipped.
 
 Changing the minimum to TLS 1.2 made `ServesOnlyClientsTheCaSigned` fail with "TLS 1.2 accepted", so the
 check can fail. `live_http` passes unchanged because its listener is on loopback. A daemonized bessd

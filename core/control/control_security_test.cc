@@ -8,6 +8,7 @@
 #include "control/control_security.h"
 
 #include <grpcpp/grpcpp.h>
+#include <grpcpp/version_info.h>
 #include <gtest/gtest.h>
 #include <stdlib.h>
 
@@ -243,8 +244,8 @@ TEST(ControlSecurity, ServesOnlyClientsTheCaSigned) {
                    .ok())
       << "plaintext";
 
-  // TLS 1.3 only, and the hybrid post-quantum group when both ends' TLS
-  // library has it (OpenSSL 3.5 and later; older ones cannot offer it).
+  // Exercise TLS 1.3 on every build. gRPC before 1.81 pins a classical
+  // group even when the OpenSSL client can offer the hybrid group.
   const std::string s_client =
       "openssl s_client -unix '" + sock + "' -alpn h2 -brief -CAfile '" +
       pki.File("ca.pem") + "' -cert '" + pki.File("client.pem") + "' -key '" +
@@ -265,10 +266,19 @@ TEST(ControlSecurity, ServesOnlyClientsTheCaSigned) {
         << out;
   }
   if (Shell("openssl list -kem-algorithms | grep -q ML-KEM-768").first == 0) {
-    const auto [rc, out] = Shell(s_client + " -groups X25519MLKEM768");
-    EXPECT_NE(std::string::npos,
-              out.find("Negotiated TLS1.3 group: X25519MLKEM768"))
-        << out;
+    constexpr bool grpc_uses_openssl_groups =
+        GRPC_CPP_VERSION_MAJOR > 1 ||
+        (GRPC_CPP_VERSION_MAJOR == 1 && GRPC_CPP_VERSION_MINOR >= 81);
+    const auto [rc, out] = Shell(
+        s_client + (grpc_uses_openssl_groups
+                        ? " -tls1_3 -groups X25519MLKEM768"
+                        : " -tls1_3 -groups X25519MLKEM768:P-256"));
+    EXPECT_NE(std::string::npos, out.find("CONNECTION ESTABLISHED")) << out;
+    if (grpc_uses_openssl_groups) {
+      EXPECT_NE(std::string::npos,
+                out.find("Negotiated TLS1.3 group: X25519MLKEM768"))
+          << out;
+    }
   } else {
     std::printf(
         "SKIPPED: this OpenSSL has no ML-KEM; the hybrid group is not "

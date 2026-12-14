@@ -692,17 +692,16 @@ bessd --grpc_url=0.0.0.0:10514 \
 ```
 
 - **TLS 1.3 only.** The listener rejects TLS 1.2 when bessd is built against
-  gRPC 1.61 or later. An older gRPC (Ubuntu 24.04 ships 1.51) cannot set a
-  minimum version: the listener accepts TLS 1.2 as well, and bessd logs a
-  warning at startup. Key exchange follows the TLS
-  libraries' preference. When both ends support it, they negotiate the
-  `X25519MLKEM768` hybrid post-quantum exchange. This was checked with bessd's
-  OpenSSL 3.6 against OpenSSL `s_client`, Go's `crypto/tls` and Python grpcio
-  1.84 (its bundled BoringSSL offers it first). A library without ML-KEM (for
-  example OpenSSL 3.0) negotiates a classical group
-  instead. The hybrid exchange protects confidentiality against
-  harvest-now-decrypt-later collection; certificates and their signatures stay
-  classical.
+  gRPC 1.61 or later. Ubuntu 24.04 and 26.04 ship gRPC 1.51: the listener
+  accepts TLS 1.2 as well and logs a warning at startup. Mutual TLS still
+  requires a verified client certificate.
+- **Hybrid key exchange.** With an OpenSSL-backed server, use gRPC 1.81 or
+  later and OpenSSL 3.5 or later, and verify that the client and listener
+  negotiate `X25519MLKEM768`. OpenSSL 3.5 alone is not sufficient: gRPC
+  1.51 pins a classical group. A peer without the hybrid group can still
+  negotiate a classical group. The hybrid exchange protects session keys
+  against harvest-now-decrypt-later collection; certificate signatures
+  remain classical.
 - **Client certificates.** When `--grpc_tls_client_ca` is set, every client must
   present a certificate that CA signed. Any client with such a certificate has
   full control: there are no per-method roles.
