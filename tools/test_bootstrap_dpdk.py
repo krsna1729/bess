@@ -48,12 +48,20 @@ class SourceStampTest(unittest.TestCase):
             bd.prepare_source(first_meta, source_dir, first, [],
                               bd.stamp_record(first_meta, []))
             self.assertEqual((source_dir / "README").read_text(), "kept")
+            (source_dir / "install-bench-pin").mkdir()
+            (source_dir / "install-bench-pin" / "sentinel").write_text("installed")
+            (source_dir / "build-bench-pin").mkdir()
+            (source_dir / "build-bench-pin" / "sentinel").write_text("old build")
 
             second = make_archive(root, "second", "second")
             second_meta = metadata(second)
             bd.prepare_source(second_meta, source_dir, second, [],
                               bd.stamp_record(second_meta, []))
             self.assertEqual((source_dir / "README").read_text(), "second")
+            self.assertEqual(
+                (source_dir / "install-bench-pin" / "sentinel").read_text(),
+                "installed")
+            self.assertFalse((source_dir / "build-bench-pin").exists())
 
     def test_legacy_stamp_without_archive_digest_is_not_reused(self):
         with tempfile.TemporaryDirectory() as directory:
