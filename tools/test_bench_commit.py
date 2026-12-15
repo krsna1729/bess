@@ -19,6 +19,16 @@ class BenchCommitTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.repo = self.root / "bess"
         self.repo.mkdir()
+        git_config = self.root / "gitconfig"
+        git_config.write_text("")
+        self.git_env = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+        }
+        self.git_env.update({
+            "GIT_CONFIG_GLOBAL": str(git_config),
+            "GIT_CONFIG_NOSYSTEM": "1",
+        })
         self.git("init", "-q")
         self.git("config", "user.email", "test@example.com")
         self.git("config", "user.name", "Test")
@@ -60,7 +70,7 @@ echo "${RUN_DIR}/dpdk-lib"
         self.profile.write_text("")
         self.tool = self.root / "bench_trend.py"
         self.tool.write_text("")
-        self.env = os.environ.copy()
+        self.env = self.git_env.copy()
         self.env.update({
             "PATH": f"{self.bin}:{self.env['PATH']}",
             "GITHUB_WORKSPACE": str(self.repo),
@@ -80,7 +90,7 @@ echo "${RUN_DIR}/dpdk-lib"
     def git(self, *args):
         return subprocess.run(
             ["git", "-C", str(self.repo), *args], check=True,
-            text=True, capture_output=True)
+            text=True, capture_output=True, env=self.git_env)
 
     def stub(self, name, text):
         path = self.bin / name
