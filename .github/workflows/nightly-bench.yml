@@ -44,7 +44,7 @@ permissions:
   issues: write     # open/comment/close one issue per regression
 
 env:
-  BENCH_LANE: --cc gcc-14 --cxx g++-14 --name bench --release-semantics
+  BENCH_LANE: --cc gcc-14 --cxx g++-14 --release-semantics
   CCACHE_MAXSIZE: 2G
   CCACHE_COMPRESS: 'true'
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -130,26 +130,9 @@ jobs:
       - name: Keep the orchestration tools stable
         run: |
           mkdir -p "$(dirname "$BENCH_TOOL")" "$RUN_DIR"
-          cp tools/bench_trend.py tools/ci_profile.py tools/bench_thresholds.json \
+          cp tools/bench_trend.py tools/ci_profile.py tools/bench_thresholds.json tools/bench_commit.sh \
             "$(dirname "$BENCH_TOOL")/"
           echo "BENCH_TARGETS=$(python3 "$BENCH_TOOL" targets)" >> "$GITHUB_ENV"
-
-      - name: Bootstrap pinned DPDK
-        run: |
-          if [ "${BENCH_DRY_RUN}" = "true" ]; then
-            echo "+ python3 \"$BENCH_PROFILE\" bootstrap $BENCH_LANE --root \"$GITHUB_WORKSPACE\""
-            echo "+ PKG_CONFIG_PATH=<bootstrap --print-pkg-config-path> pkg-config --variable=libdir libdpdk"
-            exit 0
-          fi
-          python3 "$BENCH_PROFILE" bootstrap $BENCH_LANE --root "$GITHUB_WORKSPACE"
-
-      - name: Record the DPDK library path
-        if: env.BENCH_DRY_RUN != 'true'
-        run: |
-          libdir="$(PKG_CONFIG_PATH="$(python3 tools/bootstrap_dpdk.py --variant bench --print-pkg-config-path)" \
-            pkg-config --variable=libdir libdpdk)"
-          echo "BENCH_DPDK_LIBDIR=${libdir}" >> "$GITHUB_ENV"
-          echo "DPDK libdir: ${libdir}"
 
       - name: Plan the run
         run: |
@@ -160,29 +143,14 @@ jobs:
           echo "Commits this run measures:"
           cat "$RUN_DIR/shas.txt"
 
-      # One tree, checked out commit by commit: DPDK stays bootstrapped and
-      # Meson/ccache reuse everything the previous commit did not change.
-      # `ci_profile.py bench-build` is the compiler authority; it configures
-      # with the gcc lane's pinned compiler and compiles only the subset.
+      # One checkout on the same runner, but separate DPDK and Meson build
+      # directories when the benchmark window crosses a DPDK pin change.
       - name: Build and measure each commit
         run: |
           while IFS= read -r sha; do
             [ -n "$sha" ] || continue
             echo "::group::bench ${sha}"
-            if [ "${BENCH_DRY_RUN}" = "true" ]; then
-              python3 "$BENCH_TOOL" --repo "$GITHUB_WORKSPACE" run-one \
-                --run "$RUN_DIR/run.json" --commit "$sha" \
-                --build-dir "$GITHUB_WORKSPACE/build/bench" --dry-run
-              echo "::endgroup::"
-              continue
-            fi
-            git -C "$GITHUB_WORKSPACE" checkout -q --detach "$sha"
-            python3 "$BENCH_PROFILE" bench-build $BENCH_LANE \
-              --root "$GITHUB_WORKSPACE" --bench-targets $BENCH_TARGETS
-            LD_LIBRARY_PATH="${BENCH_DPDK_LIBDIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
-              python3 "$BENCH_TOOL" --repo "$GITHUB_WORKSPACE" run-one \
-                --run "$RUN_DIR/run.json" --commit "$sha" \
-                --build-dir "$GITHUB_WORKSPACE/build/bench"
+            bash "$(dirname "$BENCH_TOOL")/bench_commit.sh" "$sha"
             echo "::endgroup::"
           done < "$RUN_DIR/shas.txt"
           if [ "${BENCH_DRY_RUN}" != "true" ]; then
@@ -209,13 +177,7 @@ jobs:
           fi
           for sha in "${rerun[@]}"; do
             echo "::group::confirm ${sha}"
-            git -C "$GITHUB_WORKSPACE" checkout -q --detach "$sha"
-            python3 "$BENCH_PROFILE" bench-build $BENCH_LANE \
-              --root "$GITHUB_WORKSPACE" --bench-targets $BENCH_TARGETS
-            LD_LIBRARY_PATH="${BENCH_DPDK_LIBDIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
-              python3 "$BENCH_TOOL" --repo "$GITHUB_WORKSPACE" run-one \
-                --run "$RUN_DIR/run.json" --commit "$sha" --confirm \
-                --build-dir "$GITHUB_WORKSPACE/build/bench"
+            bash "$(dirname "$BENCH_TOOL")/bench_commit.sh" "$sha" --confirm
             echo "::endgroup::"
           done
           git -C "$GITHUB_WORKSPACE" checkout -q develop

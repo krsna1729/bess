@@ -209,10 +209,10 @@ the issue planner locally, feed it the verdicts plus
   that heats up over an hour can look like a slow trend. The confirmation
   sample is taken shortly after the candidate, but a sustained thermal drift
   can still survive it; the weekly run is the cross-check.
-- **Builds, not just measurements.** Each commit is rebuilt; a compiler or
-  DPDK change inside the N commits can dominate the delta. DPDK is
-  bootstrapped once at the run's tip, so a `deps/dpdk.json` change inside the
-  window is a known mismatch.
+- **Builds, not just measurements.** Each commit is rebuilt against its
+  own DPDK pin and patch series. Commits that share a pin reuse the same
+  DPDK and Meson build directories. A change to DPDK can dominate the delta;
+  the comparison measures BESS and its pinned DPDK together.
 - **Renamed benchmarks.** The subset is a regex list. A rename silently drops
   an instance from the run; the fewer instances are visible in the run record
   and artifact.

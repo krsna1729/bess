@@ -125,11 +125,24 @@ def series_record(patches: list[Path]) -> dict:
 EMPTY_SERIES = series_record([])['series']
 
 
-def read_stamp(path: Path) -> str | None:
+def stamp_record(metadata: dict[str, str], patches: list[Path]) -> dict:
+    record = series_record(patches)
+    record['archive_sha256'] = metadata['sha256']
+    return record
+
+
+def read_stamp(path: Path) -> dict | None:
     try:
-        return json.loads(path.read_text(encoding='utf-8'))['series']
-    except (OSError, ValueError, KeyError, TypeError):
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
         return None
+    return value if isinstance(value, dict) else None
+
+
+def stamp_matches(stamp: dict | None, record: dict) -> bool:
+    return (stamp is not None
+            and stamp.get('series') == record['series']
+            and stamp.get('archive_sha256') == record['archive_sha256'])
 
 
 def write_stamp(path: Path, record: dict) -> None:
@@ -177,12 +190,17 @@ def patch_problems(patches: list[Path]) -> list[str]:
 
 def fetch_archive(metadata: dict[str, str], archive: Path) -> None:
     archive.parent.mkdir(parents=True, exist_ok=True)
-    if not archive.exists():
-        print(f'Downloading {metadata["url"]}')
-        temporary = archive.with_suffix(archive.suffix + '.download')
-        with urlopen(metadata['url']) as response, temporary.open('wb') as output:
-            shutil.copyfileobj(response, output)
-        os.replace(temporary, archive)
+    if archive.exists() and sha256(archive) == metadata['sha256']:
+        verify_archive(archive, metadata['sha256'])
+        return
+    if archive.exists():
+        print(f'Cached {archive.name} does not match {metadata["sha256"]}; '
+              'downloading it again')
+    print(f'Downloading {metadata["url"]}')
+    temporary = archive.with_suffix(archive.suffix + '.download')
+    with urlopen(metadata['url']) as response, temporary.open('wb') as output:
+        shutil.copyfileobj(response, output)
+    os.replace(temporary, archive)
     verify_archive(archive, metadata['sha256'])
 
 
@@ -235,19 +253,22 @@ def is_install_tree(name: str) -> bool:
 def prepare_source(metadata: dict[str, str], source_dir: Path, archive: Path,
                    patches: list[Path], record: dict) -> None:
     """Make source_dir the pristine tarball plus the series. A tree stamped
-    with another series (or none) is replaced by a fresh extraction; the
-    build and install trees inside it move over. Build trees survive only if
-    the old tree was pristine: unchanged files then keep their tarball mtimes
-    and patched files are newer, so ninja rebuilds exactly what changed. After
-    a patched tree they are removed, since a reverted file goes back to an
-    older mtime that ninja would not notice."""
+    for another archive or series (or none) is replaced by a fresh
+    extraction; the build and install trees inside it move over. Build trees
+    survive only if the old tree was pristine and came from the same archive:
+    unchanged files then keep their tarball mtimes and patched files are
+    newer, so ninja rebuilds exactly what changed. After a patched tree they
+    are removed, since a reverted file goes back to an older mtime that ninja
+    would not notice."""
     previous = read_stamp(source_dir / STAMP) if source_dir.exists() else None
-    if source_dir.exists() and previous == record['series']:
+    if source_dir.exists() and stamp_matches(previous, record):
         print(f'DPDK source at {source_dir} has the current patch series '
               f'({len(patches)} patches)')
         return
     fetch_archive(metadata, archive)
-    keep_builds = previous in (None, EMPTY_SERIES)
+    keep_builds = (previous is not None
+                   and previous.get('archive_sha256') == record['archive_sha256']
+                   and previous.get('series') == EMPTY_SERIES)
     with tempfile.TemporaryDirectory(
             prefix='dpdk-extract-', dir=archive.parent) as temporary:
         temporary_path = Path(temporary)
@@ -255,8 +276,8 @@ def prepare_source(metadata: dict[str, str], source_dir: Path, archive: Path,
         apply_series(extracted, patches)
         write_stamp(extracted / STAMP, record)
         if source_dir.exists():
-            print(f'Re-extracting {source_dir}: its patch series '
-                  f'{previous or "(no stamp)"} is not {record["series"]}')
+            print(f'Re-extracting {source_dir}: its archive or patch series '
+                  f'is not the current one')
             for entry in source_dir.iterdir():
                 if is_install_tree(entry.name) or (keep_builds and is_build_tree(entry.name)):
                     os.replace(entry, extracted / entry.name)
@@ -354,13 +375,12 @@ def configure_and_build(source_dir: Path, build_dir: Path, prefix: Path,
     if jobs:
         ninja_cmd.append(f'-j{jobs}')
     run(ninja_cmd, env=env)
-    # An install of another series is removed first, so a file only an old
-    # patch installed does not linger. No stamp counts as the empty series:
-    # every install made before D-131 is pristine.
-    installed = read_stamp(prefix / STAMP) or EMPTY_SERIES
-    if installed != record['series'] and prefix.exists():
-        print(f'Removing {prefix}: installed patch series {installed} '
-              f'is not {record["series"]}')
+    # An install of another archive or series is removed first, so a file
+    # only an old patch installed does not linger.
+    installed = read_stamp(prefix / STAMP)
+    if prefix.exists() and not stamp_matches(installed, record):
+        print(f'Removing {prefix}: installed archive or patch series '
+              f'is not the current one')
         shutil.rmtree(prefix)
     install_cmd = ['ninja', '-C', str(build_dir)]
     if jobs:
@@ -427,7 +447,7 @@ def main() -> int:
     patches = patch_series()
     if args.check_patches:
         return check_patches(metadata, archive, patches)
-    record = series_record(patches)
+    record = stamp_record(metadata, patches)
     build_dir = dpdk_dir / f'build{suffix}'
     check_af_xdp_dependencies(args.af_xdp)
     prepare_source(metadata, dpdk_dir, archive, patches, record)

@@ -660,12 +660,13 @@ class WorkflowTest(unittest.TestCase):
                     "RUN_DIR", "HISTORY_DIR"):
             self.assertIn(key, step["run"])
 
-    def test_bootstrap_prints_commands_only_in_a_dry_run(self):
-        step = self.step("Bootstrap pinned DPDK")
-        self.assertIn("BENCH_DRY_RUN", step["run"])
-        self.assertIn("exit 0", step["run"])
-        library_path = self.step("Record the DPDK library path")
-        self.assertEqual(library_path["if"], "env.BENCH_DRY_RUN != 'true'")
+    def test_commit_loop_uses_stable_helper_for_both_samples(self):
+        keep = self.step("Keep the orchestration tools stable")
+        self.assertIn("bench_commit.sh", keep["run"])
+        build = self.step("Build and measure each commit")
+        self.assertIn('bench_commit.sh" "$sha"', build["run"])
+        confirm = self.step("Confirm flagged commits with a second sample")
+        self.assertIn('bench_commit.sh" "$sha" --confirm', confirm["run"])
 
     def test_issue_list_fetches_comment_bodies_for_dedupe(self):
         step = self.step("Open, update or close one issue per benchmark")
