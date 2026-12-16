@@ -15360,3 +15360,27 @@ BESS (release notes, API changes section, and the sources):
 
 **Revisit when** DPDK offers a public DMA map of user memory without a device, or a pool needs more than one
 normal-page part.
+
+## D-219 Filtered event reads skip other types in the hub and wake only matching readers
+
+**Status:** accepted (2026-12-16). Extends D-084's `EventHub::Read` and `WatchEvents`.
+
+**Code:** `core/stats/event_hub.{h,cc}` and `event_hub_test.cc`; `core/control/api_v2.cc` and
+`api_v2_test.cc`.
+
+**Decision.** `EventHub::Read` takes a `types` span. Nonmatching events are skipped in place without copying,
+advancing `next`; a batch stops before a filtered-out event once it has matched one, so a client cursor never
+skips an unread wanted event. Filtered readers register two hashed wake bits; `Emit` and `DrainWorkers` wake
+only when an unfiltered reader or a matching bit is present. A hash collision can cause an extra wake, never
+miss a watched type. A lost event still wakes readers. With no active filtered reader the hub does not hash.
+`WatchEvents` passes its type filter to the hub and writes `bess.progress` for a read that advanced only past
+filtered events.
+
+**Why.** A filtered `WatchEvents` stream previously copied every event into a `ReadResult` and woke its
+reader for every event (including every `bess.transaction`), then discarded the events outside the filter.
+With the same UPF plugin and upfd binaries, a paired A/B at 100k sessions, 10k offered cycles/s for 10 s
+showed p50 cycle latency 2.52/3.34 ms (old `db74b6d7` stage) versus 1.14/1.26 ms (this change), with completed
+cycles 99,982/99,998 versus 100,000/99,731 at host load 2.0-3.2.
+
+**Evidence.** `core/stats_event_hub_test`: 22 tests passed; `core/control/api_v2_test`: 32 tests passed;
+`.scratch/evidence/latest-20261216/bess-abba/{old-1,new-2,new-3,old-4}`.

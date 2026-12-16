@@ -509,6 +509,52 @@ TEST(EventHubTest, AWaitingReaderWakesForAnEventAndForClose) {
   closing.join();
 }
 
+TEST(EventHubTest, FilteredReadSkipsOtherTypesWithoutCopyingThem) {
+  EventHub hub(8, 4);
+  hub.Emit("skip", "s", {{"payload", std::string(1024, 'x')}});
+  hub.Emit("keep", "s", {{"i", "1"}});
+  hub.Emit("skip", "s", {});
+  hub.Emit("keep", "s", {{"i", "2"}});
+  const std::string_view wanted[] = {"keep"};
+  const auto first = hub.Read(1, 8, milliseconds(0), wanted);
+  ASSERT_EQ(1u, first.events.size());
+  EXPECT_EQ("keep", first.events[0].type);
+  EXPECT_EQ(2u, first.events[0].sequence);
+  EXPECT_EQ("1", first.events[0].fields.at("i"));
+  EXPECT_EQ(3u, first.next);  // the trailing skip is left for the next Read
+  const auto second = hub.Read(first.next, 8, milliseconds(0), wanted);
+  ASSERT_EQ(1u, second.events.size());
+  EXPECT_EQ(4u, second.events[0].sequence);
+  EXPECT_EQ(5u, second.next);
+
+  hub.Emit("skip", "s", {});
+  const auto skipped = hub.Read(second.next, 8, milliseconds(0), wanted);
+  EXPECT_TRUE(skipped.events.empty());
+  EXPECT_EQ(6u, skipped.next);
+}
+
+TEST(EventHubTest, FilteredReadWaitsForAWantedEventOrTheTimeout) {
+  EventHub hub;
+  std::thread writer([&] {
+    std::this_thread::sleep_for(milliseconds(20));
+    hub.Emit("skip", "s", {});
+    std::this_thread::sleep_for(milliseconds(20));
+    hub.Emit("keep", "s", {});
+  });
+  const std::string_view wanted[] = {"keep"};
+  const auto got = hub.Read(1, 8, milliseconds(2000), wanted);
+  writer.join();
+  ASSERT_EQ(1u, got.events.size());
+  EXPECT_EQ("keep", got.events[0].type);
+  EXPECT_EQ(2u, got.events[0].sequence);
+  EXPECT_EQ(3u, got.next);
+
+  hub.Emit("skip", "s", {});
+  const auto idle = hub.Read(3, 8, milliseconds(20), wanted);
+  EXPECT_TRUE(idle.events.empty());
+  EXPECT_EQ(4u, idle.next);
+}
+
 // Four workers post while the control side drains: every accepted event is
 // in the log once, per-worker order holds, and accepted + lost = posted.
 TEST(EventHubTest, ConcurrentPostersAndDrainLoseNothingUncounted) {
