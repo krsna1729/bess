@@ -1344,7 +1344,11 @@ grpc::Status ControlV2Service::WatchEvents(grpc::ServerContext *context,
                                            grpc::ServerWriter<v2::Event> *writer) {
   // The hub has its own lock: no control-plane lock is held while streaming.
   stats::EventHub &hub = runtime::runtime().events();
-  const std::set<std::string> types(request->types().begin(), request->types().end());
+  std::vector<std::string_view> types;
+  types.reserve(static_cast<size_t>(request->types_size()));
+  for (const std::string &type : request->types()) {
+    types.emplace_back(type);
+  }
   const uint64_t epoch = transactions_.epoch();
   const uint64_t now_next = hub.next_sequence();
   uint64_t next = request->from_sequence() != 0 ? request->from_sequence() : now_next;
@@ -1371,8 +1375,13 @@ grpc::Status ControlV2Service::WatchEvents(grpc::ServerContext *context,
     return grpc::Status::OK;
   }
   while (!context->IsCancelled()) {
-    // Short waits: cancellation is noticed within one.
-    stats::EventHub::ReadResult got = hub.Read(next, 256, std::chrono::milliseconds(200));
+    const uint64_t asked = next;
+    // Short waits: cancellation is noticed within one. The hub skips other
+    // event types without copying them and waits the rest of the 200 ms for
+    // one of ours, so a busy log produces one progress event per wait, not
+    // one per skipped event.
+    stats::EventHub::ReadResult got =
+        hub.Read(next, 256, std::chrono::milliseconds(200), types);
     if (got.gap_to != 0) {
       v2::Event gap;
       gap.set_type("bess.gap");
@@ -1384,13 +1393,7 @@ grpc::Status ControlV2Service::WatchEvents(grpc::ServerContext *context,
         return grpc::Status::OK;
       }
     }
-    bool skipped = false, wrote = false;
     for (const stats::Event &e : got.events) {
-      if (!types.empty() && types.count(e.type) == 0) {
-        skipped = true;
-        continue;
-      }
-      wrote = true;
       v2::Event out;
       out.set_sequence(e.sequence);
       out.set_daemon_epoch(epoch);
@@ -1405,19 +1408,19 @@ grpc::Status ControlV2Service::WatchEvents(grpc::ServerContext *context,
         return grpc::Status::OK;  // the client went away
       }
     }
-    if (skipped && !wrote) {
+    next = got.next;
+    if (got.events.empty() && next > (got.gap_to != 0 ? got.gap_to : asked)) {
       // Only filtered-out events: tell the client how far the stream got, so
       // a reconnect does not ask for (and report a gap in) what it filtered.
       v2::Event progress;
       progress.set_type("bess.progress");
       progress.set_source("bessd");
       progress.set_daemon_epoch(epoch);
-      progress.set_sequence(got.next - 1);
+      progress.set_sequence(next - 1);
       if (!writer->Write(progress)) {
         return grpc::Status::OK;
       }
     }
-    next = got.next;
     if (got.closed) {
       return grpc::Status(grpc::StatusCode::UNAVAILABLE, "bessd is shutting down");
     }

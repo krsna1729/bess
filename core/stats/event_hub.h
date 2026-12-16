@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -118,8 +119,10 @@ class EventHub {
     bool closed = false;
   };
   // Events with sequence >= `from` (0: the next one emitted), at most `max`,
-  // waiting up to `wait` for the first.
-  ReadResult Read(uint64_t from, size_t max, std::chrono::milliseconds wait);
+  // waiting up to `wait` for one of `types` (empty: every type). Events of
+  // other types are skipped without copying; `next` advances past them.
+  ReadResult Read(uint64_t from, size_t max, std::chrono::milliseconds wait,
+                  std::span<const std::string_view> types = {});
   void Close();
 
   uint64_t next_sequence() const;
@@ -162,6 +165,7 @@ class EventHub {
 
   uint64_t AppendLocked(StoredEvent event);
   uint64_t LoseLocked() noexcept;
+  bool ReaderWantsLocked(std::string_view type) const;
 
   const size_t log_capacity_;
   // The injected hook outlives all retained storage. Post and Full never use it.
@@ -174,6 +178,11 @@ class EventHub {
   uint64_t next_sequence_ = 1;
   std::atomic<uint64_t> memory_lost_{0};
   bool closed_ = false;
+  // Active Read callers; protected by mutex_. A filtered caller marks two
+  // hashed bits (false positives only cause an extra wakeup).
+  uint32_t unfiltered_readers_ = 0;
+  uint32_t filtered_readers_ = 0;
+  std::array<uint32_t, 256> watched_bits_{};
   std::vector<Text, Allocator<Text>> source_names_;  // ids without kNamedSource
 };
 

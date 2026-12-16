@@ -332,6 +332,31 @@ class ApiV2ServiceTest : public ::testing::Test {
   std::unique_ptr<v2::Control::Stub> stub_;
 };
 
+TEST_F(ApiV2ServiceTest, WatchEventsCoalescesProgressForFilteredEvents) {
+  const uint64_t epoch = Epoch();
+  v2::WatchEventsRequest req;
+  req.set_daemon_epoch(epoch);
+  req.add_types("wanted");
+  grpc::ClientContext ctx;
+  auto stream = stub_->WatchEvents(&ctx, req);
+  v2::Event event;
+  ASSERT_TRUE(stream->Read(&event));
+  ASSERT_EQ("bess.start", event.type());
+  const uint64_t first = event.sequence();
+  for (int i = 0; i < 1000; i++) {
+    (void)bess::runtime::runtime().events().Emit("skip", "test", {});
+  }
+  ASSERT_TRUE(stream->Read(&event));
+  EXPECT_EQ("bess.progress", event.type());
+  EXPECT_EQ(first + 999, event.sequence());
+  (void)bess::runtime::runtime().events().Emit("wanted", "test", {});
+  ASSERT_TRUE(stream->Read(&event));
+  EXPECT_EQ("wanted", event.type());
+  EXPECT_EQ(first + 1000, event.sequence());
+  ctx.TryCancel();
+  stream->Finish();
+}
+
 TEST_F(ApiV2ServiceTest, ValidateDiffPlanApplyGet) {
   const v2::Pipeline desired = SamplePipeline();
 

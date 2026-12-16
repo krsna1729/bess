@@ -26,6 +26,18 @@ void AppendNumber(Text &text, uint64_t value) {
   text.append(digits, static_cast<size_t>(converted.ptr - digits));
 }
 
+std::array<size_t, 2> TypeBits(std::string_view type) {
+  uint64_t hash = 1469598103934665603ull;
+  for (const unsigned char c : type) {
+    hash ^= c;
+    hash *= 1099511628211ull;
+  }
+  hash ^= hash >> 33;
+  hash *= 0xff51afd7ed558ccdull;
+  hash ^= hash >> 33;
+  return {static_cast<size_t>(hash & 255), static_cast<size_t>((hash >> 32) & 255)};
+}
+
 }  // namespace
 
 // One worker's ring: the worker produces, DrainWorkers consumes.
@@ -168,10 +180,22 @@ uint64_t EventHub::LoseLocked() noexcept {
   return next_sequence_++;
 }
 
+bool EventHub::ReaderWantsLocked(std::string_view type) const {
+  if (unfiltered_readers_ != 0) {
+    return true;
+  }
+  if (filtered_readers_ == 0) {
+    return false;
+  }
+  const auto [first, second] = TypeBits(type);
+  return watched_bits_[first] != 0 && watched_bits_[second] != 0;
+}
+
 uint64_t EventHub::Emit(std::string type, std::string source,
                         const std::map<std::string, std::string> &fields,
                         uint64_t generation) {
   uint64_t seq;
+  bool wake = false;
   {
     std::lock_guard<std::mutex> guard(mutex_);
     try {
@@ -183,17 +207,22 @@ uint64_t EventHub::Emit(std::string type, std::string source,
         event.SetField(key, value);
       }
       seq = AppendLocked(std::move(event));
+      wake = ReaderWantsLocked(type);
     } catch (const std::bad_alloc &) {
       // Operational telemetry is best effort, never a failed committed RPC.
       seq = LoseLocked();
+      wake = true;
     }
   }
-  cv_.notify_all();
+  if (wake) {
+    cv_.notify_all();
+  }
   return seq;
 }
 
 size_t EventHub::DrainWorkers() {
   size_t moved = 0;
+  bool wake = false;
   {
     std::lock_guard<std::mutex> guard(mutex_);
     for (int wid = 0; wid < kMaxWorkers; wid++) {
@@ -209,9 +238,11 @@ size_t EventHub::DrainWorkers() {
             loss.source = "worker";
             AppendNumber(loss.source, static_cast<uint64_t>(wid));
             loss.SetField("count", w.lost_before);
+            wake = wake || ReaderWantsLocked(loss.type);
             AppendLocked(std::move(loss));
           } catch (const std::bad_alloc &) {
             LoseLocked();
+            wake = true;
           }
         }
         try {
@@ -234,53 +265,122 @@ size_t EventHub::DrainWorkers() {
             AppendNumber(event.source, w.source);
           }
           event.SetField("worker", static_cast<uint64_t>(wid));
+          wake = wake || ReaderWantsLocked(event.type);
           AppendLocked(std::move(event));
         } catch (const std::bad_alloc &) {
           LoseLocked();
+          wake = true;
         }
         moved++;
       }
       r.head.store(head, std::memory_order_release);
     }
   }
-  if (moved != 0) {
+  if (moved != 0 && wake) {
     cv_.notify_all();
   }
   return moved;
 }
 
-EventHub::ReadResult EventHub::Read(uint64_t from, size_t max, std::chrono::milliseconds wait) {
+EventHub::ReadResult EventHub::Read(uint64_t from, size_t max, std::chrono::milliseconds wait,
+                                    std::span<const std::string_view> types) {
   ReadResult out;
+  const auto deadline = std::chrono::steady_clock::now() + wait;
   std::unique_lock<std::mutex> lock(mutex_);
+  const bool unfiltered = types.empty();
+  std::array<uint64_t, 4> watched{};
+  if (unfiltered) {
+    ++unfiltered_readers_;
+  } else {
+    ++filtered_readers_;
+    for (const std::string_view type : types) {
+      const auto [first, second] = TypeBits(type);
+      watched[first / 64] |= uint64_t{1} << (first % 64);
+      watched[second / 64] |= uint64_t{1} << (second % 64);
+    }
+    for (size_t word = 0; word < watched.size(); ++word) {
+      for (size_t bit = 0; bit < 64; ++bit) {
+        if ((watched[word] & (uint64_t{1} << bit)) != 0) {
+          ++watched_bits_[word * 64 + bit];
+        }
+      }
+    }
+  }
+  struct ReaderUnlink {
+    EventHub *hub;
+    std::array<uint64_t, 4> watched;
+    bool unfiltered;
+    ~ReaderUnlink() {
+      if (unfiltered) {
+        --hub->unfiltered_readers_;
+        return;
+      }
+      --hub->filtered_readers_;
+      for (size_t word = 0; word < watched.size(); ++word) {
+        for (size_t bit = 0; bit < 64; ++bit) {
+          if ((watched[word] & (uint64_t{1} << bit)) != 0) {
+            --hub->watched_bits_[word * 64 + bit];
+          }
+        }
+      }
+    }
+  } unlink{this, watched, unfiltered};
   if (from == 0) {
     from = next_sequence_;
   }
-  cv_.wait_for(lock, wait, [&] { return closed_ || next_sequence_ > from; });
-  out.closed = closed_;
-  auto at = std::lower_bound(
-      log_.begin(), log_.end(), from,
-      [](const StoredEvent &event, uint64_t sequence) { return event.sequence < sequence; });
-  const uint64_t first = at == log_.end() ? next_sequence_ : at->sequence;
-  if (from < first) {
-    out.gap_from = from;
-    out.gap_to = first;
-    from = first;
-  }
-  out.next = from;
-  for (; at != log_.end() && out.events.size() < max && at->sequence == out.next; ++at) {
-    Event &event = out.events.emplace_back();
-    event.sequence = at->sequence;
-    event.time_ns = at->time_ns;
-    event.generation = at->generation;
-    event.type.assign(at->type.data(), at->type.size());
-    event.source.assign(at->source.data(), at->source.size());
-    for (const auto &[key, value] : at->fields) {
-      event.fields.emplace(std::string(key.data(), key.size()),
-                           std::string(value.data(), value.size()));
+  const auto wanted = [&](const StoredEvent &event) {
+    if (types.empty()) return true;
+    const std::string_view type(event.type.data(), event.type.size());
+    return std::find(types.begin(), types.end(), type) != types.end();
+  };
+  for (;;) {
+    while (!closed_ && next_sequence_ <= from) {
+      if (!cv_.wait_until(lock, deadline, [&] { return closed_ || next_sequence_ > from; })) {
+        out.closed = closed_;
+        out.next = from;
+        return out;
+      }
     }
-    out.next++;
+    out.closed = closed_;
+    auto at = std::lower_bound(
+        log_.begin(), log_.end(), from,
+        [](const StoredEvent &event, uint64_t sequence) { return event.sequence < sequence; });
+    const uint64_t first = at == log_.end() ? next_sequence_ : at->sequence;
+    if (from < first) {
+      if (out.gap_to == 0) {
+        out.gap_from = from;
+        out.gap_to = first;
+      }
+      from = first;
+    }
+    out.next = from;
+    if (max == 0) return out;
+    for (; at != log_.end() && at->sequence == out.next && out.events.size() < max; ++at) {
+      if (!wanted(*at)) {
+        // Filtered events before a match are skipped in place; after one they
+        // are left for the next Read so `next` never runs past its client's
+        // cursor.
+        if (!out.events.empty()) break;
+        ++out.next;
+        ++from;
+        continue;
+      }
+      Event &event = out.events.emplace_back();
+      event.sequence = at->sequence;
+      event.time_ns = at->time_ns;
+      event.generation = at->generation;
+      event.type.assign(at->type.data(), at->type.size());
+      event.source.assign(at->source.data(), at->source.size());
+      for (const auto &[key, value] : at->fields) {
+        event.fields.emplace(std::string(key.data(), key.size()),
+                             std::string(value.data(), value.size()));
+      }
+      ++out.next;
+      ++from;
+    }
+    if (!out.events.empty() || out.closed || out.gap_to != 0) return out;
+    if (std::chrono::steady_clock::now() >= deadline) return out;
   }
-  return out;
 }
 
 void EventHub::Close() {
