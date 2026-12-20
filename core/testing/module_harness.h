@@ -102,16 +102,19 @@ class ModuleHarness {
   std::map<gate_idx_t, std::vector<Bytes>> Run(Module *m, gate_idx_t igate,
                                                const std::vector<Bytes> &in,
                                                std::vector<gate_idx_t> ogates = {});
-  // Runs `m`'s first task (a task module: DRR, Queue, ...) once and returns
-  // what reached each gate of `ogates` (by default 0-15 as far as `m` has
-  // them): what the module sends of the packets fed to it before.
+  // Runs `m`'s task `task` (its first by default; a task module: DRR, Queue,
+  // ...) once and returns what reached each gate of `ogates` (by default 0-15
+  // as far as `m` has them): what the module sends of the packets fed to it
+  // before.
   std::map<gate_idx_t, std::vector<Bytes>> RunTask(Module *m,
-                                                   std::vector<gate_idx_t> ogates = {});
-  // Runs `first`'s first task once through the modules the test connected and
+                                                   std::vector<gate_idx_t> ogates = {},
+                                                   size_t task = 0);
+  // Runs `first`'s task `task` once through the modules the test connected and
   // returns what reached each of `last`'s `ogates`, with metadata offsets
   // computed as in RunPipeline: what a source module writes, as a reader sees it.
   std::map<gate_idx_t, std::vector<Bytes>> RunTaskPipeline(Module *first, Module *last,
-                                                           std::vector<gate_idx_t> ogates = {});
+                                                           std::vector<gate_idx_t> ogates = {},
+                                                           size_t task = 0);
 
   // Runs `in` into `first`'s input gate `igate` through the modules the test
   // connected (ModuleGraph::ConnectModules) and returns what reached each of

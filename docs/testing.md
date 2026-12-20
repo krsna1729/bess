@@ -258,6 +258,7 @@ their own `test()`.
 | `modules_vxlan_decap_test` | 264 | 209.6 | 210.8 |
 | `modules_vxlan_encap_test` | 264 | 210.0 | 211.0 |
 | `modules_wildcard_match_test` | 264 | 210.1 | 210.3 |
+| `modules_worker_handoff_test` | 264 | not measured | not measured |
 | `modules_worker_split_test` | 264 | 210.1 | 210.3 |
 | `rcu_rcu_scheduler_test` | 264 | 209.3 | 209.8 |
 | `sample_plugin_sequential_update` | 264 | 209.9 | 210.7 |

@@ -1670,6 +1670,27 @@ message WorkerSplitArg {
   map<uint32, uint32> worker_gates = 1; // ogate -> worker mask
 }
 
+/**
+ * WorkerHandoff sends each packet on from the worker its metadata attribute
+ * names. A packet whose worker is the one running the module continues on gate
+ * 0 at once; the others go, in bursts, into their worker's channel, and that
+ * worker's own task sends them on gate 0 in a later round. Task `i` drains
+ * channel `i` and must run on worker `i` (a resume refuses otherwise). A
+ * packet naming a worker at or past `workers` continues where it is, counted
+ * as unowned. Each channel keeps its producers' order; a full channel drops
+ * the rest of the burst, counted. Observations, per producing worker:
+ * `handed_off_packets`, `handoffs` (bursts; packets per handoff is their
+ * ratio), `refused_packets`, `unowned_packets`.
+ *
+ * __Input Gates__: 1
+ * __Output Gates__: 1
+ */
+message WorkerHandoffArg {
+  string attribute = 1; /// The 1-byte metadata attribute that names a packet's worker (required).
+  uint32 workers = 2; /// Channels and tasks, one per worker id 0..workers-1 (1 to 64, required).
+  uint64 capacity = 3; /// Packets each channel holds (default 1024).
+}
+
 // Which bytes a meter charges. The historical unit, and the default, is the
 // whole L2 frame. L3 counts the IP datagram (IPv4 or IPv6, parsed from the
 // version nibble at `byte_offset` if the packet carries no parsed protocol);

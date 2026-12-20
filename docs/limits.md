@@ -85,6 +85,7 @@ Columns:
 | Split | value size; packet offset | 1-8 B; 0-1,024, and `offset` + `size` at most the packet data room | `Split::Init` (`split.cc`), the default pool's data room (`--packet_data_room`) | No | EINVAL; a packet whose first segment ends before `offset` + `size` is dropped |
 | VLANSplit | gates | 4,096 (one per VID) | `kNumOGates` | No | — |
 | WorkerSplit | gates | 64 (one per worker) | `kNumOGates` | No | — |
+| WorkerHandoff | workers; packets per channel | 1-64; default 1,024, at most 2^30 - 1 | `Worker::kMaxWorkers`, `HandoffChannel::kMaxCapacity` (`dataplane/handoff.h`) | `workers`, `capacity` | EINVAL; a full channel drops the rest of the burst, counted as `refused_packets` |
 | L2Forward | table size; bucket | 64M (default 1,024); 4 | `kMaxTableSize`, `kDefaultTableSize`, `kMaxBucketSize` (`l2_forward.cc`) | `size`, `bucket` | EINVAL |
 | Bridge | dynamic MACs | default 1,024 | `BridgeArg.size` | yes | ENOSPC "FDB full" |
 | Bridge | flood group members | 64 | `Fdb::kMaxFloodGroup` | No | refused |

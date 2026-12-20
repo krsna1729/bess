@@ -1831,6 +1831,84 @@ TEST_F(ApiV2ServiceTest, ASingleWorkerModuleReachedFromTwoWorkersIsRefused) {
   EXPECT_TRUE(is_worker_running(bess::dataplane::WorkerId(0)));
 }
 
+// WorkerHandoff's task i drains worker i's channel (D-221): with its two tasks
+// crossed the resume is refused, naming the module, and the workers stay
+// paused; placed on their workers, the same graph resumes.
+TEST_F(ApiV2ServiceTest, AWorkerHandoffTaskOffItsWorkerIsRefused) {
+  v2::Pipeline p;
+  for (int wid : {0, 1}) {
+    auto *w = p.add_workers();
+    w->set_wid(wid);
+    w->set_core(0);
+  }
+  bess::pb::SourceArg source;
+  source.set_pkt_size(60);
+  source.set_burst(1);
+  auto *src = p.add_modules();
+  src->set_name("src0");
+  src->set_mclass("Source");
+  ASSERT_TRUE(src->mutable_arg()->PackFrom(source));
+  bess::pb::SetMetadataArg owner;
+  auto *attr = owner.add_attrs();
+  attr->set_name("owner");
+  attr->set_size(1);
+  attr->set_value_int(1);
+  auto *set = p.add_modules();
+  set->set_name("owner");
+  set->set_mclass("SetMetadata");
+  ASSERT_TRUE(set->mutable_arg()->PackFrom(owner));
+  bess::pb::WorkerHandoffArg handoff;
+  handoff.set_attribute("owner");
+  handoff.set_workers(2);
+  auto *wh = p.add_modules();
+  wh->set_name("wh");
+  wh->set_mclass("WorkerHandoff");
+  ASSERT_TRUE(wh->mutable_arg()->PackFrom(handoff));
+  auto *sink = p.add_modules();
+  sink->set_name("sink");
+  sink->set_mclass("Sink");
+  for (const auto &[up, down] : {std::pair{"src0", "owner"}, std::pair{"owner", "wh"},
+                                 std::pair{"wh", "sink"}}) {
+    auto *c = p.add_connections();
+    c->set_upstream(up);
+    c->set_downstream(down);
+  }
+  auto *t = p.add_tasks();
+  t->set_module("src0");
+  t->set_wid(0);
+  for (uint32_t task : {0u, 1u}) {
+    auto *drain = p.add_tasks();
+    drain->set_module("wh");
+    drain->set_task(task);
+    drain->set_wid(1 - static_cast<int>(task));  // crossed
+  }
+
+  const auto apply = [&](const v2::Pipeline &desired) {
+    grpc::ClientContext ctx;
+    v2::ApplyPipelineRequest req;
+    *req.mutable_pipeline() = desired;
+    req.set_daemon_epoch(Epoch());
+    v2::ApplyPipelineResponse resp;
+    return stub_->ApplyPipeline(&ctx, req, &resp);
+  };
+  const grpc::Status applied = apply(p);
+  ASSERT_TRUE(applied.ok()) << applied.error_message();
+  const auto refused = control_plane_->ResumeAll();
+  ASSERT_FALSE(refused) << "task 0 runs on worker 1";
+  EXPECT_EQ(EINVAL, refused.error().err);
+  EXPECT_NE(std::string::npos, refused.error().message.find("'wh'")) << refused.error().message;
+  EXPECT_FALSE(is_worker_running(bess::dataplane::WorkerId(0)));
+  EXPECT_FALSE(is_worker_running(bess::dataplane::WorkerId(1)));
+
+  p.mutable_tasks(1)->set_wid(0);
+  p.mutable_tasks(2)->set_wid(1);
+  const grpc::Status placed = apply(p);
+  ASSERT_TRUE(placed.ok()) << placed.error_message();
+  ASSERT_TRUE(control_plane_->ResumeAll()) << "each task on its worker";
+  EXPECT_TRUE(is_worker_running(bess::dataplane::WorkerId(0)));
+  EXPECT_TRUE(is_worker_running(bess::dataplane::WorkerId(1)));
+}
+
 // A worker resumed alone (the legacy per-worker resume) first sends PreResume
 // to the modules it runs, so they rebind to what changed while it was paused.
 TEST_F(ApiV2ServiceTest, ResumingOneWorkerSendsPreResumeToItsModules) {

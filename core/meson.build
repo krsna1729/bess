@@ -198,6 +198,7 @@ module_sources = files(
   'modules/vxlan_decap.cc',
   'modules/vxlan_encap.cc',
   'modules/wildcard_match.cc',
+  'modules/worker_handoff.cc',
   'modules/worker_split.cc',
 )
 
@@ -913,6 +914,7 @@ unit_test_sources = [
   'modules/vlan_kernels_test.cc',
   'modules/mpls_pop_test.cc',
   'modules/dump_test.cc',
+  'modules/worker_handoff_test.cc',
   'modules/worker_split_test.cc',
   'packet_cursor_test.cc',
   'packet_test.cc',

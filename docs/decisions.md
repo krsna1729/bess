@@ -15420,3 +15420,50 @@ wid-1 test fails without UsageReport's override and passes with it. Built with `
 in `bess-ci:ubuntu-24.04`.
 
 **Revisit when** a module needs a placement its declared limit forbids: change the declaration, not the check.
+
+## D-221 WorkerHandoff: send a packet on from the worker a metadata attribute names
+
+**Status:** accepted (2026-12-21). The first module on D-054's handoff substrate.
+
+**Code:** `core/modules/worker_handoff.{h,cc}`, `protobuf/module_msg.proto` (`WorkerHandoffArg`),
+`core/testing/module_harness.{h,cc}` (`RunTask` takes a task index); tests
+`core/modules/worker_handoff_test.cc` and `ApiV2ServiceTest.AWorkerHandoffTaskOffItsWorkerIsRefused` in
+`core/control/api_v2_test.cc`; `docs/limits.md`.
+
+**Context.** A consumer that keeps per-flow state can pick the worker that owns a flow (a lookup result, an
+allocation), but nothing could move a packet there: Queue has one consumer task wherever it is placed, and
+WorkerSplit splits by the worker a packet is already on. A NIC cannot always steer to the owner (a tunnel's
+outer header names the peer, not the flow). Handing off costs cache lines per handoff, so the handoff has to
+be per burst and per owner, never per packet, and must cost nothing when the NIC already steered right.
+
+**Decision.**
+
+- **The owner is a 1-byte metadata attribute**, written upstream by whatever knows it. A packet whose owner is
+  the running worker continues on gate 0 at once; if the whole batch is local, the batch goes on as is.
+- **One channel per worker, `kMpSc`, drained by that worker's task.** The module registers `workers` tasks;
+  task `i` drains channel `i` and must run on worker `i`, which `CheckModuleConstraints` enforces (a resume
+  refuses it, D-220). A batch's remote packets are sorted by owner (a counting sort over one stack array) and
+  each owner gets one `TryPuntBurst`; each owner's packets keep their order.
+- **Back-pressure is drop, counted.** A full channel refuses the rest of the burst; those packets are freed
+  and counted. An owner at or past `workers` has no channel: the packet continues where it is, counted as
+  unowned.
+- **Counts per producing worker, each on its own cache line, written only by that worker** (relaxed load and
+  store): `handed_off_packets`, `handoffs` (bursts; their ratio is packets per handoff, the figure a handoff's
+  cost follows), `refused_packets`, `unowned_packets`, as `bess_module_observations_total` with a `worker`
+  label. Counting moves no line between cores.
+
+**Cost.** All-local batch: the owner loop is 20 instructions a packet in `ProcessBatch` (GCC 14, `-O2
+-march=x86-64-v3`, `objdump`): two loads (the packet pointer and its owner byte) and a byte store, no atomic
+and no call; then the batch goes on unchanged. A remote packet adds one store into the burst array; each
+owner named in a batch adds one multi-producer enqueue. No module changes for graphs that do not use it.
+
+**Evidence.** `core/modules_worker_handoff_test`: 6 passed (all-local continues and hands off nothing, the
+counts reading zero; a mixed batch keeps local order and leaves the rest in worker 1's channel in order as one
+burst; three workers get one handoff each; an owner past the channels stays; a full channel keeps what fits
+and drops the rest, counted; Init refuses a missing attribute and a worker count outside 1-64); peak 190.2 MiB
+(`ci-gcc`, debugoptimized). `core/control_api_v2_test`: 34 passed, the new test refusing crossed tasks and
+resuming them placed. `tools/check_limits.py` and `tools/check_test_memory.py` pass. Built with
+`tools/ci_profile.py --compiler gcc` in `bess-ci:ubuntu-24.04`.
+
+**Revisit when** a consumer needs a context larger than the packet's metadata (a `HandoffChannel` context
+type), a policy other than drop, or more than 64 workers.

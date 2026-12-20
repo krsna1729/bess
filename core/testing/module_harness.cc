@@ -400,22 +400,23 @@ std::map<gate_idx_t, std::vector<Bytes>> ModuleHarness::RunQueued(
 }
 
 std::map<gate_idx_t, std::vector<Bytes>> ModuleHarness::RunTask(Module *m,
-                                                                std::vector<gate_idx_t> ogates) {
-  return RunTaskPipeline(m, m, std::move(ogates));
+                                                                std::vector<gate_idx_t> ogates,
+                                                                size_t task) {
+  return RunTaskPipeline(m, m, std::move(ogates), task);
 }
 
 std::map<gate_idx_t, std::vector<Bytes>> ModuleHarness::RunTaskPipeline(
-    Module *first, Module *last, std::vector<gate_idx_t> ogates) {
+    Module *first, Module *last, std::vector<gate_idx_t> ogates, size_t task_index) {
   std::map<gate_idx_t, std::vector<Bytes>> out;
   if (first == nullptr || last == nullptr || capture_ == nullptr) {
     ADD_FAILURE() << "no module to run";
     return out;
   }
-  if (first->tasks().empty()) {
-    ADD_FAILURE() << first->name() << " registered no task";
+  if (first->tasks().size() <= task_index) {
+    ADD_FAILURE() << first->name() << " registered no task " << task_index;
     return out;
   }
-  Task task(first, first->tasks()[0]->arg());
+  Task task(first, first->tasks()[task_index]->arg());
   WireOutputs(last, std::move(ogates), task);
   captured = &out;
   RunOnce(task);

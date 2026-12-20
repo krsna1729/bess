@@ -234,6 +234,7 @@ test_memory_mb = {
   'modules_wildcard_match_test': 264,
   'modules_wildcard_match_transaction_test': 160,
   'modules_wildcard_match_update_bench': 808,
+  'modules_worker_handoff_test': 264,
   'modules_worker_split_test': 264,
   'nat_bench': 984,
   'nat_fuzz_corpus': 24,
