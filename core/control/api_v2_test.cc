@@ -1770,6 +1770,66 @@ TEST_F(ApiV2ServiceTest, ACommittedApplyWhoseResumeFailsLeavesWorkersPaused) {
       << "a refused resume must not run the workers";
 }
 
+// A module that allows one worker (Dump keeps the default), fed by Source
+// tasks on two workers: its constraint refuses the resume, naming the module,
+// and the workers stay paused. The same graph with both tasks on one worker
+// resumes, so the refusal is the placement's.
+TEST_F(ApiV2ServiceTest, ASingleWorkerModuleReachedFromTwoWorkersIsRefused) {
+  v2::Pipeline p;
+  for (int wid : {0, 1}) {
+    auto *w = p.add_workers();
+    w->set_wid(wid);
+    w->set_core(0);
+  }
+  bess::pb::SourceArg source;
+  source.set_pkt_size(60);
+  source.set_burst(1);
+  for (const char *name : {"src0", "src1"}) {
+    auto *m = p.add_modules();
+    m->set_name(name);
+    m->set_mclass("Source");
+    ASSERT_TRUE(m->mutable_arg()->PackFrom(source));
+    auto *c = p.add_connections();
+    c->set_upstream(name);
+    c->set_downstream("dump");
+  }
+  auto *dump = p.add_modules();
+  dump->set_name("dump");
+  dump->set_mclass("Dump");
+  bess::pb::DumpArg interval;
+  interval.set_interval(3600);
+  ASSERT_TRUE(dump->mutable_arg()->PackFrom(interval));
+  auto *on0 = p.add_tasks();
+  on0->set_module("src0");
+  on0->set_wid(0);
+  auto *on1 = p.add_tasks();
+  on1->set_module("src1");
+  on1->set_wid(1);
+
+  const auto apply = [&](const v2::Pipeline &desired) {
+    grpc::ClientContext ctx;
+    v2::ApplyPipelineRequest req;
+    *req.mutable_pipeline() = desired;
+    req.set_daemon_epoch(Epoch());
+    v2::ApplyPipelineResponse resp;
+    return stub_->ApplyPipeline(&ctx, req, &resp);
+  };
+  const grpc::Status applied = apply(p);
+  ASSERT_TRUE(applied.ok()) << applied.error_message();
+  const auto refused = control_plane_->ResumeAll();
+  ASSERT_FALSE(refused) << "two workers reach a module that allows one";
+  EXPECT_EQ(EINVAL, refused.error().err);
+  EXPECT_NE(std::string::npos, refused.error().message.find("'dump'"))
+      << refused.error().message;
+  EXPECT_FALSE(is_worker_running(bess::dataplane::WorkerId(0)));
+  EXPECT_FALSE(is_worker_running(bess::dataplane::WorkerId(1)));
+
+  p.mutable_tasks(1)->set_wid(0);
+  const grpc::Status moved = apply(p);
+  ASSERT_TRUE(moved.ok()) << moved.error_message();
+  ASSERT_TRUE(control_plane_->ResumeAll()) << "one worker reaches it";
+  EXPECT_TRUE(is_worker_running(bess::dataplane::WorkerId(0)));
+}
 
 // A worker resumed alone (the legacy per-worker resume) first sends PreResume
 // to the modules it runs, so they rebind to what changed while it was paused.

@@ -277,6 +277,11 @@ a client can do to it is an **action**.
   nothing reports both unspecified; every built-in class declares.
   `ModuleCapabilitiesTest` checks declarations for every linked class and
   worker limits for the five resource-module cases and ConnTrack's modes.
+  The limit is enforced (D-220): a resume that would run a module on more
+  workers than `max_allowed_workers_` allows, or that its
+  `CheckModuleConstraints` override refuses as fatal (a worker-indexed array
+  sized by an argument, say), is refused and the workers stay paused, so the
+  packet path can rely on both.
   Read `kCapabilities` in a plugin only through its members
   (`kCapabilities.state`). Never copy it, compare it, take its address or bind
   a reference to the whole object: gcc emits an inline variable used that way

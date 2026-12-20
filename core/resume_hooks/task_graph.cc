@@ -19,6 +19,21 @@ std::optional<CommandResponse> SetupTaskGraph::Run() {
   // the legacy CheckSchedulingConstraints set it before, so after
   // ApplyPipeline + ResumeWorkers every module looked unattached.
   ModuleGraph::PropagateActiveWorker();
+  // A module's packet path trusts its constraints: a single-worker structure,
+  // or a worker-indexed array sized by an argument. Refuse a graph that puts
+  // it on more workers than it allows here, where the active sets are known;
+  // the workers stay paused (the hook's contract).
+  for (const auto &pair : ModuleGraph::GetAllModules()) {
+    const Module *m = pair.second.get();
+    if (m->CheckModuleConstraints() == CHECK_FATAL_ERROR) {
+      return CommandFailure(EINVAL,
+                            "module '%s' cannot run on the %zu worker(s) its "
+                            "tasks reach (it allows at most %d, and its own "
+                            "check may refuse fewer; the log says which)",
+                            m->name().c_str(), m->num_active_workers(),
+                            m->max_allowed_workers());
+    }
+  }
   return std::nullopt;
 }
 
