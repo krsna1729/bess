@@ -15391,8 +15391,9 @@ cycles 99,982/99,998 versus 100,000/99,731 at host load 2.0-3.2.
 binding on the control_v2 path.
 
 **Code:** `core/resume_hooks/task_graph.cc`; `core/module.cc` (`Module::CheckModuleConstraints`);
-`core/modules/queue.cc`; test `ApiV2ServiceTest.ASingleWorkerModuleReachedFromTwoWorkersIsRefused` in
-`core/control/api_v2_test.cc`.
+`core/modules/queue.cc`; `sample_plugin/modules/usage_report.{h,cc}`; tests
+`ApiV2ServiceTest.ASingleWorkerModuleReachedFromTwoWorkersIsRefused` in `core/control/api_v2_test.cc` and
+`UsageReportTest.AWorkerIdPastThePlanesIsRefusedAtResume` in `tests/live/usage_report_test.cc`.
 
 **Context.** A module declares how many workers may run it (`max_allowed_workers_`), and some refine that in
 `CheckModuleConstraints`: a plugin's counter planes indexed by worker id, sized by an argument, refuse a
@@ -15404,14 +15405,18 @@ from two workers ran on both, and a module whose packet path indexes per-worker 
 **Decision.** The task graph's resume hook, which already computes every module's active workers before
 PreResume, then calls each module's `CheckModuleConstraints`; a fatal result refuses the resume (the hook's
 contract: the workers stay paused, and an apply reports field `resume`), naming the module. Too few workers
-(a module no task reaches yet) is normal on every resume and is no longer logged as an error.
+(a module no task reaches yet) is normal on every resume and is no longer logged as an error. A count is
+not an id: a module whose planes are indexed by worker id overrides the check to refuse any active id past
+its planes, as the sample UsageReport does (one plane on a pipeline whose only worker is wid 1 is one worker,
+within the count, past the planes).
 
 **Cost.** Control path only: one virtual call per module per resume. The packet path is unchanged.
 
 **Evidence.** `core/control_api_v2_test`: 33 tests passed; the new test fails without the hook change
 (`api_v2_test.cc:1820`, the Dump ran on both workers) and passes with it.
 `core/control_scheduling_constraints_test`: passed. `tests/live/live_bessctl` (every sample manifest applied
-and resumed, the four multi-worker ones included): passed. Built with `tools/ci_profile.py --compiler gcc`
+and resumed, the four multi-worker ones included): passed. `tests/live/live_usage_report`: 5 passed; the new
+wid-1 test fails without UsageReport's override and passes with it. Built with `tools/ci_profile.py --compiler gcc`
 in `bess-ci:ubuntu-24.04`.
 
 **Revisit when** a module needs a placement its declared limit forbids: change the declaration, not the check.
