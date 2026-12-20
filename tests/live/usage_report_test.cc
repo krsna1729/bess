@@ -137,7 +137,7 @@ class UsageReportTest : public ::testing::Test {
   // The classifier's result carries the big-endian accounting key; a miss
   // drops before accounting. Zero quota leaves the key unarmed.
   void Apply(sample_pb::UsageReportMode mode, uint64_t quota,
-             bool matches = true) {
+             bool matches = true, int wid = 0) {
     Types types(client());
     auto rewrite = types.Make(
         "bess.pb.RewriteArg", std::string("{\"templates\": [\"") + kFrame + "\"]}");
@@ -165,14 +165,14 @@ class UsageReportTest : public ::testing::Test {
     arg.set_workers(1);
 
     bess::sdk::PipelineBuilder b;
-    b.Worker(0, 0, "")
+    b.Worker(wid, 0, "")
         .Module("src", "Source", nullptr)
         .Module("frame", "Rewrite", rewrite.get())
         .Module("key", "ExactMatch", classifier.get())
         .Module(kModule, "UsageReport", &arg)
         .Module("sink", "Sink", nullptr)
         .Chain({"src", "frame", "key", kModule, "sink"})
-        .Task(OnWorker("src", 0));
+        .Task(OnWorker("src", wid));
     b.Entry("key/rules", *key, *value);
     if (quota != 0) {
       sample_pb::UsageQuotas quotas;
@@ -240,6 +240,18 @@ TEST_F(UsageReportTest, AnUnarmedKeyIsNotReported) {
   EXPECT_GT(left, 0) << "no packet left " << kModule;
   const Watched w = Watch(client(), start, {"bess.counter_threshold"}, 1);
   EXPECT_TRUE(w.events.empty()) << "an unarmed key reported a crossing:\n" << daemon_->Log();
+}
+
+// The planes are indexed by worker id: one plane (`workers: 1`) on a pipeline
+// whose only worker is wid 1 is one worker, within the count, but past the
+// planes. The resume refuses it rather than write past them (D-220).
+TEST_F(UsageReportTest, AWorkerIdPastThePlanesIsRefusedAtResume) {
+  Apply(sample_pb::USAGE_REPORT_EVENTS, 4000, true, /*wid=*/1);
+  auto resumed = client().ResumeWorkers();
+  ASSERT_FALSE(resumed) << "a resume ran " << kModule
+                        << " on worker 1 with one plane";
+  EXPECT_NE(std::string::npos, resumed.error().message.find(kModule))
+      << resumed.error().message;
 }
 
 TEST_F(UsageReportTest, AClassifierMissCannotSpendOrReportTheArmedQuota) {

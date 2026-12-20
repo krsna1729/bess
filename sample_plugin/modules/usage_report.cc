@@ -85,9 +85,9 @@ CommandResponse UsageReport::Init(const sample::usage::pb::UsageReportArg &arg) 
 
   // One plane per worker. The daemon launches workers after the pipeline is
   // built, so the count cannot be read here; the controller states it, and 0
-  // means every slot. A count that is too small is a constraint failure before
-  // traffic runs (module.cc CheckModuleConstraints), not a write past the
-  // planes.
+  // means every slot. A count that is too small, or a worker id past it, is a
+  // constraint failure before traffic runs (CheckModuleConstraints), not a
+  // write past the planes.
   const size_t workers =
       arg.workers() == 0 ? bess::dataplane::kMaxWorkers : arg.workers();
   max_allowed_workers_ = static_cast<int>(workers);
@@ -149,6 +149,21 @@ CommandResponse UsageReport::Init(const sample::usage::pb::UsageReportArg &arg) 
     return CommandFailure(EEXIST, "%s", registered.error().c_str());
   }
   return CommandSuccess();
+}
+
+CheckConstraintResult UsageReport::CheckModuleConstraints() const {
+  CheckConstraintResult result = Module::CheckModuleConstraints();
+  const std::vector<bool> &active = active_workers();
+  const size_t planes = counters_ ? counters_->workers() : 0;
+  for (size_t wid = planes; wid < active.size(); wid++) {
+    if (active[wid]) {
+      LOG(ERROR) << name() << ": runs on worker " << wid << " but has "
+                 << planes
+                 << " counter planes (planes are indexed by worker id)";
+      return CHECK_FATAL_ERROR;
+    }
+  }
+  return result;
 }
 
 void UsageReport::DeInit() {

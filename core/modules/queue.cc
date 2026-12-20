@@ -361,7 +361,9 @@ CheckConstraintResult Queue::CheckModuleConstraints() const {
   }
 
   if (num_active_tasks() - tasks().size() < 1) {
-    LOG(ERROR) << "Queue has no producers";
+    // No task reaches the queue yet: normal on a resume (the task graph's
+    // hook runs this check), and only diagnostic.
+    VLOG(1) << "Queue " << name() << " has no producers";
     status = CHECK_NONFATAL_ERROR;
   }
 

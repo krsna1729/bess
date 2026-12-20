@@ -28,7 +28,7 @@ message UsageReportArg {
   string key_attr = 3; /// The metadata attribute a packet's key arrives in (required: the module has no other way to know whose volume a packet is).
   UsageReportMode mode = 4; /// How a crossing is noticed (default: both).
   uint64 tick_period_ms = 5; /// The sweep's period, in milliseconds (default 1000). Read only when the mode sweeps.
-  uint64 workers = 6; /// The workers this pipeline will run on, so each one gets its own plane (D-154). The daemon launches workers after the pipeline is built, so the module cannot read the count itself; 0 means every slot (64), which is always safe and costs 64 planes. A count that is too small is refused before traffic runs, not written past.
+  uint64 workers = 6; /// The workers this pipeline will run on, so each one gets its own plane (D-154). The daemon launches workers after the pipeline is built, so the module cannot read the count itself; 0 means every slot (64), which is always safe and costs 64 planes. Planes are indexed by worker id, so `workers` must exceed every worker id the module runs on; a resume that breaks that is refused before traffic runs, not written past.
 }
 
 /// Which of the three ways to notice a crossing the module runs. Each has a

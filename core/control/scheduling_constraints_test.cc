@@ -4,8 +4,10 @@
 // bessctl/module_tests/placement_constraint.py): the samples' pipelines meet
 // their placement constraints (a queue splitting two traffic classes, a NAT
 // revisited by one chain, both together); a NAT, which allows one worker, run
-// by two workers is a fatal violation. Only the legacy API serves the check
-// (CheckSchedulingConstraints); control_v2 has none.
+// by two workers is a fatal violation. The report is the legacy API's
+// (CheckSchedulingConstraints); on control_v2 the resume enforces the fatal
+// case itself, through the task graph's resume hook (D-220,
+// api_v2_test.cc ASingleWorkerModuleReachedFromTwoWorkersIsRefused).
 
 #include <gtest/gtest.h>
 #include <sched.h>

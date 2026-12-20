@@ -310,16 +310,18 @@ void Module::AddActiveWorker(bess::dataplane::WorkerId wid, const Task *t) {
 CheckConstraintResult Module::CheckModuleConstraints() const {
   int active_workers = num_active_workers();
   CheckConstraintResult valid = CHECK_OK;
-  if (active_workers < min_allowed_workers_ ||
-      active_workers > max_allowed_workers_) {
-    LOG(ERROR) << "Mismatch in number of workers for module " << name_
-               << " min required " << min_allowed_workers_ << " max allowed "
-               << max_allowed_workers_ << " attached workers "
-               << active_workers;
-    if (active_workers > max_allowed_workers_) {
-      LOG(ERROR) << "Violates thread safety, returning fatal error";
-      return CHECK_FATAL_ERROR;
-    }
+  // Fewer workers than the minimum is a module no task reaches yet, normal
+  // on every resume (the task graph's hook runs this); more than the maximum
+  // is unsafe and refused.
+  if (active_workers > max_allowed_workers_) {
+    LOG(ERROR) << "Module " << name_ << " runs on " << active_workers
+               << " workers but allows at most " << max_allowed_workers_
+               << ": violates thread safety, returning fatal error";
+    return CHECK_FATAL_ERROR;
+  }
+  if (active_workers < min_allowed_workers_) {
+    VLOG(1) << "Module " << name_ << " runs on " << active_workers
+            << " workers, below its minimum " << min_allowed_workers_;
   }
 
   // No port constrains its users to a NUMA node any more (D-123: a device on

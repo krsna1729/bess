@@ -70,6 +70,11 @@ class UsageReport final : public Module {
 
   void ProcessBatch(Context *ctx, bess::PacketBatch *batch) override;
 
+  // The planes are indexed by worker id, not counted: a resume that runs the
+  // module on a worker id at or past `workers` is fatal (D-220), even when the
+  // count of workers fits.
+  CheckConstraintResult CheckModuleConstraints() const override;
+
   std::string GetDesc() const override;
 
   // Control side, from the "<name>/quotas" resource: arm `key` at `limit`
