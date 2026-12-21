@@ -5,8 +5,10 @@
 // the setters it supersedes refused as actions.
 
 #include <gtest/gtest.h>
+#include <rte_eal.h>
 
 #include <cerrno>
+#include <memory>
 #include <random>
 #include <optional>
 #include <string>
@@ -16,10 +18,14 @@
 #include "dataplane/transaction_engine.h"
 #include "framework/resource_bindings.h"
 #include "framework/resource_codec.h"
+#include "metadata.h"
+#include "module_graph.h"
 #include "pb/module_msg.pb.h"
 #include "runtime/runtime_state.h"
+#include "stats/counter_set.h"
 #include "testing/module_harness.h"
 #include "testing/packet_builder.h"
+#include "utils/dpdk_memory.h"
 
 namespace {
 
@@ -58,12 +64,40 @@ bess::pb::QueueSettings Settings(uint64_t size, uint64_t burst) {
 }
 
 uint64_t Status(ModuleHarness &h, Module *q, uint64_t *size) {
-  CommandResponse r = h.Action(q, "get_status", bess::pb::QueueCommandGetStatusArg());
+  CommandResponse r =
+      h.Action(q, "get_status", bess::pb::QueueCommandGetStatusArg());
   EXPECT_EQ(0, r.error().code()) << r.error().errmsg();
   bess::pb::QueueCommandGetStatusResponse status;
   EXPECT_TRUE(r.data().UnpackTo(&status));
   *size = status.size();
   return status.count();
+}
+
+std::optional<double> Observation(
+    std::string_view name,
+    std::optional<bess::dataplane::WorkerId> worker = std::nullopt) {
+  for (const auto &sample : bess::runtime::runtime().metrics().Collect()) {
+    if (sample.name != "bess_module_observations_total") {
+      continue;
+    }
+    bool module_matches = false;
+    bool observation_matches = false;
+    bool worker_matches = worker == std::nullopt;
+    for (const auto &[key, value] : sample.labels) {
+      module_matches = module_matches || (key == "module" && value == "q");
+      observation_matches =
+          observation_matches || (key == "observation" && value == name);
+      if (key == "worker") {
+        worker_matches = worker != std::nullopt &&
+                         value == std::to_string(worker->value());
+      }
+    }
+    if (module_matches && observation_matches && worker_matches) {
+      EXPECT_EQ(bess::stats::MetricKind::kCounter, sample.kind);
+      return sample.value;
+    }
+  }
+  return std::nullopt;
 }
 
 // The burst bounds a release; a resize keeps the queued packets.
@@ -109,25 +143,6 @@ TEST(QueueSettingsTest, RequiresPausedWorkers) {
 }
 
 TEST(QueueObservationTest, OverflowDrainAndResizeKeepLifetimeCounts) {
-  auto observation = [](std::string_view name) -> std::optional<double> {
-    for (const auto &sample : bess::runtime::runtime().metrics().Collect()) {
-      if (sample.name != "bess_module_observations_total") {
-        continue;
-      }
-      bool module_matches = false;
-      bool observation_matches = false;
-      for (const auto &[key, value] : sample.labels) {
-        module_matches = module_matches || (key == "module" && value == "q");
-        observation_matches =
-            observation_matches || (key == "observation" && value == name);
-      }
-      if (module_matches && observation_matches) {
-        EXPECT_EQ(bess::stats::MetricKind::kCounter, sample.kind);
-        return sample.value;
-      }
-    }
-    return std::nullopt;
-  };
   {
     ModuleHarness h;
     bess::pb::QueueArg arg;
@@ -136,18 +151,95 @@ TEST(QueueObservationTest, OverflowDrainAndResizeKeepLifetimeCounts) {
     ASSERT_NE(nullptr, q);
     const auto packets = Packets(5);
     h.Run(q, 0, packets, {});
-    EXPECT_EQ(3.0, observation("enqueued_packets"));
-    EXPECT_EQ(2.0, observation("queue_full_packets"));
-    EXPECT_EQ(0.0, observation("dequeued_packets"));
+    EXPECT_EQ(3.0, Observation("enqueued_packets"));
+    EXPECT_EQ(2.0, Observation("queue_full_packets"));
+    EXPECT_EQ(0.0, Observation("dequeued_packets"));
     const std::vector<Bytes> accepted(packets.begin(), packets.begin() + 3);
     EXPECT_EQ(accepted, h.RunTask(q, {0})[0]);
-    EXPECT_EQ(3.0, observation("dequeued_packets"));
+    EXPECT_EQ(3.0, Observation("dequeued_packets"));
     ASSERT_EQ("", h.SetResource("q/settings", Settings(8, 4)));
-    EXPECT_EQ(3.0, observation("enqueued_packets"));
-    EXPECT_EQ(2.0, observation("queue_full_packets"));
-    EXPECT_EQ(3.0, observation("dequeued_packets"));
+    EXPECT_EQ(3.0, Observation("enqueued_packets"));
+    EXPECT_EQ(2.0, Observation("queue_full_packets"));
+    EXPECT_EQ(3.0, Observation("dequeued_packets"));
   }
-  EXPECT_EQ(std::nullopt, observation("queue_full_packets"));
+  EXPECT_EQ(std::nullopt, Observation("queue_full_packets"));
+}
+
+TEST(QueueObservationTest, PerWorkerHandoffBurstsAndPackets) {
+  const bess::dataplane::WorkerId w0(0);
+  const bess::dataplane::WorkerId w2(2);
+  {
+    ModuleHarness h;
+    bess::pb::QueueArg arg;
+    arg.set_size(4);  // rte_ring holds 3 packets
+    Module *q = h.Create("Queue", arg, "q");
+    ASSERT_NE(nullptr, q);
+
+    h.SetWorker(w0);
+    h.Run(q, 0, Packets(2), {});  // w0: 2 accepted
+    h.SetWorker(w2);
+    h.Run(q, 0, Packets(2), {});  // w2: 1 accepted, 1 dropped (ring full)
+    h.SetWorker(w0);
+    h.Run(q, 0, Packets(2), {});  // full: no accepted handoff
+    ASSERT_EQ(3u, h.RunTask(q, {0})[0].size());
+    h.SetWorker(w2);
+    h.Run(q, 0, Packets(2), {});  // w2: 2 accepted after the drain
+
+    EXPECT_EQ(1.0, Observation("handoff_bursts", w0));
+    EXPECT_EQ(2.0, Observation("handoff_packets", w0));
+    EXPECT_EQ(2.0, Observation("handoff_bursts", w2));
+    EXPECT_EQ(3.0, Observation("handoff_packets", w2));
+    EXPECT_EQ(std::nullopt,
+              Observation("handoff_bursts", bess::dataplane::WorkerId(1)));
+    EXPECT_EQ(5.0, Observation("enqueued_packets"));
+    EXPECT_EQ(3.0, Observation("queue_full_packets"));
+
+    CommandResponse r =
+        h.Action(q, "get_status", bess::pb::QueueCommandGetStatusArg());
+    ASSERT_EQ(0, r.error().code());
+    bess::pb::QueueCommandGetStatusResponse status;
+    ASSERT_TRUE(r.data().UnpackTo(&status));
+    EXPECT_EQ(5u, status.enqueued());
+    EXPECT_EQ(3u, status.dequeued());
+    EXPECT_EQ(3u, status.dropped());
+  }
+  EXPECT_EQ(std::nullopt, Observation("handoff_bursts", w0));
+}
+
+TEST(QueueObservationTest, HandoffCounterAdmissionRefusesInit) {
+  struct RestorePolicy {
+    bess::utils::MemoryPolicy saved = bess::utils::memory_policy();
+    ~RestorePolicy() { bess::utils::SetMemoryPolicy(saved); }
+  };
+  ModuleHarness h;
+  // Construct first so the module base's own 4096 B dead-end counter set is
+  // not what the 1-byte limit refuses; Init's 5120 B handoff CounterSet is.
+  const auto &builders = ModuleBuilder::all_module_builders();
+  const auto it = builders.find("Queue");
+  ASSERT_NE(builders.end(), it);
+  std::unique_ptr<Module> queue(it->second.CreateModule(
+      "refused_queue", &bess::metadata::default_pipeline));
+  ASSERT_NE(nullptr, queue);
+  google::protobuf::Any arg;
+  ASSERT_TRUE(arg.PackFrom(bess::pb::QueueArg()));
+  {
+    RestorePolicy restore;
+    bess::utils::MemoryPolicy tight;
+    tight.limit_bytes = 1;
+    tight.limit_source = "test";
+    bess::utils::SetMemoryPolicy(tight);
+    const CommandResponse response = queue->InitWithGenericArg(arg);
+    ASSERT_EQ(ENOMEM, response.error().code()) << response.error().errmsg();
+    const std::vector<std::string> names = {"handoff_bursts", "handoff_packets"};
+    const size_t charged = rte_eal_has_hugepages()
+                               ? bess::stats::CounterSet::GlibcBytes(names)
+                               : bess::stats::CounterSet::Bytes(names);
+    EXPECT_NE(std::string::npos,
+              response.error().errmsg().find(std::to_string(charged)))
+        << response.error().errmsg();
+  }
+  ModuleGraph::DestroyModule(queue.release());
+  ASSERT_NE(nullptr, h.Create("Queue", bess::pb::QueueArg(), "q"));
 }
 
 }  // namespace

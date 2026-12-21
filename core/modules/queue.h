@@ -16,6 +16,7 @@
 #include "framework/singleton_resource.h"
 #include "module.h"
 #include "pb/module_msg.pb.h"
+#include "stats/counter_set.h"
 #include "stats/event_throttle.h"
 #include "stats/metric_registry.h"
 
@@ -128,14 +129,24 @@ class Queue : public Module {
   // Low water occupancy
   uint64_t low_water_;
 
-  // Accumulated statistics counters. Several upstream workers enqueue at
-  // once and the THREAD_SAFE get_status reads them while they run: relaxed
-  // atomics, one add per batch (plain counters lost updates).
+  // Single-consumer and overflow statistics. The consumer updates dequeued,
+  // and any producer whose enqueue is short updates dropped; THREAD_SAFE
+  // get_status reads them while workers run (relaxed atomics; plain counters
+  // lose updates).
   struct {
-    std::atomic<uint64_t> enqueued;
     std::atomic<uint64_t> dequeued;
     std::atomic<uint64_t> dropped;
   } stats_;
+
+  // Accepted handoffs by producing worker: one burst and its accepted
+  // packets. Init admits the CounterSet through MemoryScope before creating
+  // it (D-198); each worker gets its own cache lines, and enqueued_packets is
+  // its total, so producers never share an atomic line. stats_ holds the
+  // single-consumer and overflow counts.
+  static constexpr size_t kHandoffBursts = 0;
+  static constexpr size_t kHandoffPackets = 1;
+  bess::framework::Sized<bess::stats::CounterSet> handoffs_;
+
   bess::stats::MetricSource observations_;
 
   bess::pb::QueueArg init_arg_;

@@ -8,7 +8,9 @@
 #include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "dataplane/worker_id.h"
 #include "utils/format.h"
 #include "utils/rte_ring_alloc.h"
 
@@ -163,6 +165,11 @@ CommandResponse Queue::Init(const bess::pb::QueueArg &arg) {
   task_id_t tid;
   CommandResponse err;
 
+  // D-198: admit the CounterSet before its worker slots are allocated; a
+  // refusal throws MemoryRefused before any task or ring exists.
+  handoffs_ = init_context().memory().Create<bess::stats::CounterSet>(
+      "handoffs", std::vector<std::string>{"handoff_bursts", "handoff_packets"});
+
   full_ = bess::stats::EventThrottle(init_context().events(), "bess.queue_full", name());
 
   tid = RegisterTask(nullptr);
@@ -207,12 +214,24 @@ CommandResponse Queue::Init(const bess::pb::QueueArg &arg) {
   }
   observations_ = init_context().metrics().Register(
       [this](bess::stats::MetricWriter &writer) {
+        const bess::stats::CounterSnapshot handoffs =
+            handoffs_->Snapshot(/*per_worker=*/true);
         WriteObservation(writer, "enqueued_packets",
-                         stats_.enqueued.load(std::memory_order_relaxed));
+                         handoffs.totals[kHandoffPackets]);
         WriteObservation(writer, "dequeued_packets",
                          stats_.dequeued.load(std::memory_order_relaxed));
         WriteObservation(writer, "queue_full_packets",
                          stats_.dropped.load(std::memory_order_relaxed));
+        for (size_t w = 0; w < bess::dataplane::kMaxWorkers; w++) {
+          const bess::dataplane::WorkerId worker(static_cast<uint16_t>(w));
+          const uint64_t bursts = handoffs.PerWorker(worker, kHandoffBursts);
+          if (bursts == 0) {
+            continue;
+          }
+          WriteObservation(writer, "handoff_bursts", bursts, worker);
+          WriteObservation(writer, "handoff_packets",
+                           handoffs.PerWorker(worker, kHandoffPackets), worker);
+        }
       });
   return CommandSuccess();
 }
@@ -220,6 +239,7 @@ CommandResponse Queue::Init(const bess::pb::QueueArg &arg) {
 void Queue::DeInit() {
   observations_.Reset();
   settings_.Release();
+  handoffs_.reset();
 
   bess::PacketHandle pkt;
   if (queue_) {
@@ -263,7 +283,11 @@ void Queue::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     SignalOverload();
   }
 
-  stats_.enqueued.fetch_add(queued, std::memory_order_relaxed);
+  if (queued > 0) {
+    auto handoff = handoffs_->Updating(ctx->wid);
+    handoff.Add(kHandoffBursts, 1);
+    handoff.Add(kHandoffPackets, static_cast<uint64_t>(queued));
+  }
 
   if (queued < batch->cnt()) {
     int to_drop = batch->cnt() - queued;
@@ -340,7 +364,7 @@ CommandResponse Queue::CommandGetStatus(
   bess::pb::QueueCommandGetStatusResponse resp;
   resp.set_count(rte_ring_count(queue_));
   resp.set_size(size_);
-  resp.set_enqueued(stats_.enqueued.load(std::memory_order_relaxed));
+  resp.set_enqueued(handoffs_->Snapshot().totals[kHandoffPackets]);
   resp.set_dequeued(stats_.dequeued.load(std::memory_order_relaxed));
   resp.set_dropped(stats_.dropped.load(std::memory_order_relaxed));
   return CommandSuccess(resp);
