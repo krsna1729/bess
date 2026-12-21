@@ -808,7 +808,9 @@ kind from the installed headers.
 A third ready-made resource is a meter set: `meter::MeterResource`
 (`meter/meter_resource.h`, D-199), the `Meter` module's `<name>/meters`. Key
 `EncodeKey(MeterId)` (1..capacity), value a `MeterProfileSpec`; meters are
-shared, a reconfigure keeps every other meter's token state, and an erase is
+shared unless the optional last constructor argument says
+`MeterSharing::kWorkerExclusive` (D-221: then each meter's packets must reach
+one worker), a reconfigure keeps every other meter's token state, and an erase is
 deferred to the removal cascade (readable until then, not upsertable). It
 publishes `MeterSet` generations through your `RcuPtr<MeterSet>` and admits its
 memory through the lease you give it (D-198):

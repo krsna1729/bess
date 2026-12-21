@@ -20,7 +20,8 @@
 
 namespace bess::meter {
 
-// A set of shared meters as a transactional resource (D-199; the `Meter`
+// A set of meters, shared unless the owner says otherwise (`sharing`, D-221),
+// as a transactional resource (D-199; the `Meter`
 // module's "<module>/meters" until D-199 moved it here, D-021, G1.2b).
 //
 // Key: dataplane::EncodeKey(MeterId), ids 1..capacity. Value: a
@@ -76,9 +77,11 @@ class MeterResource final : public dataplane::Resource {
   // Throws what DpdkAllocate throws (utils::MemoryRefused) if the index root
   // cannot be allocated; nothing is published then. The first generation
   // admits nothing (it shares the builder's index).
+  // `sharing` is every meter's: kShared unless the owner guarantees each
+  // meter's packets reach one worker.
   MeterResource(std::string name, size_t capacity,
-                rcu::RcuPtr<MeterSet> &published,
-                utils::MemoryGrowth *lease);
+                rcu::RcuPtr<MeterSet> &published, utils::MemoryGrowth *lease,
+                MeterSharing sharing = MeterSharing::kShared);
   ~MeterResource() override;
 
   // What the owner admits before constructing (MemoryCost<MeterResource>).
@@ -200,6 +203,8 @@ class MeterResource final : public dataplane::Resource {
   void PrepayErase();
   void RefundErase() noexcept;
 
+  // Every meter this resource adds; a reconfigured meter keeps its own.
+  const MeterSharing sharing_;
   // Declared before every builder, generation holder and container: they
   // give bytes back through it from their destructors.
   std::atomic<size_t> held_;

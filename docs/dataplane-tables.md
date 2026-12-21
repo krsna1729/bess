@@ -574,7 +574,9 @@ reference to something missing.
   The reading is per meter state, never a module-wide total; a
   worker-exclusive meter's tokens belong to its owner and are only coherent
   when that worker is not running the meter (the core
-  `MeterState::Inspect()` contract).
+  `MeterState::Inspect()` contract), so for a module with `worker_exclusive`
+  (D-221) each entry gives the profile and `shared: false`, without the last
+  update or buckets.
 - **A module must release its resources before destroying their tables.**
   `Unregister` refuses (with the reason) while keys that may reference others
   remain (a resource that references nothing may go with its keys), keys are

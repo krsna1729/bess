@@ -39,10 +39,11 @@
 // id from a rule's old result -- and then publishes a generation without it,
 // so the id cannot be reused until then (SlotTable's two-step removal, D-021).
 //
-// Meters are shared: any worker may check one, and each check takes the
-// meter's own spinlock. A worker-exclusive meter is faster but needs a
-// placement guarantee this module cannot verify; a pipeline that pins a
-// session to one worker can use MeterSet directly (K5).
+// Meters are shared by default: any worker may check one, and each check takes
+// the meter's own spinlock. With `worker_exclusive` (D-221) the module creates
+// worker-exclusive meters instead: no lock, which is faster, but correct only
+// if the graph steers every packet that names a meter to one worker -- a
+// placement this module cannot verify, so it is the operator's to assert.
 //
 // Operational state: `get_status` (a THREAD_SAFE action) reads meters without
 // stopping traffic. For each meter it returns the profile, the sharing mode,
@@ -50,10 +51,10 @@
 // tokens and limits. A shared meter is read under the same spinlock its
 // checks take, so the reading is coherent and the packet path gains no
 // atomic, lock or write. The reading is per meter state, never a module-wide
-// total: this module creates shared meters, so the reply reports each as
-// shared; a worker-exclusive meter's state belongs to its owner and is only
+// total. A worker-exclusive meter's state belongs to its owner and is only
 // coherent when that worker is not running it (MeterState::Inspect documents
-// the core API's contract).
+// the core API's contract), so the reply gives such a meter's policy and
+// `shared: false`, without buckets.
 class Meter final : public Module {
  public:
   static const gate_idx_t kNumOGates = 3;
@@ -64,9 +65,10 @@ class Meter final : public Module {
   static const Commands cmds;
   // "<module>/meters": MeterIdKey -> MeterPolicyValue (D-129).
   static const ResourceTables resource_tables;
-  // Any worker charges a shared meter's token buckets under the meter's lock.
-  static constexpr ModuleCapabilities kCapabilities{ModuleCapabilities::State::kShared,
-                                                    ModuleCapabilities::FlowAffinity::kNone};
+  // Any worker charges a shared meter's token buckets under the meter's lock;
+  // with `worker_exclusive`, a meter is one worker's state and its packets
+  // must all reach that worker.
+  static ModuleCapabilities Capabilities(const bess::pb::MeterArg &arg);
 
   Meter() : Module(), published_(init_context().rcu()) {
     max_allowed_workers_ = Worker::kMaxWorkers;
@@ -83,9 +85,11 @@ class Meter final : public Module {
 
   // The `get_status` action: read-only inspection of the meters' profiles and
   // token state. It takes no locks beyond each shared meter's own check lock,
-  // so it runs while workers keep metering (THREAD_SAFE). Without ids it
-  // returns one page, ascending from `start_id`, of at most `limit` (at most
-  // kStatusPage) meters, and the next page's `start_id` (0 after the last).
+  // so it runs while workers keep metering (THREAD_SAFE); a worker-exclusive
+  // meter's buckets are its worker's, so only its policy is reported. Without
+  // ids it returns one page, ascending from `start_id`, of at most `limit` (at
+  // most kStatusPage) meters, and the next page's `start_id` (0 after the
+  // last).
   CommandResponse CommandGetStatus(
       const bess::pb::MeterCommandGetStatusArg &arg);
   // The largest get_status page: about 80 bytes a meter, far below the reply

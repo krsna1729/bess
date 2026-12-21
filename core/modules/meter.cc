@@ -95,7 +95,9 @@ CommandResponse Meter::Init(const bess::pb::MeterArg &arg) {
         init_context().memory().LeaseFor<meter::MeterResource>("meters",
                                                                capacity);
     auto made = std::make_unique<meter::MeterResource>(
-        name() + "/meters", capacity, published_, lease.growth());
+        name() + "/meters", capacity, published_, lease.growth(),
+        arg.worker_exclusive() ? meter::MeterSharing::kWorkerExclusive
+                               : meter::MeterSharing::kShared);
     meters_ = bess::framework::MemoryScope::Adopt(std::move(lease),
                                                   std::move(made));
   }
@@ -312,6 +314,15 @@ void Meter::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   EmitBatch(ctx, batch, gates.data());
 }
 
+ModuleCapabilities Meter::Capabilities(const bess::pb::MeterArg &arg) {
+  using State = ModuleCapabilities::State;
+  using Affinity = ModuleCapabilities::FlowAffinity;
+  if (arg.worker_exclusive()) {
+    return {State::kPerWorker, Affinity::kRequired};
+  }
+  return {State::kShared, Affinity::kNone};
+}
+
 std::string Meter::GetDesc() const {
   return bess::utils::Format("%zu meters", meters_->size());
 }
@@ -330,11 +341,19 @@ CommandResponse Meter::CommandGetStatus(
     if (state == nullptr) {
       return false;
     }
-    const meter::MeterStateSnapshot snapshot = state->Inspect();
     bess::pb::MeterStatus *status = response.add_meters();
     status->set_meter_id(id.value());
+    if (state->sharing() != meter::MeterSharing::kShared) {
+      // Its tokens are the owning worker's, which may be checking it now
+      // (MeterState::Inspect): report the policy only.
+      *status->mutable_policy() =
+          meter::MeterPolicyToPb(state->profile().spec());
+      status->set_shared(false);
+      return true;
+    }
+    const meter::MeterStateSnapshot snapshot = state->Inspect();
     *status->mutable_policy() = meter::MeterPolicyToPb(snapshot.spec);
-    status->set_shared(snapshot.sharing == meter::MeterSharing::kShared);
+    status->set_shared(true);
     status->set_last_update_tsc(snapshot.last_update_tsc);
     for (const meter::MeterBucketState &bucket : snapshot.buckets) {
       bess::pb::MeterBucketState *out = status->add_buckets();
