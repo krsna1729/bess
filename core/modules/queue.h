@@ -139,12 +139,13 @@ class Queue : public Module {
   } stats_;
 
   // Accepted handoffs by producing worker: one burst and its accepted
-  // packets. A CounterSet gives each worker its own cache lines and reads a
-  // burst atomically; enqueued_packets is its total, so producers never share
-  // an atomic line. stats_ holds the single-consumer and overflow counts.
+  // packets. Init admits the CounterSet through MemoryScope before creating
+  // it (D-198); each worker gets its own cache lines, and enqueued_packets is
+  // its total, so producers never share an atomic line. stats_ holds the
+  // single-consumer and overflow counts.
   static constexpr size_t kHandoffBursts = 0;
   static constexpr size_t kHandoffPackets = 1;
-  bess::stats::CounterSet handoffs_{{"handoff_bursts", "handoff_packets"}};
+  bess::framework::Sized<bess::stats::CounterSet> handoffs_;
 
   bess::stats::MetricSource observations_;
 

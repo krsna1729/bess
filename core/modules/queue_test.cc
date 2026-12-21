@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <cerrno>
+#include <memory>
 #include <random>
 #include <optional>
 #include <string>
@@ -16,10 +17,13 @@
 #include "dataplane/transaction_engine.h"
 #include "framework/resource_bindings.h"
 #include "framework/resource_codec.h"
+#include "metadata.h"
+#include "module_graph.h"
 #include "pb/module_msg.pb.h"
 #include "runtime/runtime_state.h"
 #include "testing/module_harness.h"
 #include "testing/packet_builder.h"
+#include "utils/dpdk_memory.h"
 
 namespace {
 
@@ -198,6 +202,37 @@ TEST(QueueObservationTest, PerWorkerHandoffBurstsAndPackets) {
     EXPECT_EQ(3u, status.dropped());
   }
   EXPECT_EQ(std::nullopt, Observation("handoff_bursts", w0));
+}
+
+TEST(QueueObservationTest, HandoffCounterAdmissionRefusesInit) {
+  struct RestorePolicy {
+    bess::utils::MemoryPolicy saved = bess::utils::memory_policy();
+    ~RestorePolicy() { bess::utils::SetMemoryPolicy(saved); }
+  };
+  ModuleHarness h;
+  // Construct first so the module base's own 4096 B dead-end counter set is
+  // not what the 1-byte limit refuses; Init's 5120 B handoff CounterSet is.
+  const auto &builders = ModuleBuilder::all_module_builders();
+  const auto it = builders.find("Queue");
+  ASSERT_NE(builders.end(), it);
+  std::unique_ptr<Module> queue(it->second.CreateModule(
+      "refused_queue", &bess::metadata::default_pipeline));
+  ASSERT_NE(nullptr, queue);
+  google::protobuf::Any arg;
+  ASSERT_TRUE(arg.PackFrom(bess::pb::QueueArg()));
+  {
+    RestorePolicy restore;
+    bess::utils::MemoryPolicy tight;
+    tight.limit_bytes = 1;
+    tight.limit_source = "test";
+    bess::utils::SetMemoryPolicy(tight);
+    const CommandResponse response = queue->InitWithGenericArg(arg);
+    ASSERT_EQ(ENOMEM, response.error().code()) << response.error().errmsg();
+    EXPECT_NE(std::string::npos, response.error().errmsg().find("5120"))
+        << response.error().errmsg();
+  }
+  ModuleGraph::DestroyModule(queue.release());
+  ASSERT_NE(nullptr, h.Create("Queue", bess::pb::QueueArg(), "q"));
 }
 
 }  // namespace

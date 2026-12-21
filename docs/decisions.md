@@ -15495,10 +15495,14 @@ exports non-zero workers as
 `stats_` atomics remain only for dequeued (one consumer) and dropped
 (overflow).
 
-**Cost.** Each Queue allocates one counter set: 64 worker slots of one cache
-line plus the 64x2-word baseline, 5,120 B by D-198 accounting. An accepted
-burst writes its own worker's slot with relaxed atomics and a sequence guard;
-no lock and no cross-worker atomic RMW is added. A two-thread producer
-microbenchmark (`fetch_add(32)` per burst on one shared line vs one line per
-producer, pinned to CPUs 0 and 2) took 55.1-69.8 ns/op vs 8.5-9.2 ns/op; the
-queue path's shared enqueue atomic was removed on that evidence.
+**Cost.** Each Queue admits one counter set through
+`init_context().memory().Create<CounterSet>("handoffs", ...)` in `Init` before
+the counter set is allocated: 64 worker slots of one cache line plus the
+64x2-word baseline, 5,120 B by D-198 accounting, refused as
+`RESOURCE_EXHAUSTED` before any task or ring exists. An accepted burst writes
+its own worker's slot with relaxed atomics and a sequence guard; no lock and no
+cross-worker atomic RMW is added.
+A two-thread producer microbenchmark (`fetch_add(32)` per burst on one shared
+line vs one line per producer, pinned to CPUs 0 and 2) took 55.1-69.8 ns/op vs
+8.5-9.2 ns/op; the queue path's shared enqueue atomic was removed on that
+evidence.
