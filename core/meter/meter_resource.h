@@ -20,7 +20,8 @@
 
 namespace bess::meter {
 
-// A set of shared meters as a transactional resource (D-199; the `Meter`
+// A set of meters, shared unless the owner says otherwise (`sharing`, D-221),
+// as a transactional resource (D-199; the `Meter`
 // module's "<module>/meters" until D-199 moved it here, D-021, G1.2b).
 //
 // Key: dataplane::EncodeKey(MeterId), ids 1..capacity. Value: a
