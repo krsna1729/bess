@@ -41,8 +41,9 @@ class MeterResource::EraseOp final : public dataplane::StagedOp {
 
 MeterResource::MeterResource(std::string name, size_t capacity,
                              rcu::RcuPtr<MeterSet> &published,
-                             utils::MemoryGrowth *lease)
+                             utils::MemoryGrowth *lease, MeterSharing sharing)
     : Resource(std::move(name)),
+      sharing_(sharing),
       held_(Bytes(capacity)),
       growth_(lease, &held_),
       control_growth_(lease, &held_),
@@ -122,7 +123,7 @@ MeterResource::Reserve(const dataplane::Op &op) {
   BeginTransaction();
   const bool existed = staged_->Contains(id);
   auto applied = existed ? staged_->Reconfigure(id, *policy)
-                         : staged_->Add(id, *policy, MeterSharing::kShared);
+                         : staged_->Add(id, *policy, sharing_);
   if (!applied) {
     return std::unexpected(MeterErrorName(applied.error()));
   }

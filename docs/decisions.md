@@ -12413,9 +12413,9 @@ and which change in place. The transaction consistency a resource provides was a
 |---|---|---|
 | none | none | ACL, ArpResponder, BPF, Bypass, EtherEncap, ExactMatch, Firewall, GenericDecap, GenericEncap, HashLB, IPChecksum, IPEncap, IPSwap, L2Forward, L4Checksum, MACSwap, Merge, MetadataTest, MPLSPop, NoOP, PortInc, QueueInc, QueueOut, Replicate, Router, SetMetadata, Sink, Source, Split, StaticNAT, Timestamp, Update, UpdateTTL, VLANPop, VLANPush, VLANSplit, VXLANDecap, VXLANEncap, Vif, WildcardMatch, WorkerSplit |
 | single worker | none | Bridge, Buffer, Dump, FlowGen, RoundRobin, UrlFilter; ConnTrack `OWNED`; NAT (not shared) |
-| shared | none | DRR, Measure, Meter, PacketStore, PortOut, Queue; ConnTrack `SHARED`; NAT `shared` |
+| shared | none | DRR, Measure, Meter (default), PacketStore, PortOut, Queue; ConnTrack `SHARED`; NAT `shared` |
 | per worker | none | RandomSplit, RandomUpdate, Rewrite |
-| per worker | required | ConnTrack `PER_WORKER` |
+| per worker | required | ConnTrack `PER_WORKER`; Meter `worker_exclusive` (D-221) |
 | per worker | preferred | ConnTrack `PER_WORKER` with `fallback_shared` |
 
 Tables that rebuild: ACL `rules`, BPF `filters`, Firewall `rules`, Meter `meters` (each change builds the
@@ -15420,3 +15420,45 @@ wid-1 test fails without UsageReport's override and passes with it. Built with `
 in `bess-ci:ubuntu-24.04`.
 
 **Revisit when** a module needs a placement its declared limit forbids: change the declaration, not the check.
+
+## D-221 Meter's `worker_exclusive`: lock-free meters where the graph steers each meter to one worker
+
+**Status:** accepted (2026-12-21). Extends D-180's declarations; uses K5's `MeterSharing`.
+
+**Code:** `protobuf/module_msg.proto` (`MeterArg.worker_exclusive`), `core/modules/meter.{h,cc}`
+(`Meter::Capabilities`, `get_status`), `core/meter/meter_resource.{h,cc}` (the resource's `sharing`); tests
+`MeterStatusTest.AWorkerExclusiveMeterMetersAlikeAndReportsItsPolicyOnly` in `core/modules/meter_test.cc` and
+`ApiV2ServiceTest.ValidateReportsEachModulesCapabilities` in `core/control/api_v2_test.cc`.
+
+**Context.** The Meter module created only shared meters: each check takes the meter's own spinlock, which is
+correct wherever packets land. K5's `MeterState` already had `kWorkerExclusive` (no lock; two workers on one
+meter is a caller bug), but nothing a graph could configure reached it. Where a pipeline steers every packet
+that names a meter to one worker -- by NIC flow rules, or by a handoff upstream -- the lock is pure cost.
+Measured with `core/meter/meter_bench` (GCC 14, `-O2 -march=x86-64-v3`, two P-cores of an i9-13900H, median
+of 5):
+
+| row | shared | exclusive |
+|---|---|---|
+| one meter, one thread, synthetic clock (`BM_SingleState`) | 39.0 ns | 24.0 ns |
+| one meter, one thread, TSC clock (`BM_Threads*/threads:1`) | 85.2 ns | 38.1 ns |
+| two threads: one shared meter, or one exclusive meter each (`threads:2`) | 4.3 M checks/s | 52.8 M checks/s |
+
+**Decision.**
+
+- **`worker_exclusive` (default false) makes every meter the module creates `kWorkerExclusive`.** A
+  reconfigured meter keeps its mode. The module still runs on any number of workers: exclusivity is per meter,
+  and the graph's placement is the operator's assertion, which the module cannot verify.
+- **The declaration says so.** `Meter::Capabilities(arg)` is `{kShared, kNone}` by default and `{kPerWorker,
+  kRequired}` with the knob, so `ValidatePipeline` shows a controller that the graph needs each meter's
+  packets on one worker (D-180's table lists both rows).
+- **`get_status` stays THREAD_SAFE and reads no owner state.** An exclusive meter's buckets are its worker's
+  and may be changing (`MeterState::Inspect`): the reply gives its policy and `shared: false`, without buckets
+  or last update. A shared meter's reply is unchanged.
+
+**Evidence.** `core/modules_meter_test` 8 passed and `core/control_api_v2_test` 33 passed; with the knob
+ignored in `Init`, the new meter test and the capabilities test fail. `meter_meter_test`,
+`meter_meter_resource_test`, `meter_meter_set_test` and `modules_transaction_conformance_test` pass. Built with
+`tools/ci_profile.py --compiler gcc` in `bess-ci:ubuntu-24.04`.
+
+**Revisit when** a graph needs exclusive and shared meters in one module (a per-meter mode in the policy), or
+a debug check that an exclusive meter is only ever checked by one worker.

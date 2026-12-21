@@ -472,6 +472,10 @@ TEST_F(ApiV2ServiceTest, ValidateReportsEachModulesCapabilities) {
   add("ct_per_worker", "ConnTrack", &per_worker);
   add("ct_fallback", "ConnTrack", &per_worker_fallback);
   add("ct_shared", "ConnTrack", &shared);
+  bess::pb::MeterArg exclusive_meters;
+  exclusive_meters.set_worker_exclusive(true);
+  add("mt", "Meter", nullptr);
+  add("mt_exclusive", "Meter", &exclusive_meters);
   add("em", "ExactMatch", nullptr);
   add("acl", "ACL", nullptr);
   add("bpf", "BPF", nullptr);
@@ -483,7 +487,7 @@ TEST_F(ApiV2ServiceTest, ValidateReportsEachModulesCapabilities) {
   v2::ValidatePipelineResponse resp;
   ASSERT_TRUE(stub_->ValidatePipeline(&ctx, req, &resp).ok());
   const auto &caps = resp.capabilities();
-  ASSERT_EQ(8u, caps.size());
+  ASSERT_EQ(10u, caps.size());
 
   // The init argument chooses ConnTrack's ownership, and with it whether a
   // connection must stay on one worker.
@@ -495,6 +499,13 @@ TEST_F(ApiV2ServiceTest, ValidateReportsEachModulesCapabilities) {
   EXPECT_EQ(Caps::FLOW_AFFINITY_PREFERRED, caps.at("ct_fallback").flow_affinity());
   EXPECT_EQ(Caps::STATE_SHARED, caps.at("ct_shared").state());
   EXPECT_EQ(Caps::FLOW_AFFINITY_NONE, caps.at("ct_shared").flow_affinity());
+  // Meter's: shared meters by default; worker-exclusive ones are each one
+  // worker's, so a meter's packets must reach that worker.
+  EXPECT_EQ(Caps::STATE_SHARED, caps.at("mt").state());
+  EXPECT_EQ(Caps::FLOW_AFFINITY_NONE, caps.at("mt").flow_affinity());
+  EXPECT_EQ(Caps::STATE_PER_WORKER, caps.at("mt_exclusive").state());
+  EXPECT_EQ(Caps::FLOW_AFFINITY_REQUIRED,
+            caps.at("mt_exclusive").flow_affinity());
 
   // How a module changes comes from its class's tables: the most disruptive
   // one decides.

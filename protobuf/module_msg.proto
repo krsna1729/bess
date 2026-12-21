@@ -1720,6 +1720,14 @@ message MeterArg {
     METER_COST_PACKETS = 1;
   }
   MeterCost cost = 6;
+  // Meters without a lock (MeterSharing::kWorkerExclusive). Each meter is then
+  // the state of the one worker its packets reach: the graph must steer every
+  // packet that names a meter to the same worker (by NIC flow rules or by a
+  // handoff upstream); two workers checking one meter lose token updates. The
+  // module still runs on any number of workers. get_status reports such a
+  // meter's policy but not its buckets, which belong to a worker that may be
+  // running. Default false: every meter takes its own lock per check.
+  bool worker_exclusive = 7;
 }
 
 /**

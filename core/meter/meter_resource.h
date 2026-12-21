@@ -76,9 +76,11 @@ class MeterResource final : public dataplane::Resource {
   // Throws what DpdkAllocate throws (utils::MemoryRefused) if the index root
   // cannot be allocated; nothing is published then. The first generation
   // admits nothing (it shares the builder's index).
+  // `sharing` is every meter's: kShared unless the owner guarantees each
+  // meter's packets reach one worker.
   MeterResource(std::string name, size_t capacity,
-                rcu::RcuPtr<MeterSet> &published,
-                utils::MemoryGrowth *lease);
+                rcu::RcuPtr<MeterSet> &published, utils::MemoryGrowth *lease,
+                MeterSharing sharing = MeterSharing::kShared);
   ~MeterResource() override;
 
   // What the owner admits before constructing (MemoryCost<MeterResource>).
@@ -200,6 +202,8 @@ class MeterResource final : public dataplane::Resource {
   void PrepayErase();
   void RefundErase() noexcept;
 
+  // Every meter this resource adds; a reconfigured meter keeps its own.
+  const MeterSharing sharing_;
   // Declared before every builder, generation holder and container: they
   // give bytes back through it from their destructors.
   std::atomic<size_t> held_;

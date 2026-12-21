@@ -193,6 +193,46 @@ TEST(MeterStatusTest, ReadsSaturatedAndOverLimitBuckets) {
   EXPECT_GT(status.meters(0).last_update_tsc(), 0u);
 }
 
+// worker_exclusive meters colour as shared ones do on one worker, and their
+// status names the policy only: the buckets are the owning worker's.
+TEST(MeterStatusTest, AWorkerExclusiveMeterMetersAlikeAndReportsItsPolicyOnly) {
+  ModuleHarness h;
+  bess::pb::MeterArg arg;
+  arg.set_worker_exclusive(true);
+  Meter *m = static_cast<Meter *>(h.Create("Meter", arg, "mt"));
+  ASSERT_NE(nullptr, m);
+  ASSERT_EQ("",
+            h.UpsertResource("mt/meters", Key(1), TrTcmPolicy(1, 100, 1, 200)));
+  m->set_attr_offset(0, 0);
+
+  Packets packets(3);
+  for (size_t i = 0; i < packets.size(); i++) {
+    packets.SetMeter(i, 1);
+  }
+  bess::PacketBatch batch = packets.Batch(3);
+  std::array<gate_idx_t, 3> gates;
+  m->MeterBatch(&batch, gates.data());
+  EXPECT_EQ(Meter::kGreenGate, gates[0]);
+  EXPECT_EQ(Meter::kYellowGate, gates[1]);
+  EXPECT_EQ(Meter::kRedGate, gates[2]);
+
+  bess::pb::MeterCommandGetStatusResponse status = GetStatus(h, m, {1});
+  ASSERT_EQ(1, status.meters_size());
+  EXPECT_FALSE(status.meters(0).shared());
+  EXPECT_TRUE(status.meters(0).policy().has_tr_tcm());
+  EXPECT_EQ(100u, status.meters(0).policy().tr_tcm().committed_burst());
+  EXPECT_EQ(0, status.meters(0).buckets_size());
+  EXPECT_EQ(0u, status.meters(0).last_update_tsc());
+
+  // A profile change keeps the meter exclusive.
+  ASSERT_EQ("",
+            h.UpsertResource("mt/meters", Key(1), TrTcmPolicy(1, 300, 1, 400)));
+  status = GetStatus(h, m, {1});
+  ASSERT_EQ(1, status.meters_size());
+  EXPECT_FALSE(status.meters(0).shared());
+  EXPECT_EQ(300u, status.meters(0).policy().tr_tcm().committed_burst());
+}
+
 TEST(MeterStatusTest, FollowsAProfileChange) {
   ModuleHarness h;
   Meter *m = static_cast<Meter *>(
