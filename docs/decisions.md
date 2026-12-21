@@ -15473,3 +15473,32 @@ ignored in `Init` the new meter test fails; with it ignored in `Capabilities` th
 
 **Revisit when** a graph needs exclusive and shared meters in one module (a per-meter mode in the policy), or
 a debug check that an exclusive meter is only ever checked by one worker.
+
+## D-222 Queue exports accepted handoffs by producing worker
+
+**Status:** accepted (2026-12-21). Extends D-194's owner observations for Queue.
+**Code:** `core/modules/queue.{h,cc}`, `core/modules/queue_test.cc`.
+**Reference:** [plugin-api.md](plugin-api.md), owner observations.
+
+**Context.** A fallback Queue can receive batches from several producing workers
+even though one consumer drains its ring. Aggregate `stats_` atomics showed the
+enqueue total, not which worker produced it or how many packets each burst
+carried. VPP's handoff work priced packets per handoff, so the gate needs both a
+burst count and its accepted packet count per producer.
+
+**Decision.** Queue keeps `handoff_bursts` and `handoff_packets` in a
+`CounterSet`, updated in one `Updating(ctx->wid)` guard for each accepted
+enqueue (`queued > 0`). A full-ring refusal counts no handoff. The metric source
+exports non-zero workers as
+`bess_module_observations_total{module,observation,worker}`, and
+`enqueued_packets`/`get_status.enqueued` read the CounterSet total. The shared
+`stats_` atomics remain only for dequeued (one consumer) and dropped
+(overflow).
+
+**Cost.** Each Queue allocates one counter set: 64 worker slots of one cache
+line plus the 64x2-word baseline, 5,120 B by D-198 accounting. An accepted
+burst writes its own worker's slot with relaxed atomics and a sequence guard;
+no lock and no cross-worker atomic RMW is added. A two-thread producer
+microbenchmark (`fetch_add(32)` per burst on one shared line vs one line per
+producer, pinned to CPUs 0 and 2) took 55.1-69.8 ns/op vs 8.5-9.2 ns/op; the
+queue path's shared enqueue atomic was removed on that evidence.

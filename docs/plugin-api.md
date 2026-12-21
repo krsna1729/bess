@@ -494,13 +494,13 @@ They report configured resources, not an inferred ceiling for every runtime
 flow table.
 
 **Owner observations.** Module-specific counters use
-`bess_module_observations_total{module,observation}` (D-194). DRR also keeps
-its `worker` label: those series are per worker, not an aggregate to add again.
-The built-in owners report:
+`bess_module_observations_total{module,observation}` (D-194). DRR and Queue
+also keep a `worker` label for their per-worker series: those series are per
+worker, not an aggregate to add again. The built-in owners report:
 
 | Owner | Observations | Meaning |
 |---|---|---|
-| Queue | `enqueued_packets`, `dequeued_packets`, `queue_full_packets` | Accepted, drained, or refused because the ring was full |
+| Queue | `enqueued_packets`, `dequeued_packets`, `queue_full_packets`; `handoff_bursts`, `handoff_packets` by `worker` | Accepted, drained, or refused because the ring was full; accepted producing-worker bursts and their packets (D-222) |
 | PacketStore | `requested_drop_packets`, `ingress_dropped_packets` | Freed by a requested drop, or refused by a full ingress ring |
 | DRR | `task_runs` | Task executions on the named worker, including its historical contribution after placement moves |
 | Router | `header_write_failures`, `not_ip_frames`, `malformed_frames`, `non_initial_fragments`, `no_route_frames`, `unresolved_frames`, `ttl_expired_frames`, `blackholed_frames`, `local_frames`, `family_disabled_frames`, `link_scope_frames`, `neighbor_requests`, `neighbor_input_drops` | The owner's existing diagnostic counts; several include punts or local delivery, not only drops |
