@@ -5,6 +5,7 @@
 // the setters it supersedes refused as actions.
 
 #include <gtest/gtest.h>
+#include <rte_eal.h>
 
 #include <cerrno>
 #include <memory>
@@ -228,7 +229,8 @@ TEST(QueueObservationTest, HandoffCounterAdmissionRefusesInit) {
     bess::utils::SetMemoryPolicy(tight);
     const CommandResponse response = queue->InitWithGenericArg(arg);
     ASSERT_EQ(ENOMEM, response.error().code()) << response.error().errmsg();
-    EXPECT_NE(std::string::npos, response.error().errmsg().find("5120"))
+    const char *refused = rte_eal_has_hugepages() ? "1024" : "5120";
+    EXPECT_NE(std::string::npos, response.error().errmsg().find(refused))
         << response.error().errmsg();
   }
   ModuleGraph::DestroyModule(queue.release());
