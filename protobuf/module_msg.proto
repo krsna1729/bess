@@ -1733,8 +1733,8 @@ message MeterArg {
 }
 
 /**
- * The Meter module's `get_status` action returns the profile and the mutable
- * token state of configured meters, as they stand now. An empty
+ * The Meter module's `get_status` action returns the profile and, for shared
+ * meters, the mutable token state of configured meters, as they stand now. An empty
  * `meter_ids` lists every meter the module holds; an id that names no live
  * meter is refused (ENOENT). A meter being retired -- erased, but still in the
  * published generation until the removal cascade -- is no longer live.
