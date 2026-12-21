@@ -22,6 +22,7 @@
 #include "module_graph.h"
 #include "pb/module_msg.pb.h"
 #include "runtime/runtime_state.h"
+#include "stats/counter_set.h"
 #include "testing/module_harness.h"
 #include "testing/packet_builder.h"
 #include "utils/dpdk_memory.h"
@@ -229,8 +230,12 @@ TEST(QueueObservationTest, HandoffCounterAdmissionRefusesInit) {
     bess::utils::SetMemoryPolicy(tight);
     const CommandResponse response = queue->InitWithGenericArg(arg);
     ASSERT_EQ(ENOMEM, response.error().code()) << response.error().errmsg();
-    const char *refused = rte_eal_has_hugepages() ? "1024" : "5120";
-    EXPECT_NE(std::string::npos, response.error().errmsg().find(refused))
+    const std::vector<std::string> names = {"handoff_bursts", "handoff_packets"};
+    const size_t charged = rte_eal_has_hugepages()
+                               ? bess::stats::CounterSet::GlibcBytes(names)
+                               : bess::stats::CounterSet::Bytes(names);
+    EXPECT_NE(std::string::npos,
+              response.error().errmsg().find(std::to_string(charged)))
         << response.error().errmsg();
   }
   ModuleGraph::DestroyModule(queue.release());
