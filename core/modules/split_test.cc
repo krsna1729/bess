@@ -14,6 +14,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -227,14 +228,16 @@ TEST(SplitTest, BatchesPacketsByTargetQueue) {
 
   std::vector<Bytes> in;
   for (int i = 0; i < 8; i++) {
-    in.push_back(Frame(60, 20, {static_cast<uint8_t>(i % 2)}));
+    in.push_back(Frame(60, 20, {static_cast<uint8_t>(i % 3 == 0 ? 1 : 0)}));
   }
-  h.RunPipeline(split, 0, in, q0, {});
+  // Keep q0 as the harness's last module: Split's outputs stay connected to
+  // both queues, and the task runs both Queue ProcessBatch calls.
+  h.RunPipeline(split, 0, in, q0);
 
   EXPECT_EQ(1.0, Observation("split_gate_q0", "handoff_bursts"));
-  EXPECT_EQ(4.0, Observation("split_gate_q0", "handoff_packets"));
+  EXPECT_EQ(5.0, Observation("split_gate_q0", "handoff_packets"));
   EXPECT_EQ(1.0, Observation("split_gate_q1", "handoff_bursts"));
-  EXPECT_EQ(4.0, Observation("split_gate_q1", "handoff_packets"));
+  EXPECT_EQ(3.0, Observation("split_gate_q1", "handoff_packets"));
 }
 
 TEST(SplitTest, MetadataValuesAreCheckedBeforeGateNarrowing) {
