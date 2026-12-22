@@ -12,7 +12,9 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,7 @@
 #include "module.h"
 #include "module_graph.h"
 #include "pb/module_msg.pb.h"
+#include "runtime/runtime_state.h"
 #include "testing/module_harness.h"
 #include "testing/packet_builder.h"
 
@@ -182,6 +185,56 @@ TEST(SplitTest, PacketValuesAreCheckedBeforeGateNarrowing) {
           << "width=" << width << " length=" << length << " value=" << test.value;
     }
   }
+}
+
+std::optional<double> Observation(std::string_view module,
+                                  std::string_view observation) {
+  for (const auto &sample : bess::runtime::runtime().metrics().Collect()) {
+    if (sample.name != "bess_module_observations_total") {
+      continue;
+    }
+    bool module_matches = false;
+    bool observation_matches = false;
+    for (const auto &[key, value] : sample.labels) {
+      if (key == "module" && value == module) {
+        module_matches = true;
+      }
+      if (key == "observation" && value == observation) {
+        observation_matches = true;
+      }
+    }
+    if (module_matches && observation_matches) {
+      return sample.value;
+    }
+  }
+  return std::nullopt;
+}
+
+// A dispatcher split must enqueue each target once per input burst, not once
+// per packet. The Queue observation counts one accepted burst per producing
+// worker, so two target queues see one burst each for a mixed eight-packet
+// batch.
+TEST(SplitTest, BatchesPacketsByTargetQueue) {
+  ModuleHarness h;
+  Module *split = h.Create("Split", Arg(1, 20));
+  Module *q0 = h.Create("Queue", bess::pb::QueueArg(), "split_gate_q0");
+  Module *q1 = h.Create("Queue", bess::pb::QueueArg(), "split_gate_q1");
+  ASSERT_NE(nullptr, split);
+  ASSERT_NE(nullptr, q0);
+  ASSERT_NE(nullptr, q1);
+  ASSERT_EQ(0, ModuleGraph::ConnectModules(split, 0, q0, 0, true));
+  ASSERT_EQ(0, ModuleGraph::ConnectModules(split, 1, q1, 0, true));
+
+  std::vector<Bytes> in;
+  for (int i = 0; i < 8; i++) {
+    in.push_back(Frame(60, 20, {static_cast<uint8_t>(i % 2)}));
+  }
+  h.RunPipeline(split, 0, in, q0, {});
+
+  EXPECT_EQ(1.0, Observation("split_gate_q0", "handoff_bursts"));
+  EXPECT_EQ(4.0, Observation("split_gate_q0", "handoff_packets"));
+  EXPECT_EQ(1.0, Observation("split_gate_q1", "handoff_bursts"));
+  EXPECT_EQ(4.0, Observation("split_gate_q1", "handoff_packets"));
 }
 
 TEST(SplitTest, MetadataValuesAreCheckedBeforeGateNarrowing) {
