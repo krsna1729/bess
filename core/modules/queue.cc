@@ -26,6 +26,7 @@ const Commands Queue::cmds = {
 
 const ResourceTables Queue::resource_tables = {
     ResourceTable::Singleton<bess::pb::QueueSettings>("settings", true),
+    ResourceTable::Singleton<bess::pb::QueueHold>("hold"),
 };
 
 void Queue::RingFree::operator()(struct rte_ring *ring) const {
@@ -178,6 +179,7 @@ CommandResponse Queue::Init(const bess::pb::QueueArg &arg) {
   }
 
   burst_.store(bess::PacketBatch::kMaxBurst, std::memory_order_relaxed);
+  held_.store(false, std::memory_order_relaxed);
 
   if (arg.backpressure()) {
     VLOG(1) << "Backpressure enabled for " << name() << "::Queue";
@@ -212,6 +214,23 @@ CommandResponse Queue::Init(const bess::pb::QueueArg &arg) {
   if (!registered) {
     return CommandFailure(EEXIST, "%s", registered.error().c_str());
   }
+  auto registered_hold = hold_resource_.Register(
+      init_context().resources(), init_context().codecs(), name() + "/hold",
+      [](const bess::pb::QueueHold &value) -> std::expected<bool, std::string> {
+        return value.hold();
+      },
+      [this](bool &held) {
+        held_.store(held, std::memory_order_release);
+      },
+      [this] {
+        bess::pb::QueueHold value;
+        value.set_hold(held_.load(std::memory_order_acquire));
+        return value;
+      },
+      nullptr);
+  if (!registered_hold) {
+    return CommandFailure(EEXIST, "%s", registered_hold.error().c_str());
+  }
   observations_ = init_context().metrics().Register(
       [this](bess::stats::MetricWriter &writer) {
         const bess::stats::CounterSnapshot handoffs =
@@ -238,6 +257,7 @@ CommandResponse Queue::Init(const bess::pb::QueueArg &arg) {
 
 void Queue::DeInit() {
   observations_.Reset();
+  hold_resource_.Release();
   settings_.Release();
   handoffs_.reset();
 
@@ -306,6 +326,10 @@ struct task_result Queue::RunTask(Context *ctx, bess::PacketBatch *batch,
         .packets = 0,
         .bits = 0,
     };
+  }
+
+  if (held_.load(std::memory_order_acquire)) {
+    return {.block = true, .packets = 0, .bits = 0};
   }
 
   const int burst = burst_.load(std::memory_order_relaxed);
