@@ -737,7 +737,7 @@ CommandResponse PMDPort::Init(const bess::pb::PMDPortArg &arg) {
     return CommandFailure(-ret, "rte_eth_dev_start() failed");
   }
   dpdk_port_id_ = ret_port_id;
-  const CommandResponse status = SettleRss();
+  CommandResponse status = SettleRss();
   if (status.error().code() != 0) {
     const int stop_ret = rte_eth_dev_stop(ret_port_id);
     if (stop_ret != 0) {
