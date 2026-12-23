@@ -45,8 +45,8 @@ message PMDPortArg {
   /// DPDK RTE_ETH_RSS_* hash-field mask; 0 keeps the port's default fields.
   uint64 rss_hf = 11;
   /// Per-entry receive queue for the device redirection table (RETA); empty
-  /// keeps the default/symmetric pinning. Must have reta_size entries, each
-  /// below the number of receive queues.
+  /// keeps the default/symmetric pinning. Must match the device's reta_size
+  /// after start, and each entry must be below the number of receive queues.
   repeated uint32 rss_reta = 12;
 }
 

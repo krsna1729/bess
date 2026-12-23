@@ -930,6 +930,10 @@ restart:
     }
   }
 
+  const uint64_t recovered_rss_signature =
+      old_conf.admin_up
+          ? ((admin_restore_ok && settle_restore_ok) ? rss_signature_ : 0)
+          : old_rss_signature;
   if (!rx_restore_ok || !mtu_restore_ok || !mac_restore_ok ||
       !admin_restore_ok || !settle_restore_ok) {
     conf_ = old_conf;
@@ -948,14 +952,14 @@ restart:
       conf_.mac_addr = conf.mac_addr;
     }
     conf_state_degraded_ = true;
-    rss_signature_ = settle_restore_ok ? old_rss_signature : 0;
+    rss_signature_ = recovered_rss_signature;
     return CommandFailure(EIO, "PMD update failed and state recovery failed");
   }
 
   conf_ = old_conf;
   rx_scatter_enabled_ = old_rx_scatter_enabled;
   conf_state_degraded_ = false;
-  rss_signature_ = old_rss_signature;
+  rss_signature_ = recovered_rss_signature;
   return resp;
 }
 
