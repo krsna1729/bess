@@ -35,6 +35,19 @@ message PMDPortArg {
   /// way (mlx5 enables delivery when a MARK rule is created). PortInc/QueueInc
   /// `mark_attr` hands the MARK to modules downstream.
   bool rx_mark = 9;
+
+  /// Explicit receive-side-scaling hash configuration. With all three empty
+  /// the port keeps its existing default (or symmetric_rss) hash. It requires
+  /// at least two receive queues. rss_key and rss_hf cannot be combined with
+  /// symmetric_rss; rss_reta can. The key, hash fields and redirection table
+  /// must match what the controller's steering predictor was configured with.
+  bytes rss_key = 10;
+  /// DPDK RTE_ETH_RSS_* hash-field mask; 0 keeps the port's default fields.
+  uint64 rss_hf = 11;
+  /// Per-entry receive queue for the device redirection table (RETA); empty
+  /// keeps the default/symmetric pinning. Must have reta_size entries, each
+  /// below the number of receive queues.
+  repeated uint32 rss_reta = 12;
 }
 
 message UnixSocketPortArg {
