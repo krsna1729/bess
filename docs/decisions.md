@@ -15506,3 +15506,64 @@ A two-thread producer microbenchmark (`fetch_add(32)` per burst on one shared
 line vs one line per producer, pinned to CPUs 0 and 2) took 55.1-69.8 ns/op vs
 8.5-9.2 ns/op; the queue path's shared enqueue atomic was removed on that
 evidence.
+
+## D-223 PMDPort accepts an explicit RSS key, hash fields and RETA
+
+**Status:** accepted (2026-12-23).
+**Code:** `protobuf/ports/port_msg.proto` (`PMDPortArg.rss_key`, `.rss_hf`,
+`.rss_reta`), `core/drivers/pmd.{h,cc}` (`ParseRssConfig`, `DefaultEthConf`,
+`SettleRss`), `core/drivers/pmd_test.cc`.
+
+**Context.** A controller that predicts receive-queue placements needs the
+same Toeplitz key, hash-field mask and redirection table (RETA) that the NIC
+uses. Before this the port accepted only its existing default or symmetric RSS
+and pinned the default RETA by round-robin entry index, so it could not map
+specific RETA entries to specific queue layouts or reproduce the controller's
+prediction. The symmetric path also had to stay unchanged for existing users.
+
+**Decision.**
+
+- **Explicit fields are opt-in.** `rss_key` (exact device `hash_key_size`),
+  `rss_hf` (exact nonzero `RTE_ETH_RSS_*` mask, all bits advertised by the
+  device) and `rss_reta` (entries each below the receive-queue count)
+  configure the port on at least two receive queues of a device that
+  advertises RSS hash fields. Empty fields keep the current default or
+  `symmetric_rss` behavior.
+- **Combinations are checked before the device starts.** `rss_key` and
+  `rss_hf` cannot be combined with `symmetric_rss`; `rss_reta` can be combined
+  with either. `ParseRssConfig` validates key presence and length, advertised
+  RSS fields, and RETA queue range, and `Init` returns `EINVAL` with the
+  reason before configuring the device. The device's RETA entry count can
+  change when queues are configured or started (mlx5 reports a different size
+  after start), so `SettleRss` checks the explicit RETA length against the
+  post-start `reta_size` and returns `EINVAL` if it differs.
+- **Explicit RETA is applied after start and is not silently ignored.**
+  `SettleRss` calls `rte_eth_dev_rss_reta_update` and returns an `EIO` failure
+  if the device refuses it (also used by `UpdateConf`, which rolls back the
+  old configuration). DPDK accepts RETA sizes that are not a multiple of 64;
+  `SetReta` marks only the valid entries in the final group. An explicit key
+  and hash-field mask without `rss_reta` leave the driver's RETA in place.
+- **The capability signature covers the explicit inputs.** `rss_signature_`
+  hashes the key bytes, hash-field mask and RETA map, so two ports with
+  different explicit inputs do not report the same signature. The hash
+  algorithm remains DPDK's default unless `symmetric_rss` selects a symmetric
+  function; a controller that relies on Toeplitz prediction must qualify the
+  port driver accordingly.
+
+**Cost.** Packet processing is unchanged. Startup allocates one key vector and
+one RETA vector per configured port, at most `hash_key_size` bytes and
+`reta_size` 16-bit entries. `ParseRssConfig` and `DefaultEthConf` are pure and
+tested without a device.
+
+**Evidence.** `core/drivers_pmd_test` passed 33 tests (four new
+`PMDPortRssConfigTest` cases and four new `PMDPortUpdateConfTest` cases), built
+against DPDK 26.11 with `-Dcpu=x86-64-v3 -Daf_xdp=auto`; the new cases cover
+explicit key, hash-field and RETA propagation, invalid and combined options,
+one-queue refusal, valid RETA with symmetric RSS, unchanged defaults,
+UpdateConf stopping, restarting and restoring the signature when RETA
+application fails, and marking a port degraded when the restart cannot restore
+RSS or when the failure stop itself fails.
+
+**Revisit when** a driver cannot apply a key or RETA after start (then the
+configuration must move into `rte_eth_dev_configure`), or when a controller
+needs an explicit hash algorithm rather than the driver default.

@@ -9,8 +9,10 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <expected>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include <rte_config.h>
 #include <rte_errno.h>
@@ -85,6 +87,15 @@ class PMDPort final : public Port {
   // How a symmetric hash is configured: the device's symmetric Toeplitz
   // function, a symmetric key for its Toeplitz function, or not at all.
   enum class SymmetricRss : uint8_t { kNone, kFunction, kKey };
+
+  // Explicit RSS configuration (PMDPortArg.rss_key/rss_hf/rss_reta). Empty
+  // means the port keeps its existing default or symmetric hash.
+  struct RssSettings {
+    std::vector<uint8_t> key;
+    uint64_t hf = 0;
+    std::vector<uint16_t> reta;
+    bool custom() const { return !key.empty() || hf != 0 || !reta.empty(); }
+  };
 
   PMDPort()
       : Port(),
@@ -186,12 +197,21 @@ class PMDPort final : public Port {
  private:
   friend class PMDPortTestAccess;
 
+  static std::expected<RssSettings, std::string> ParseRssConfig(
+      const bess::pb::PMDPortArg &arg, const rte_eth_dev_info &dev_info,
+      int num_rxq);
+  static rte_eth_conf DefaultEthConf(const rte_eth_dev_info &dev_info,
+                                     int nb_rxq, bool enable_rx_scatter,
+                                     SymmetricRss symmetric,
+                                     const RssSettings &rss);
+
   struct UpdateConfOps {
     std::function<int()> stop;
     std::function<int()> start;
     std::function<int(uint32_t)> set_mtu;
     std::function<int(rte_ether_addr *)> set_mac;
     std::function<CommandResponse(bool)> configure_rx;
+    std::function<CommandResponse()> settle_rss;
   };
 
   CommandResponse UpdateConfWithOps(const Conf &conf,
@@ -199,9 +219,9 @@ class PMDPort final : public Port {
                                     bool enable_rx_scatter,
                                     const UpdateConfOps &ops);
 
-  // After a start: with symmetric_rss and several queues, pins the
-  // redirection table and records rss_signature_.
-  void SettleRss();
+  // After a start: applies an explicit redirection table, or pins the
+  // symmetric one, and records rss_signature_.
+  CommandResponse SettleRss();
 
   CommandResponse ConfigureDevice(dpdk_port_t port_id,
                                   const rte_eth_dev_info &dev_info,
@@ -229,6 +249,7 @@ class PMDPort final : public Port {
   bool conf_state_degraded_;
   bool loopback_;
   bool symmetric_rss_ = false;  // configured a symmetric RSS hash
+  RssSettings rss_;
   uint64_t rss_signature_ = 0;  // see Port::rss_signature()
   int vlan_offload_mask_;
 
