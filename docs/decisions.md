@@ -15597,7 +15597,9 @@ a signature it cannot compare across daemons. Most DPDK drivers advertise only
   cannot supply a field leaves it empty/zero (unknown), and an RSS-off port
   reports zero hash fields. `GetCapabilities` copies port `rss_key`,
   `rss_hf`, `rss_reta` and `rss_algorithm` into `PortInfo`.
-  `UpdateConf` restores the previous snapshot on a failed RSS apply.
+  `UpdateConf` re-settles the restarted port during rollback and keeps the
+  snapshot that the restart reports; if recovery fails, it clears the applied
+  snapshot and signature instead of reporting stale settings.
 - **The socket and schema contracts stay additive.** `PortInfo` fields 13-16
   are new; the SDK generated code is regenerated. Non-PMD ports report empty
   RSS fields.
@@ -15607,11 +15609,12 @@ no packet-path change. `GetCapabilities` copies at most one hash key and one
 RETA per port when called.
 
 **Evidence.** `PMDPortRssConfigTest` (5 tests) and `PMDPortUpdateConfTest`
-(8 tests) passed against DPDK 26.11; the new applied-settings case covers an
+(10 tests) passed against DPDK 26.11; the applied-settings cases cover an
 explicit key/hash-field/RETA, the fallback when Toeplitz is not advertised,
-a symmetric key and rollback of the applied snapshot. The
-`ControlSdkTest.CapabilitiesNamePorts` live case gained the empty-RSS field
-checks and the `ApiV2ServiceTest` capabilities cases passed.
+a symmetric key, rollback after a failed RSS apply, and clearing the snapshot
+when recovery fails. The `ControlSdkTest.CapabilitiesNamePorts` live case
+gained the empty-RSS field checks and the `ApiV2ServiceTest` capabilities
+cases passed.
 `tools/gen_go_sdk.sh` and `tools/gen_python_sdk.sh` regenerated the committed
 SDK files.
 
