@@ -15567,3 +15567,53 @@ RSS or when the failure stop itself fails.
 **Revisit when** a driver cannot apply a key or RETA after start (then the
 configuration must move into `rte_eth_dev_configure`), or when a controller
 needs an explicit hash algorithm rather than the driver default.
+
+## D-224 Explicit RSS pins Toeplitz and reports the applied settings
+
+**Status:** accepted (2026-12-24).
+**Code:** `core/port.h` (`Port::RssConfig`), `core/drivers/pmd.{h,cc}`
+(`DefaultEthConf`, `SettleRss`, `AppliedRssConfig`), `core/control/api_v2.cc`,
+`protobuf/control_v2.proto` (`PortInfo.rss_key`, `.rss_hf`, `.rss_reta`),
+`core/drivers/pmd_test.cc`.
+
+**Context.** D-223 accepted an explicit key and left the hash algorithm to
+DPDK's driver default. A controller that predicts RETA indexes from the key
+(D-221's steering path) needs the port to use Toeplitz, not a driver choice.
+It also needs the applied key, hash-field mask and redirection table, not only
+a signature it cannot compare across daemons. Most DPDK drivers advertise only
+`DEFAULT` in `rss_algo_capa`; requesting an unadvertised algorithm makes
+`rte_eth_dev_configure` fail.
+
+**Decision.**
+
+- **An explicit key selects Toeplitz when the device advertises it.**
+  `DefaultEthConf` sets `RTE_ETH_HASH_FUNCTION_TOEPLITZ` only when
+  `rss_algo_capa` has the Toeplitz bit; otherwise it leaves the driver default
+  and reports that fact. Default and symmetric RSS keep their existing
+  behavior; `rss_signature_` records the algorithm.
+- **Applied settings are observable.** `PMDPort::SettleRss` records
+  `Port::RssConfig` after applying the device configuration; a driver that
+  cannot supply a field leaves it empty/zero (unknown), and an RSS-off port
+  reports zero hash fields. `GetCapabilities` copies port `rss_key`,
+  `rss_hf`, `rss_reta` and `rss_algorithm` into `PortInfo`.
+  `UpdateConf` restores the previous snapshot on a failed RSS apply.
+- **The socket and schema contracts stay additive.** `PortInfo` fields 13-16
+  are new; the SDK generated code is regenerated. Non-PMD ports report empty
+  RSS fields.
+
+**Cost.** One key and RETA copy per configured port at `SettleRss`/rollback;
+no packet-path change. `GetCapabilities` copies at most one hash key and one
+RETA per port when called.
+
+**Evidence.** `PMDPortRssConfigTest` (5 tests) and `PMDPortUpdateConfTest`
+(8 tests) passed against DPDK 26.11; the new applied-settings case covers an
+explicit key/hash-field/RETA, the fallback when Toeplitz is not advertised,
+a symmetric key and rollback of the applied snapshot. The
+`ControlSdkTest.CapabilitiesNamePorts` live case gained the empty-RSS field
+checks and the `ApiV2ServiceTest` capabilities cases passed.
+`tools/gen_go_sdk.sh` and `tools/gen_python_sdk.sh` regenerated the committed
+SDK files.
+
+**Revisit when** a driver reports or uses a different hash function for an
+explicit key, or when a controller needs the driver default key itself rather
+than only explicit and symmetric settings.

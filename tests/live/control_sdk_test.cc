@@ -288,6 +288,9 @@ TEST_F(ControlSdkTest, CapabilitiesNamePorts) {
   EXPECT_EQ("UnixSocketPort", port->driver());
   EXPECT_EQ(1u, port->rx_queues());
   EXPECT_TRUE(port->symmetric_rss()) << "one queue: trivially symmetric";
+  EXPECT_TRUE(port->rss_key().empty());
+  EXPECT_EQ(0u, port->rss_hf());
+  EXPECT_EQ(0, port->rss_reta_size());
 }
 
 // -- every resource round trips (D-129) ---------------------------------------

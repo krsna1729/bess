@@ -1550,6 +1550,15 @@ grpc::Status ControlV2Service::GetCapabilities(grpc::ServerContext *,
     out->set_tx_multi_segment(tx.multi_segment_tx);
     out->set_symmetric_rss(port->symmetric_rss());
     out->set_rss_signature(port->rss_signature());
+    const Port::RssConfig rss = port->rss_config();
+    if (!rss.key.empty()) {
+      out->set_rss_key(rss.key.data(), rss.key.size());
+    }
+    out->set_rss_hf(rss.hf);
+    for (uint16_t q : rss.reta) {
+      out->add_rss_reta(q);
+    }
+    out->set_rss_algorithm(rss.algorithm);
   }
   const v2::ListTransactionResourcesResponse listed = transactions_.List();
   for (const v2::TransactionResource &r : listed.resources()) {

@@ -143,6 +143,7 @@ class PMDPort final : public Port {
   bool symmetric_rss() const override {
     return num_queues[PACKET_DIR_INC] <= 1 || symmetric_rss_;
   }
+  RssConfig rss_config() const override { return applied_rss_; }
   uint64_t rss_signature() const override { return rss_signature_; }
   int numa_node() const override { return numa_node_; }
   bool cross_numa() const override { return cross_numa_; }
@@ -204,6 +205,13 @@ class PMDPort final : public Port {
                                      int nb_rxq, bool enable_rx_scatter,
                                      SymmetricRss symmetric,
                                      const RssSettings &rss);
+  static rte_eth_hash_function RssAlgorithm(const rte_eth_dev_info &dev_info,
+                                            const RssSettings &rss,
+                                            SymmetricRss symmetric);
+  static Port::RssConfig AppliedRssConfig(
+      const RssSettings &rss, bool symmetric_rss, SymmetricRss mode,
+      int num_rxq, const rte_eth_dev_info &dev_info, uint64_t default_hf,
+      uint32_t algorithm, bool pinned);
 
   struct UpdateConfOps {
     std::function<int()> stop;
@@ -250,6 +258,7 @@ class PMDPort final : public Port {
   bool loopback_;
   bool symmetric_rss_ = false;  // configured a symmetric RSS hash
   RssSettings rss_;
+  Port::RssConfig applied_rss_;
   uint64_t rss_signature_ = 0;  // see Port::rss_signature()
   int vlan_offload_mask_;
 
