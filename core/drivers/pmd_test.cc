@@ -336,6 +336,7 @@ TEST(PMDPortUpdateConfTest, PreservesAppliedMtuAndMacWhenRssStopFails) {
   old_conf.mac_addr = bess::utils::Ethernet::Address("02:00:00:00:00:01");
   old_conf.admin_up = true;
   PMDPortTestAccess::SetConf(port, old_conf);
+  PMDPortTestAccess::SetRssSignature(port, 0x1234);
   Port::Conf requested = old_conf;
   requested.mtu = 9000;
   requested.mac_addr = bess::utils::Ethernet::Address("02:00:00:00:00:02");
@@ -356,6 +357,7 @@ TEST(PMDPortUpdateConfTest, PreservesAppliedMtuAndMacWhenRssStopFails) {
   EXPECT_EQ(9000u, PMDPortTestAccess::GetConf(port).mtu);
   EXPECT_EQ(requested.mac_addr, PMDPortTestAccess::GetConf(port).mac_addr);
   EXPECT_FALSE(PMDPortTestAccess::GetConf(port).admin_up);
+  EXPECT_EQ(0u, PMDPortTestAccess::RssSignature(port));
   EXPECT_TRUE(PMDPortTestAccess::ConfStateDegraded(port));
 }
 

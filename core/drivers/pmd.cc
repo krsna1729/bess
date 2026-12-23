@@ -281,6 +281,10 @@ CommandResponse PMDPort::SettleRss() {
       return CommandFailure(
           EIO, "rte_eth_dev_info_get() failed while applying rss_reta");
     }
+    if (num_rxq > 1 && (symmetric_rss_ || rss_.custom())) {
+      return CommandFailure(
+          EIO, "rte_eth_dev_info_get() failed while checking RSS layout");
+    }
     return CommandSuccess();
   }
   const PMDPort::SymmetricRss mode =
@@ -860,6 +864,9 @@ CommandResponse PMDPort::UpdateConfWithOps(const Conf &conf,
       if (stop_ret != 0) {
         conf_ = old_conf;
         conf_.admin_up = false;
+        if (rx_reconfigure_applied) {
+          rx_scatter_enabled_ = enable_rx_scatter;
+        }
         if (mtu_update_applied) {
           conf_.mtu = conf.mtu;
         }
@@ -867,7 +874,7 @@ CommandResponse PMDPort::UpdateConfWithOps(const Conf &conf,
           conf_.mac_addr = conf.mac_addr;
         }
         conf_state_degraded_ = true;
-        rss_signature_ = old_rss_signature;
+        rss_signature_ = 0;
         return CommandFailure(EIO, "RSS update failed and device stop failed");
       }
       goto restart;
