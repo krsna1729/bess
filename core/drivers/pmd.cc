@@ -214,15 +214,6 @@ std::expected<PMDPort::RssSettings, std::string> PMDPort::ParseRssConfig(
     out.hf = arg.rss_hf();
   }
   if (!arg.rss_reta().empty()) {
-    if (dev_info.reta_size == 0 ||
-        dev_info.reta_size % RTE_ETH_RETA_GROUP_SIZE != 0) {
-      return std::unexpected("the device has no usable RSS redirection table");
-    }
-    if (arg.rss_reta().size() != dev_info.reta_size) {
-      return std::unexpected(
-          "rss_reta has " + std::to_string(arg.rss_reta().size()) +
-          " entries; the device has " + std::to_string(dev_info.reta_size));
-    }
     out.reta.reserve(arg.rss_reta().size());
     for (uint32_t q : arg.rss_reta()) {
       if (q >= static_cast<uint32_t>(num_rxq)) {
@@ -254,15 +245,16 @@ static PMDPort::SymmetricRss SymmetricRssOf(const rte_eth_dev_info &dev_info) {
 static bool SetReta(dpdk_port_t port_id, const rte_eth_dev_info &dev_info,
                     const std::vector<uint16_t> &queues) {
   const uint16_t size = dev_info.reta_size;
-  if (size == 0 || size % RTE_ETH_RETA_GROUP_SIZE != 0 ||
-      queues.size() != size) {
+  if (size == 0 || queues.size() != size) {
     return false;
   }
-  std::vector<rte_eth_rss_reta_entry64> reta(size / RTE_ETH_RETA_GROUP_SIZE);
+  const size_t groups =
+      (size + RTE_ETH_RETA_GROUP_SIZE - 1) / RTE_ETH_RETA_GROUP_SIZE;
+  std::vector<rte_eth_rss_reta_entry64> reta(groups);
   for (uint16_t i = 0; i < size; i++) {
-    reta[i / RTE_ETH_RETA_GROUP_SIZE].mask = ~uint64_t{0};
-    reta[i / RTE_ETH_RETA_GROUP_SIZE].reta[i % RTE_ETH_RETA_GROUP_SIZE] =
-        queues[i];
+    rte_eth_rss_reta_entry64 &group = reta[i / RTE_ETH_RETA_GROUP_SIZE];
+    group.mask |= uint64_t{1} << (i % RTE_ETH_RETA_GROUP_SIZE);
+    group.reta[i % RTE_ETH_RETA_GROUP_SIZE] = queues[i];
   }
   return rte_eth_dev_rss_reta_update(port_id, reta.data(), size) == 0;
 }
@@ -280,15 +272,26 @@ static bool PinReta(dpdk_port_t port_id, const rte_eth_dev_info &dev_info,
 CommandResponse PMDPort::SettleRss() {
   rss_signature_ = 0;
   const int num_rxq = num_queues[PACKET_DIR_INC];
+  if (!symmetric_rss_ && !rss_.custom()) {
+    return CommandSuccess();
+  }
   rte_eth_dev_info dev_info;
-  if ((!symmetric_rss_ && !rss_.custom()) ||
-      rte_eth_dev_info_get(dpdk_port_id_, &dev_info) != 0) {
+  if (rte_eth_dev_info_get(dpdk_port_id_, &dev_info) != 0) {
+    if (!rss_.reta.empty()) {
+      return CommandFailure(
+          EIO, "rte_eth_dev_info_get() failed while applying rss_reta");
+    }
     return CommandSuccess();
   }
   const PMDPort::SymmetricRss mode =
       symmetric_rss_ ? SymmetricRssOf(dev_info) : SymmetricRss::kNone;
   bool pinned = false;
   if (!rss_.reta.empty()) {
+    if (dev_info.reta_size == 0 || rss_.reta.size() != dev_info.reta_size) {
+      return CommandFailure(
+          EINVAL, "rss_reta has %zu entries; the device has %u",
+          rss_.reta.size(), static_cast<unsigned>(dev_info.reta_size));
+    }
     if (!SetReta(dpdk_port_id_, dev_info, rss_.reta)) {
       return CommandFailure(
           EIO, "rss_reta: the device refused the redirection table");
@@ -857,6 +860,12 @@ CommandResponse PMDPort::UpdateConfWithOps(const Conf &conf,
       if (stop_ret != 0) {
         conf_ = old_conf;
         conf_.admin_up = false;
+        if (mtu_update_applied) {
+          conf_.mtu = conf.mtu;
+        }
+        if (mac_update_applied) {
+          conf_.mac_addr = conf.mac_addr;
+        }
         conf_state_degraded_ = true;
         rss_signature_ = old_rss_signature;
         return CommandFailure(EIO, "RSS update failed and device stop failed");
@@ -904,13 +913,18 @@ restart:
   }
 
   bool admin_restore_ok = true;
+  bool settle_restore_ok = true;
   if (old_conf.admin_up) {
     ret = ops.start();
     admin_restore_ok = ret == 0;
+    if (admin_restore_ok) {
+      CommandResponse settle = ops.settle_rss();
+      settle_restore_ok = settle.error().code() == 0;
+    }
   }
 
   if (!rx_restore_ok || !mtu_restore_ok || !mac_restore_ok ||
-      !admin_restore_ok) {
+      !admin_restore_ok || !settle_restore_ok) {
     conf_ = old_conf;
     conf_.admin_up = false;
     if (rx_reconfigure_attempted) {
@@ -927,7 +941,7 @@ restart:
       conf_.mac_addr = conf.mac_addr;
     }
     conf_state_degraded_ = true;
-    rss_signature_ = old_rss_signature;
+    rss_signature_ = settle_restore_ok ? old_rss_signature : 0;
     return CommandFailure(EIO, "PMD update failed and state recovery failed");
   }
 

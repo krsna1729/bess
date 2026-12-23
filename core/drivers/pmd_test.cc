@@ -200,8 +200,16 @@ TEST(PMDPortRssConfigTest, RejectsInvalidAndCombinedRssOptions) {
   {
     bess::pb::PMDPortArg arg;
     arg.set_symmetric_rss(true);
-    arg.add_rss_reta(0);
+    arg.add_rss_reta(2);
     EXPECT_FALSE(PMDPortTestAccess::ParseRss(arg, info, 2).has_value());
+  }
+  {
+    bess::pb::PMDPortArg arg;
+    arg.add_rss_reta(0);
+    arg.add_rss_reta(1);
+    auto parsed = PMDPortTestAccess::ParseRss(arg, info, 2);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error();
+    EXPECT_EQ(2u, parsed->reta.size());
   }
   {
     bess::pb::PMDPortArg arg;
@@ -259,6 +267,45 @@ TEST(PMDPortUpdateConfTest,
   Port::Conf requested = old_conf;
   int stop_calls = 0;
   int start_calls = 0;
+  int settle_calls = 0;
+
+  const auto response = PMDPortTestAccess::RunUpdateConf(
+      port, requested, false, false,
+      [&] {
+        ++stop_calls;
+        return 0;
+      },
+      [&] {
+        ++start_calls;
+        return 0;
+      },
+      [](uint32_t) { return 0; }, [](rte_ether_addr *) { return 0; },
+      [](bool) { return CommandSuccess(); },
+      [&] {
+        ++settle_calls;
+        return settle_calls == 1
+                   ? CommandFailure(EIO, "rss_reta refused")
+                   : CommandSuccess();
+      });
+
+  EXPECT_EQ(EIO, response.error().code());
+  EXPECT_EQ(2, stop_calls);
+  EXPECT_EQ(2, start_calls);
+  EXPECT_EQ(2, settle_calls);
+  EXPECT_TRUE(PMDPortTestAccess::GetConf(port).admin_up);
+  EXPECT_EQ(0x1234u, PMDPortTestAccess::RssSignature(port));
+  EXPECT_FALSE(PMDPortTestAccess::ConfStateDegraded(port));
+}
+
+TEST(PMDPortUpdateConfTest, RestartRssFailureMarksPortDegraded) {
+  PMDPort port;
+  Port::Conf old_conf = PMDPortTestAccess::GetConf(port);
+  old_conf.admin_up = true;
+  PMDPortTestAccess::SetConf(port, old_conf);
+  PMDPortTestAccess::SetRssSignature(port, 0x1234);
+  Port::Conf requested = old_conf;
+  int stop_calls = 0;
+  int start_calls = 0;
 
   const auto response = PMDPortTestAccess::RunUpdateConf(
       port, requested, false, false,
@@ -277,9 +324,39 @@ TEST(PMDPortUpdateConfTest,
   EXPECT_EQ(EIO, response.error().code());
   EXPECT_EQ(2, stop_calls);
   EXPECT_EQ(2, start_calls);
-  EXPECT_TRUE(PMDPortTestAccess::GetConf(port).admin_up);
-  EXPECT_EQ(0x1234u, PMDPortTestAccess::RssSignature(port));
-  EXPECT_FALSE(PMDPortTestAccess::ConfStateDegraded(port));
+  EXPECT_FALSE(PMDPortTestAccess::GetConf(port).admin_up);
+  EXPECT_EQ(0u, PMDPortTestAccess::RssSignature(port));
+  EXPECT_TRUE(PMDPortTestAccess::ConfStateDegraded(port));
+}
+
+TEST(PMDPortUpdateConfTest, PreservesAppliedMtuAndMacWhenRssStopFails) {
+  PMDPort port;
+  Port::Conf old_conf = PMDPortTestAccess::GetConf(port);
+  old_conf.mtu = 1500;
+  old_conf.mac_addr = bess::utils::Ethernet::Address("02:00:00:00:00:01");
+  old_conf.admin_up = true;
+  PMDPortTestAccess::SetConf(port, old_conf);
+  Port::Conf requested = old_conf;
+  requested.mtu = 9000;
+  requested.mac_addr = bess::utils::Ethernet::Address("02:00:00:00:00:02");
+  int stop_calls = 0;
+
+  const auto response = PMDPortTestAccess::RunUpdateConf(
+      port, requested, false, false,
+      [&] {
+        ++stop_calls;
+        return stop_calls == 1 ? 0 : -EIO;
+      },
+      [] { return 0; },
+      [](uint32_t) { return 0; }, [](rte_ether_addr *) { return 0; },
+      [](bool) { return CommandSuccess(); },
+      [] { return CommandFailure(EIO, "rss_reta refused"); });
+
+  EXPECT_EQ(EIO, response.error().code());
+  EXPECT_EQ(9000u, PMDPortTestAccess::GetConf(port).mtu);
+  EXPECT_EQ(requested.mac_addr, PMDPortTestAccess::GetConf(port).mac_addr);
+  EXPECT_FALSE(PMDPortTestAccess::GetConf(port).admin_up);
+  EXPECT_TRUE(PMDPortTestAccess::ConfStateDegraded(port));
 }
 
 TEST(PMDPortUpdateConfTest, StopsAndRestoresWhenRssApplyFails) {
