@@ -15573,7 +15573,8 @@ needs an explicit hash algorithm rather than the driver default.
 **Status:** accepted (2026-12-24).
 **Code:** `core/port.h` (`Port::RssConfig`), `core/drivers/pmd.{h,cc}`
 (`DefaultEthConf`, `SettleRss`, `AppliedRssConfig`), `core/control/api_v2.cc`,
-`protobuf/control_v2.proto` (`PortInfo.rss_key`, `.rss_hf`, `.rss_reta`),
+`protobuf/control_v2.proto` (`PortInfo.rss_key`, `.rss_hf`, `.rss_reta`,
+`.rss_algorithm`),
 `core/drivers/pmd_test.cc`.
 
 **Context.** D-223 accepted an explicit key and left the hash algorithm to
