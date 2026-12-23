@@ -678,6 +678,13 @@ message PortInfo {
   // two ports: the same tuple lands on the same queue index; 0: unknown).
   bool symmetric_rss = 11;
   uint64 rss_signature = 12;
+  // Applied RSS settings, as the port reported them: an empty key or RETA,
+  // or zero hash fields, means that item is the driver's own default.
+  bytes rss_key = 13;
+  uint64 rss_hf = 14;
+  repeated uint32 rss_reta = 15;
+  // Applied rte_eth_hash_function; 0 means the driver's default.
+  uint32 rss_algorithm = 16;
 }
 
 message GetCapabilitiesResponse {

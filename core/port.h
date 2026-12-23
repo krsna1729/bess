@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "message.h"
 #include "module.h"
@@ -234,6 +235,16 @@ class Port {
   // received on the same queue: trivially with one receive queue; a driver
   // with RSS says so when it configured a symmetric hash (TP8).
   virtual bool symmetric_rss() const { return num_queues[PACKET_DIR_INC] <= 1; }
+  // Applied receive-steering configuration, as far as the driver knows it.
+  // An empty key or RETA, or zero hash fields, means that item is left to
+  // the driver's default (or the port has no RSS).
+  struct RssConfig {
+    std::vector<uint8_t> key;
+    uint64_t hf = 0;
+    std::vector<uint16_t> reta;
+    uint32_t algorithm = 0;  // DPDK rte_eth_hash_function; 0: default
+  };
+  virtual RssConfig rss_config() const { return {}; }
   // What decides a packet's receive queue when there are several: equal on two
   // ports means the same tuple lands on the same queue index on both (driver,
   // hash function, key, hashed fields, redirection table). 0: unknown.

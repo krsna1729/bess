@@ -4364,8 +4364,15 @@ type PortInfo struct {
 	// Receive steering (TP8): both directions of a connection reach the same
 	// queue (trivially with one queue), and what decides the queue (equal on
 	// two ports: the same tuple lands on the same queue index; 0: unknown).
-	SymmetricRss  bool   `protobuf:"varint,11,opt,name=symmetric_rss,json=symmetricRss,proto3" json:"symmetric_rss,omitempty"`
-	RssSignature  uint64 `protobuf:"varint,12,opt,name=rss_signature,json=rssSignature,proto3" json:"rss_signature,omitempty"`
+	SymmetricRss bool   `protobuf:"varint,11,opt,name=symmetric_rss,json=symmetricRss,proto3" json:"symmetric_rss,omitempty"`
+	RssSignature uint64 `protobuf:"varint,12,opt,name=rss_signature,json=rssSignature,proto3" json:"rss_signature,omitempty"`
+	// Applied RSS settings, as the port reported them: an empty key or RETA,
+	// or zero hash fields, means that item is the driver's own default.
+	RssKey  []byte   `protobuf:"bytes,13,opt,name=rss_key,json=rssKey,proto3" json:"rss_key,omitempty"`
+	RssHf   uint64   `protobuf:"varint,14,opt,name=rss_hf,json=rssHf,proto3" json:"rss_hf,omitempty"`
+	RssReta []uint32 `protobuf:"varint,15,rep,packed,name=rss_reta,json=rssReta,proto3" json:"rss_reta,omitempty"`
+	// Applied rte_eth_hash_function; 0 means the driver's default.
+	RssAlgorithm  uint32 `protobuf:"varint,16,opt,name=rss_algorithm,json=rssAlgorithm,proto3" json:"rss_algorithm,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4480,6 +4487,34 @@ func (x *PortInfo) GetSymmetricRss() bool {
 func (x *PortInfo) GetRssSignature() uint64 {
 	if x != nil {
 		return x.RssSignature
+	}
+	return 0
+}
+
+func (x *PortInfo) GetRssKey() []byte {
+	if x != nil {
+		return x.RssKey
+	}
+	return nil
+}
+
+func (x *PortInfo) GetRssHf() uint64 {
+	if x != nil {
+		return x.RssHf
+	}
+	return 0
+}
+
+func (x *PortInfo) GetRssReta() []uint32 {
+	if x != nil {
+		return x.RssReta
+	}
+	return nil
+}
+
+func (x *PortInfo) GetRssAlgorithm() uint32 {
+	if x != nil {
+		return x.RssAlgorithm
 	}
 	return 0
 }
@@ -7605,7 +7640,7 @@ const file_control_v2_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x12\n" +
 	"\x04path\x18\x03 \x01(\tR\x04path\x123\n" +
-	"\x15required_capabilities\x18\x04 \x01(\x04R\x14requiredCapabilities\"\xc6\x03\n" +
+	"\x15required_capabilities\x18\x04 \x01(\x04R\x14requiredCapabilities\"\xb6\x04\n" +
 	"\bPortInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06driver\x18\x02 \x01(\tR\x06driver\x12\x1b\n" +
@@ -7619,7 +7654,11 @@ const file_control_v2_proto_rawDesc = "" +
 	"\x10tx_multi_segment\x18\n" +
 	" \x01(\bR\x0etxMultiSegment\x12#\n" +
 	"\rsymmetric_rss\x18\v \x01(\bR\fsymmetricRss\x12#\n" +
-	"\rrss_signature\x18\f \x01(\x04R\frssSignature\"\xb4\x04\n" +
+	"\rrss_signature\x18\f \x01(\x04R\frssSignature\x12\x17\n" +
+	"\arss_key\x18\r \x01(\fR\x06rssKey\x12\x15\n" +
+	"\x06rss_hf\x18\x0e \x01(\x04R\x05rssHf\x12\x19\n" +
+	"\brss_reta\x18\x0f \x03(\rR\arssReta\x12#\n" +
+	"\rrss_algorithm\x18\x10 \x01(\rR\frssAlgorithm\"\xb4\x04\n" +
 	"\x17GetCapabilitiesResponse\x12%\n" +
 	"\x0edaemon_version\x18\x01 \x01(\tR\rdaemonVersion\x12\x12\n" +
 	"\x04rpcs\x18\x02 \x03(\tR\x04rpcs\x12,\n" +

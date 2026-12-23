@@ -84,6 +84,14 @@ class PMDPortTestAccess {
     return port.rss_signature_;
   }
 
+  static void SetAppliedRss(PMDPort &port, Port::RssConfig config) {
+    port.applied_rss_ = std::move(config);
+  }
+
+  static Port::RssConfig AppliedRssOf(const PMDPort &port) {
+    return port.rss_config();
+  }
+
   static std::expected<PMDPort::RssSettings, std::string> ParseRss(
       const bess::pb::PMDPortArg &arg, const rte_eth_dev_info &info,
       int num_rxq) {
@@ -94,6 +102,16 @@ class PMDPortTestAccess {
                               PMDPort::SymmetricRss symmetric,
                               const PMDPort::RssSettings &rss) {
     return PMDPort::DefaultEthConf(info, num_rxq, false, symmetric, rss);
+  }
+
+  static Port::RssConfig AppliedRss(const PMDPort::RssSettings &rss,
+                                    bool symmetric_rss,
+                                    PMDPort::SymmetricRss mode, int num_rxq,
+                                    const rte_eth_dev_info &info,
+                                    uint64_t default_hf, uint32_t algorithm,
+                                    bool pinned) {
+    return PMDPort::AppliedRssConfig(rss, symmetric_rss, mode, num_rxq, info,
+                                     default_hf, algorithm, pinned);
   }
 
   static CommandResponse RunUpdateConf(
@@ -120,6 +138,7 @@ TEST(PMDPortRssConfigTest, ExplicitKeyFieldsReachEthConfAndRetaParses) {
   info.flow_type_rss_offloads =
       RTE_ETH_RSS_IP | RTE_ETH_RSS_UDP | RTE_ETH_RSS_L3_DST_ONLY;
   info.reta_size = 64;
+  info.rss_algo_capa = RTE_ETH_HASH_ALGO_CAPA_MASK(TOEPLITZ);
   bess::pb::PMDPortArg arg;
   arg.set_rss_key(std::string("\x01\x02\x03\x04", 4));
   arg.set_rss_hf(RTE_ETH_RSS_IP | RTE_ETH_RSS_L3_DST_ONLY);
@@ -135,7 +154,14 @@ TEST(PMDPortRssConfigTest, ExplicitKeyFieldsReachEthConfAndRetaParses) {
   EXPECT_EQ(arg.rss_hf(), conf.rx_adv_conf.rss_conf.rss_hf);
   EXPECT_EQ(parsed->key.data(), conf.rx_adv_conf.rss_conf.rss_key);
   EXPECT_EQ(4, conf.rx_adv_conf.rss_conf.rss_key_len);
-  EXPECT_EQ(RTE_ETH_HASH_FUNCTION_DEFAULT, conf.rx_adv_conf.rss_conf.algorithm);
+  EXPECT_EQ(RTE_ETH_HASH_FUNCTION_TOEPLITZ,
+            conf.rx_adv_conf.rss_conf.algorithm);
+
+  info.rss_algo_capa = RTE_ETH_HASH_ALGO_CAPA_MASK(DEFAULT);
+  const auto fallback = PMDPortTestAccess::EthConf(
+      info, 2, PMDPort::SymmetricRss::kNone, *parsed);
+  EXPECT_EQ(RTE_ETH_HASH_FUNCTION_DEFAULT,
+            fallback.rx_adv_conf.rss_conf.algorithm);
 }
 
 TEST(PMDPortRssConfigTest, RejectsInvalidAndCombinedRssOptions) {
@@ -242,6 +268,54 @@ TEST(PMDPortRssConfigTest, SymmetricRssAcceptsExplicitReta) {
             conf.rx_adv_conf.rss_conf.algorithm);
 }
 
+TEST(PMDPortRssConfigTest, AppliedSettingsNameExplicitAndSymmetricValues) {
+  rte_eth_dev_info info = {};
+  info.hash_key_size = 4;
+  info.flow_type_rss_offloads =
+      RTE_ETH_RSS_IP | RTE_ETH_RSS_UDP | RTE_ETH_RSS_L3_DST_ONLY;
+  info.reta_size = 64;
+  info.rss_algo_capa = RTE_ETH_HASH_ALGO_CAPA_MASK(TOEPLITZ);
+  {
+    bess::pb::PMDPortArg arg;
+    arg.set_rss_key(std::string("\x01\x02\x03\x04", 4));
+    arg.set_rss_hf(RTE_ETH_RSS_IP | RTE_ETH_RSS_L3_DST_ONLY);
+    for (uint32_t i = 0; i < 64; i++)
+      arg.add_rss_reta(i % 2);
+    auto parsed = PMDPortTestAccess::ParseRss(arg, info, 2);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error();
+    const auto conf = PMDPortTestAccess::EthConf(
+        info, 2, PMDPort::SymmetricRss::kNone, *parsed);
+    const Port::RssConfig applied = PMDPortTestAccess::AppliedRss(
+        *parsed, false, PMDPort::SymmetricRss::kNone, 2, info,
+        conf.rx_adv_conf.rss_conf.rss_hf, RTE_ETH_HASH_FUNCTION_TOEPLITZ,
+        true);
+    EXPECT_EQ(std::vector<uint8_t>({1, 2, 3, 4}), applied.key);
+    EXPECT_EQ(arg.rss_hf(), applied.hf);
+    EXPECT_EQ(RTE_ETH_HASH_FUNCTION_TOEPLITZ, applied.algorithm);
+    ASSERT_EQ(64u, applied.reta.size());
+    EXPECT_EQ(0, applied.reta[0]);
+    EXPECT_EQ(1, applied.reta[1]);
+  }
+  {
+    bess::pb::PMDPortArg arg;
+    arg.set_symmetric_rss(true);
+    auto parsed = PMDPortTestAccess::ParseRss(arg, info, 2);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error();
+    const auto conf = PMDPortTestAccess::EthConf(
+        info, 2, PMDPort::SymmetricRss::kKey, *parsed);
+    const Port::RssConfig applied = PMDPortTestAccess::AppliedRss(
+        *parsed, true, PMDPort::SymmetricRss::kKey, 2, info,
+        conf.rx_adv_conf.rss_conf.rss_hf, RTE_ETH_HASH_FUNCTION_TOEPLITZ,
+        true);
+    EXPECT_EQ(std::vector<uint8_t>({0x6d, 0x5a, 0x6d, 0x5a}), applied.key);
+    EXPECT_EQ(conf.rx_adv_conf.rss_conf.rss_hf, applied.hf);
+    EXPECT_EQ(RTE_ETH_HASH_FUNCTION_TOEPLITZ, applied.algorithm);
+    ASSERT_EQ(64u, applied.reta.size());
+    EXPECT_EQ(0, applied.reta[0]);
+    EXPECT_EQ(1, applied.reta[1]);
+  }
+}
+
 TEST(PMDPortRssConfigTest, EmptyConfigKeepsDefaultHash) {
   rte_eth_dev_info info = {};
   info.hash_key_size = 4;
@@ -255,6 +329,11 @@ TEST(PMDPortRssConfigTest, EmptyConfigKeepsDefaultHash) {
   EXPECT_EQ(info.flow_type_rss_offloads, conf.rx_adv_conf.rss_conf.rss_hf);
   EXPECT_EQ(nullptr, conf.rx_adv_conf.rss_conf.rss_key);
   EXPECT_EQ(0, conf.rx_adv_conf.rss_conf.rss_key_len);
+  const Port::RssConfig applied = PMDPortTestAccess::AppliedRss(
+      *parsed, false, PMDPort::SymmetricRss::kNone, 1, info,
+      conf.rx_adv_conf.rss_conf.rss_hf, RTE_ETH_HASH_FUNCTION_DEFAULT, false);
+  EXPECT_EQ(0u, applied.hf);
+  EXPECT_TRUE(applied.reta.empty());
 }
 
 TEST(PMDPortUpdateConfTest,
@@ -264,6 +343,12 @@ TEST(PMDPortUpdateConfTest,
   old_conf.admin_up = true;
   PMDPortTestAccess::SetConf(port, old_conf);
   PMDPortTestAccess::SetRssSignature(port, 0x1234);
+  Port::RssConfig old_rss;
+  old_rss.key = {9};
+  old_rss.hf = 0x55;
+  old_rss.reta = {1};
+  old_rss.algorithm = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
+  PMDPortTestAccess::SetAppliedRss(port, old_rss);
   Port::Conf requested = old_conf;
   int stop_calls = 0;
   int start_calls = 0;
@@ -283,9 +368,17 @@ TEST(PMDPortUpdateConfTest,
       [](bool) { return CommandSuccess(); },
       [&] {
         ++settle_calls;
-        return settle_calls == 1
-                   ? CommandFailure(EIO, "rss_reta refused")
-                   : CommandSuccess();
+        if (settle_calls == 1) {
+          Port::RssConfig clobber;
+          clobber.key = {8};
+          clobber.hf = 0x66;
+          clobber.reta = {0};
+          clobber.algorithm = RTE_ETH_HASH_FUNCTION_DEFAULT;
+          PMDPortTestAccess::SetAppliedRss(port, clobber);
+          return CommandFailure(EIO, "rss_reta refused");
+        }
+        PMDPortTestAccess::SetAppliedRss(port, old_rss);
+        return CommandSuccess();
       });
 
   EXPECT_EQ(EIO, response.error().code());
@@ -294,6 +387,11 @@ TEST(PMDPortUpdateConfTest,
   EXPECT_EQ(2, settle_calls);
   EXPECT_TRUE(PMDPortTestAccess::GetConf(port).admin_up);
   EXPECT_EQ(0x1234u, PMDPortTestAccess::RssSignature(port));
+  const Port::RssConfig applied = PMDPortTestAccess::AppliedRssOf(port);
+  EXPECT_EQ(old_rss.key, applied.key);
+  EXPECT_EQ(old_rss.hf, applied.hf);
+  EXPECT_EQ(old_rss.reta, applied.reta);
+  EXPECT_EQ(old_rss.algorithm, applied.algorithm);
   EXPECT_FALSE(PMDPortTestAccess::ConfStateDegraded(port));
 }
 
@@ -319,13 +417,25 @@ TEST(PMDPortUpdateConfTest, RestartRssFailureMarksPortDegraded) {
       },
       [](uint32_t) { return 0; }, [](rte_ether_addr *) { return 0; },
       [](bool) { return CommandSuccess(); },
-      [] { return CommandFailure(EIO, "rss_reta refused"); });
+      [&] {
+        Port::RssConfig clobber;
+        clobber.key = {8};
+        clobber.hf = 0x66;
+        clobber.reta = {0};
+        clobber.algorithm = RTE_ETH_HASH_FUNCTION_DEFAULT;
+        PMDPortTestAccess::SetAppliedRss(port, clobber);
+        return CommandFailure(EIO, "rss_reta refused");
+      });
 
   EXPECT_EQ(EIO, response.error().code());
   EXPECT_EQ(2, stop_calls);
   EXPECT_EQ(2, start_calls);
   EXPECT_FALSE(PMDPortTestAccess::GetConf(port).admin_up);
   EXPECT_EQ(0u, PMDPortTestAccess::RssSignature(port));
+  const Port::RssConfig applied = PMDPortTestAccess::AppliedRssOf(port);
+  EXPECT_TRUE(applied.key.empty());
+  EXPECT_EQ(0u, applied.hf);
+  EXPECT_TRUE(applied.reta.empty());
   EXPECT_TRUE(PMDPortTestAccess::ConfStateDegraded(port));
 }
 
@@ -351,13 +461,22 @@ TEST(PMDPortUpdateConfTest, PreservesAppliedMtuAndMacWhenRssStopFails) {
       [] { return 0; },
       [](uint32_t) { return 0; }, [](rte_ether_addr *) { return 0; },
       [](bool) { return CommandSuccess(); },
-      [] { return CommandFailure(EIO, "rss_reta refused"); });
+      [&] {
+        Port::RssConfig clobber;
+        clobber.key = {8};
+        clobber.hf = 0x66;
+        clobber.reta = {0};
+        clobber.algorithm = RTE_ETH_HASH_FUNCTION_DEFAULT;
+        PMDPortTestAccess::SetAppliedRss(port, clobber);
+        return CommandFailure(EIO, "rss_reta refused");
+      });
 
   EXPECT_EQ(EIO, response.error().code());
   EXPECT_EQ(9000u, PMDPortTestAccess::GetConf(port).mtu);
   EXPECT_EQ(requested.mac_addr, PMDPortTestAccess::GetConf(port).mac_addr);
   EXPECT_FALSE(PMDPortTestAccess::GetConf(port).admin_up);
   EXPECT_EQ(0u, PMDPortTestAccess::RssSignature(port));
+  EXPECT_TRUE(PMDPortTestAccess::AppliedRssOf(port).reta.empty());
   EXPECT_TRUE(PMDPortTestAccess::ConfStateDegraded(port));
 }
 

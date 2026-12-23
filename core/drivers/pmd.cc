@@ -127,6 +127,30 @@ static size_t single_mbuf_rx_capacity(const bess::PacketPool &pool) {
 // hash. As long as the device's key.
 static uint8_t kSymmetricRssKey[64];
 
+static uint64_t DefaultRssHf(const rte_eth_dev_info &dev_info) {
+  return (RTE_ETH_RSS_IP | RTE_ETH_RSS_UDP | RTE_ETH_RSS_TCP |
+          RTE_ETH_RSS_SCTP) &
+         dev_info.flow_type_rss_offloads;
+}
+
+rte_eth_hash_function PMDPort::RssAlgorithm(const rte_eth_dev_info &dev_info,
+                                            const RssSettings &rss,
+                                            SymmetricRss symmetric) {
+  if (!rss.key.empty()) {
+    if (dev_info.rss_algo_capa & RTE_ETH_HASH_ALGO_CAPA_MASK(TOEPLITZ)) {
+      return RTE_ETH_HASH_FUNCTION_TOEPLITZ;
+    }
+    return RTE_ETH_HASH_FUNCTION_DEFAULT;
+  }
+  if (symmetric == SymmetricRss::kFunction) {
+    return RTE_ETH_HASH_FUNCTION_SYMMETRIC_TOEPLITZ;
+  }
+  if (symmetric == SymmetricRss::kKey) {
+    return RTE_ETH_HASH_FUNCTION_TOEPLITZ;
+  }
+  return RTE_ETH_HASH_FUNCTION_DEFAULT;
+}
+
 rte_eth_conf PMDPort::DefaultEthConf(const rte_eth_dev_info &dev_info,
                                      int nb_rxq, bool enable_rx_scatter,
                                      SymmetricRss symmetric,
@@ -145,9 +169,7 @@ rte_eth_conf PMDPort::DefaultEthConf(const rte_eth_dev_info &dev_info,
   if (enable_rx_scatter) {
     ret.rxmode.offloads |= RTE_ETH_RX_OFFLOAD_SCATTER;
   }
-  const uint64_t default_hf =
-      (RTE_ETH_RSS_IP | RTE_ETH_RSS_UDP | RTE_ETH_RSS_TCP | RTE_ETH_RSS_SCTP) &
-      dev_info.flow_type_rss_offloads;
+  const uint64_t default_hf = DefaultRssHf(dev_info);
   ret.rx_adv_conf.rss_conf = {
       .rss_key = nullptr,
       .rss_key_len = 0,
@@ -161,6 +183,10 @@ rte_eth_conf PMDPort::DefaultEthConf(const rte_eth_dev_info &dev_info,
     // driver may read this pointer again when the device restarts.
     ret.rx_adv_conf.rss_conf.rss_key = const_cast<uint8_t *>(rss.key.data());
     ret.rx_adv_conf.rss_conf.rss_key_len = static_cast<uint8_t>(rss.key.size());
+    // Pin Toeplitz only where the device advertises it; otherwise keep the
+    // driver default and report that fact through applied RSS state.
+    ret.rx_adv_conf.rss_conf.algorithm =
+        RssAlgorithm(dev_info, rss, symmetric);
   } else if (symmetric != SymmetricRss::kNone) {
     // The key is pinned in both modes, so two ports of one driver hash alike
     // (a driver's default key may differ per port).
@@ -171,9 +197,7 @@ rte_eth_conf PMDPort::DefaultEthConf(const rte_eth_dev_info &dev_info,
     ret.rx_adv_conf.rss_conf.rss_key = kSymmetricRssKey;
     ret.rx_adv_conf.rss_conf.rss_key_len = dev_info.hash_key_size;
     ret.rx_adv_conf.rss_conf.algorithm =
-        symmetric == SymmetricRss::kFunction
-            ? RTE_ETH_HASH_FUNCTION_SYMMETRIC_TOEPLITZ
-            : RTE_ETH_HASH_FUNCTION_TOEPLITZ;
+        RssAlgorithm(dev_info, rss, symmetric);
   }
 
   return ret;
@@ -259,22 +283,42 @@ static bool SetReta(dpdk_port_t port_id, const rte_eth_dev_info &dev_info,
   return rte_eth_dev_rss_reta_update(port_id, reta.data(), size) == 0;
 }
 
-// Pins the redirection table to queue = entry % queues (drivers fill their
-// default differently). False when the device refuses.
-static bool PinReta(dpdk_port_t port_id, const rte_eth_dev_info &dev_info,
-                    int num_rxq) {
+// Builds the redirection table queue = entry % queues (drivers fill their
+// default differently).
+static std::vector<uint16_t> RoundRobinReta(const rte_eth_dev_info &dev_info,
+                                            int num_rxq) {
   std::vector<uint16_t> queues(dev_info.reta_size);
   for (size_t i = 0; i < queues.size(); i++) {
     queues[i] = static_cast<uint16_t>(i % num_rxq);
   }
-  return SetReta(port_id, dev_info, queues);
+  return queues;
+}
+Port::RssConfig PMDPort::AppliedRssConfig(
+    const RssSettings &rss, bool symmetric_rss, SymmetricRss mode, int num_rxq,
+    const rte_eth_dev_info &dev_info, uint64_t default_hf,
+    uint32_t algorithm, bool pinned) {
+  Port::RssConfig out;
+  out.key = rss.key;
+  if (out.key.empty() && symmetric_rss && mode != SymmetricRss::kNone &&
+      dev_info.hash_key_size <= sizeof(kSymmetricRssKey)) {
+    out.key.assign(kSymmetricRssKey,
+                   kSymmetricRssKey + dev_info.hash_key_size);
+  }
+  out.hf = num_rxq > 1 && dev_info.flow_type_rss_offloads != 0
+               ? (rss.hf != 0 ? rss.hf : default_hf)
+               : 0;
+  out.algorithm = algorithm;
+  if (!rss.reta.empty()) {
+    out.reta = rss.reta;
+  } else if (pinned) {
+    out.reta = RoundRobinReta(dev_info, num_rxq);
+  }
+  return out;
 }
 CommandResponse PMDPort::SettleRss() {
   rss_signature_ = 0;
+  applied_rss_ = {};
   const int num_rxq = num_queues[PACKET_DIR_INC];
-  if (!symmetric_rss_ && !rss_.custom()) {
-    return CommandSuccess();
-  }
   rte_eth_dev_info dev_info;
   if (rte_eth_dev_info_get(dpdk_port_id_, &dev_info) != 0) {
     if (!rss_.reta.empty()) {
@@ -287,8 +331,16 @@ CommandResponse PMDPort::SettleRss() {
     }
     return CommandSuccess();
   }
+  const uint64_t default_hf = DefaultRssHf(dev_info);
+  if (!symmetric_rss_ && !rss_.custom()) {
+    applied_rss_.hf =
+        num_rxq > 1 && dev_info.flow_type_rss_offloads != 0 ? default_hf : 0;
+    return CommandSuccess();
+  }
   const PMDPort::SymmetricRss mode =
-      symmetric_rss_ ? SymmetricRssOf(dev_info) : SymmetricRss::kNone;
+      symmetric_rss_ && num_rxq > 1 ? SymmetricRssOf(dev_info)
+                                    : SymmetricRss::kNone;
+  const rte_eth_hash_function algorithm = RssAlgorithm(dev_info, rss_, mode);
   bool pinned = false;
   if (!rss_.reta.empty()) {
     if (dev_info.reta_size == 0 || rss_.reta.size() != dev_info.reta_size) {
@@ -302,22 +354,23 @@ CommandResponse PMDPort::SettleRss() {
     }
     pinned = true;
   } else if (symmetric_rss_ && num_rxq > 1) {
-    pinned = PinReta(dpdk_port_id_, dev_info, num_rxq);
+    const std::vector<uint16_t> queues = RoundRobinReta(dev_info, num_rxq);
+    pinned = SetReta(dpdk_port_id_, dev_info, queues);
     if (!pinned) {
       LOG(WARNING) << "PMDPort " << name()
                    << ": symmetric_rss without a pinned redirection table;"
                    << " per-worker state across ports will be refused";
     }
   }
+  applied_rss_ = AppliedRssConfig(rss_, symmetric_rss_, mode, num_rxq,
+                                  dev_info, default_hf,
+                                  static_cast<uint32_t>(algorithm), pinned);
   if (num_rxq <= 1) {
     return CommandSuccess();
   }
   // Two ports agree when everything that picks the queue agrees; an unpinned
   // redirection table is the driver's own, so it only agrees with itself.
-  const uint64_t hf = rss_.hf != 0 ? rss_.hf
-                                   : (RTE_ETH_RSS_IP | RTE_ETH_RSS_UDP |
-                                      RTE_ETH_RSS_TCP | RTE_ETH_RSS_SCTP) &
-                                         dev_info.flow_type_rss_offloads;
+  const uint64_t hf = applied_rss_.hf;
   std::string facts =
       std::string(dev_info.driver_name ? dev_info.driver_name : "?") + "/" +
       std::to_string(static_cast<int>(mode)) + "/" +
@@ -334,6 +387,7 @@ CommandResponse PMDPort::SettleRss() {
     facts += "/key";
     facts.append(reinterpret_cast<const char *>(rss_.key.data()),
                  rss_.key.size());
+    facts += "/algo" + std::to_string(static_cast<uint32_t>(algorithm));
   }
   if (!rss_.reta.empty()) {
     facts += "/map";
@@ -801,6 +855,7 @@ CommandResponse PMDPort::UpdateConfWithOps(const Conf &conf,
   const Conf old_conf = conf_;
   const bool old_rx_scatter_enabled = rx_scatter_enabled_;
   const uint64_t old_rss_signature = rss_signature_;
+  const Port::RssConfig old_applied_rss = applied_rss_;
   const bool mtu_requested = old_conf.mtu != conf.mtu && conf.mtu != 0;
   const bool mac_requested = old_conf.mac_addr != conf.mac_addr &&
                              !conf.mac_addr.IsZero();
@@ -875,6 +930,7 @@ CommandResponse PMDPort::UpdateConfWithOps(const Conf &conf,
         }
         conf_state_degraded_ = true;
         rss_signature_ = 0;
+        applied_rss_ = {};
         return CommandFailure(EIO, "RSS update failed and device stop failed");
       }
       goto restart;
@@ -930,10 +986,11 @@ restart:
     }
   }
 
+  const bool rss_restored_fresh =
+      old_conf.admin_up && admin_restore_ok && settle_restore_ok;
   const uint64_t recovered_rss_signature =
-      old_conf.admin_up
-          ? ((admin_restore_ok && settle_restore_ok) ? rss_signature_ : 0)
-          : old_rss_signature;
+      old_conf.admin_up ? (rss_restored_fresh ? rss_signature_ : 0)
+                        : old_rss_signature;
   if (!rx_restore_ok || !mtu_restore_ok || !mac_restore_ok ||
       !admin_restore_ok || !settle_restore_ok) {
     conf_ = old_conf;
@@ -953,6 +1010,11 @@ restart:
     }
     conf_state_degraded_ = true;
     rss_signature_ = recovered_rss_signature;
+    if (!old_conf.admin_up) {
+      applied_rss_ = old_applied_rss;
+    } else if (!rss_restored_fresh) {
+      applied_rss_ = {};
+    }
     return CommandFailure(EIO, "PMD update failed and state recovery failed");
   }
 
@@ -960,6 +1022,9 @@ restart:
   rx_scatter_enabled_ = old_rx_scatter_enabled;
   conf_state_degraded_ = false;
   rss_signature_ = recovered_rss_signature;
+  if (!old_conf.admin_up) {
+    applied_rss_ = old_applied_rss;
+  }
   return resp;
 }
 

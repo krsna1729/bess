@@ -758,7 +758,7 @@ class PluginInfo(_message.Message):
     def __init__(self, name: _Optional[str] = ..., version: _Optional[str] = ..., path: _Optional[str] = ..., required_capabilities: _Optional[int] = ...) -> None: ...
 
 class PortInfo(_message.Message):
-    __slots__ = ("name", "driver", "rx_queues", "tx_queues", "tx_ipv4_checksum", "tx_udp_checksum", "tx_tcp_checksum", "tx_outer_ipv4_checksum", "tx_outer_udp_checksum", "tx_multi_segment", "symmetric_rss", "rss_signature")
+    __slots__ = ("name", "driver", "rx_queues", "tx_queues", "tx_ipv4_checksum", "tx_udp_checksum", "tx_tcp_checksum", "tx_outer_ipv4_checksum", "tx_outer_udp_checksum", "tx_multi_segment", "symmetric_rss", "rss_signature", "rss_key", "rss_hf", "rss_reta", "rss_algorithm")
     NAME_FIELD_NUMBER: _ClassVar[int]
     DRIVER_FIELD_NUMBER: _ClassVar[int]
     RX_QUEUES_FIELD_NUMBER: _ClassVar[int]
@@ -771,6 +771,10 @@ class PortInfo(_message.Message):
     TX_MULTI_SEGMENT_FIELD_NUMBER: _ClassVar[int]
     SYMMETRIC_RSS_FIELD_NUMBER: _ClassVar[int]
     RSS_SIGNATURE_FIELD_NUMBER: _ClassVar[int]
+    RSS_KEY_FIELD_NUMBER: _ClassVar[int]
+    RSS_HF_FIELD_NUMBER: _ClassVar[int]
+    RSS_RETA_FIELD_NUMBER: _ClassVar[int]
+    RSS_ALGORITHM_FIELD_NUMBER: _ClassVar[int]
     name: str
     driver: str
     rx_queues: int
@@ -783,7 +787,11 @@ class PortInfo(_message.Message):
     tx_multi_segment: bool
     symmetric_rss: bool
     rss_signature: int
-    def __init__(self, name: _Optional[str] = ..., driver: _Optional[str] = ..., rx_queues: _Optional[int] = ..., tx_queues: _Optional[int] = ..., tx_ipv4_checksum: _Optional[bool] = ..., tx_udp_checksum: _Optional[bool] = ..., tx_tcp_checksum: _Optional[bool] = ..., tx_outer_ipv4_checksum: _Optional[bool] = ..., tx_outer_udp_checksum: _Optional[bool] = ..., tx_multi_segment: _Optional[bool] = ..., symmetric_rss: _Optional[bool] = ..., rss_signature: _Optional[int] = ...) -> None: ...
+    rss_key: bytes
+    rss_hf: int
+    rss_reta: _containers.RepeatedScalarFieldContainer[int]
+    rss_algorithm: int
+    def __init__(self, name: _Optional[str] = ..., driver: _Optional[str] = ..., rx_queues: _Optional[int] = ..., tx_queues: _Optional[int] = ..., tx_ipv4_checksum: _Optional[bool] = ..., tx_udp_checksum: _Optional[bool] = ..., tx_tcp_checksum: _Optional[bool] = ..., tx_outer_ipv4_checksum: _Optional[bool] = ..., tx_outer_udp_checksum: _Optional[bool] = ..., tx_multi_segment: _Optional[bool] = ..., symmetric_rss: _Optional[bool] = ..., rss_signature: _Optional[int] = ..., rss_key: _Optional[bytes] = ..., rss_hf: _Optional[int] = ..., rss_reta: _Optional[_Iterable[int]] = ..., rss_algorithm: _Optional[int] = ...) -> None: ...
 
 class GetCapabilitiesResponse(_message.Message):
     __slots__ = ("daemon_version", "rpcs", "plugin_api_version", "plugin_capabilities", "module_classes", "plugins", "ports", "resources", "daemon_epoch", "placement", "memory_node", "simd", "simd_width", "dpdk_simd_width")
