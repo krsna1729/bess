@@ -1201,11 +1201,12 @@ message QueueSettings {
 }
 
 /**
- * Queue's "<module>/hold" singleton, applied live with workers running: while
- * true the queue's task releases nothing and arrivals stay in the ring. A
- * live owner move sets this on a target worker's handoff Queue before it
- * changes the owner and clears it after one grace period. It does not change
- * the queue's capacity or its "<module>/settings".
+ * Queue's "<module>/hold" singleton, applied live with workers running: a
+ * task run that starts after the apply releases nothing while true, and
+ * arrivals stay in the ring. A caller that needs the hold in effect on every
+ * worker waits one grace period after setting it. A live owner move sets this
+ * before changing the owner and clears it after the move drains. It does not
+ * change the queue's capacity or its "<module>/settings".
  */
 message QueueHold {
   bool hold = 1; /// True: the task dequeues nothing; false: normal release.
