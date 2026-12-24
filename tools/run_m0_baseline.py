@@ -86,8 +86,11 @@ IDENTICAL = {
 }
 ADAPTED = {"route_bench": "core/route/route_bench.cc"}
 # The supplemental SlotTable/StrongId benchmark compiles one source against
-# both trees; the headers it measures must be identical too.
-SLOT_HEADERS = ("core/dataplane/slot_table.h", "core/dataplane/strong_id.h")
+# both trees. StrongId's API is unchanged; SlotTable's API changed from
+# unique_ptr objects to slab-owned objects, so the benchmark selects each API
+# with `if constexpr` and the two header blobs are recorded.
+SLOT_IDENTICAL_HEADERS = ("core/dataplane/strong_id.h",)
+SLOT_ADAPTED_HEADERS = ("core/dataplane/slot_table.h",)
 
 # (group, target, filter, metric, higher_is_better). metric is real_time or a
 # user counter for rows whose time is fixed by MinTime.
@@ -219,12 +222,19 @@ def source_proof():
     adapted = {t: {"path": p, "blob_A": blob(BASE, rev_a, p), "blob_B": blob(ROOT, rev_b, p)}
                for t, p in ADAPTED.items()}
     headers = {}
-    for path in SLOT_HEADERS:
+    for path in SLOT_IDENTICAL_HEADERS:
         how = same_source(rev_a, rev_b, path)
         if how is None:
             sys.exit(f"{path} differs; the supplemental benchmark is not comparable")
-        headers[path] = {"blob_A": blob(BASE, rev_a, path), "blob_B": blob(ROOT, rev_b, path),
+        headers[path] = {"blob_A": blob(BASE, rev_a, path),
+                         "blob_B": blob(ROOT, rev_b, path),
                          "comparison": how}
+    for path in SLOT_ADAPTED_HEADERS:
+        how = same_source(rev_a, rev_b, path)
+        headers[path] = {"blob_A": blob(BASE, rev_a, path),
+                         "blob_B": blob(ROOT, rev_b, path),
+                         "comparison": how if how is not None else
+                         "API-adapted by tools/m0_slot_table_bench.cc"}
     flags_a, flags_b = compile_flags(BASE), compile_flags(ROOT)
     if flags_a != flags_b:
         sys.exit(f"compile flags differ:\nA {flags_a}\nB {flags_b}")
@@ -305,8 +315,17 @@ def cmd_build(o):
         print(run(["ninja", "-C", root / BUILD, f"-j{o.jobs}", *[f"core/{t}" for t in TARGETS]])
               .splitlines()[-1])
         libs = run(["pkg-config", "--libs", "benchmark", "libglog"]).split()
-        run(["g++", *flags, f"-I{root / 'core'}", SLOT_SOURCE, *libs, "-o",
-             root / BUILD / SLOT_TARGET])
+        pc_env = ["env", f"PKG_CONFIG_PATH={PKG[root]}", "pkg-config"]
+        dpdk_cflags = run([*pc_env, "--cflags", "libdpdk"]).split()
+        dpdk_libs = run([*pc_env, "--libs", "libdpdk"]).split()
+        bess_args = []
+        eal = root / BUILD / "core" / "libbess_eal.a"
+        if eal.exists():
+            bess_args = ["-Wl,--start-group", eal,
+                         root / BUILD / "core" / "libbess_utils.a",
+                         "-Wl,--end-group", "-lgflags"]
+        run(["g++", *dpdk_cflags, *flags, f"-I{root / 'core'}", SLOT_SOURCE,
+             *bess_args, *libs, *dpdk_libs, "-o", root / BUILD / SLOT_TARGET])
     print("built", len(TARGETS) + 1, "targets in", BASE, "and", ROOT)
 
 
