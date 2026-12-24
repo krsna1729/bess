@@ -29,9 +29,10 @@ Behaviour a container runtime relies on:
   `127.0.0.1:10514` listener keeps `/var/run/bessd.pid`; each other effective
   RPC listen address gets a stable hash-suffixed pidfile. `-k` restarts only
   the process holding the selected pidfile. An explicit `-i` is used verbatim;
-  choose a distinct path for each independently managed instance. `bessctl
-  daemon start` checks the same endpoint-derived path and uses the existing
-  warning/confirmation path if that endpoint is already locked.
+  choose a distinct path for each independently managed instance. `bessd`
+  checks and owns that pidfile when it starts; `bessctl` is a client and does
+  not start or daemonize `bessd` (D-226). Start `bessd` under the service
+  manager or as a container's foreground process.
 - This only separates BESS instance identity. Concurrent instances need
   distinct RPC listen addresses and, for DPDK-backed ports, disjoint device
   ownership. Memory and hugepage capacity remain shared host resources.

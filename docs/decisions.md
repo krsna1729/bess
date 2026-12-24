@@ -15668,3 +15668,41 @@ bound prevents an oversized reply from reaching the transport.
 
 **Evidence.** `ApiV2ServiceTest.GetSystemReturnsOneCoherentSnapshot` and the
 shared SDK conformance `discovery` case (all three drivers).
+
+## D-226 Legacy bessctl commands retired; G1.7 closed
+
+**Status:** accepted (2026-12-24).
+**Code:** documentation and scope only. `bessctl/main.cc` and `bessctl/cli.h`
+carry manifests and one-shot commands; `bessd` owns the pidfile and instance
+lock (`core/bessd.cc`, D-031).
+
+**Problem.** G1.7 listed the Python bessctl's legacy commands (`daemon start`,
+`.bess` scripts and an interactive shell) as pending after the C++ bessctl
+already covered manifests, one-shot commands and the Admin service. `.bess`
+scripts were retired by D-134 and the Python bessctl with its legacy service
+was removed by D-140. The remaining references in MODERNIZATION.md and
+docs/running-in-containers.md still described `bessctl daemon start` as a
+current command, and docs/control-sdk.md already said the legacy commands
+were gone. Those statements contradicted each other.
+
+**Decision.**
+- **No daemon helper.** `bessctl` is a client only. It does not fork or
+  daemonize `bessd`; the service manager or container starts `bessd` in the
+  foreground. `bessd` keeps its pidfile and instance-lock contract (D-031)
+  through `-i` and `-k`.
+- **No `.bess` or legacy shell.** `.bess` scripts stay retired (D-134), and
+  G1.7 does not carry the Python shell. An interactive client, if wanted
+  later, is a new feature with its own decision; scripts use manifests,
+  one-shot commands and the event stream today.
+- **G1.7 is complete at this scope.** MODERNIZATION.md and the documents above
+  record the retirement, and no legacy command remains pending.
+
+**Consequences.** Operators start `bessd` under systemd, a container entrypoint
+or another supervisor. Existing scripts that invoke `bessctl daemon start` must
+start `bessd` directly or through their service manager. The bessd pidfile and
+`-k` restart behavior are unchanged.
+
+**Evidence.** `docs/control-sdk.md` already describes the shipped C++ bessctl
+surface and the absence of the legacy commands; `MODERNIZATION.md` G1.7 and
+`docs/running-in-containers.md` are the only current-status references that
+claimed otherwise.

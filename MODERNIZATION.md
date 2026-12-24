@@ -8861,7 +8861,7 @@ consumer-driven (D-008, §31.3 item 2).
   Both SDKs run one conformance suite live (`sdk/conformance/cases.json`, a
   driver per SDK, integration test `control_sdk_conformance`), so they cannot
   drift (D-104).
-- **G1.7 — C++ `bessctl` on the public C++ SDK: PARTIAL** (D-104; replaces the
+- **G1.7 — C++ `bessctl` on the public C++ SDK: DONE** (D-104; replaces the
   Python bessctl, which is deleted last). `bessctl/`'s code is on the SDK
   alone and ships inside bessd: `bin/bessctl` is a symlink to bessd, which
   runs the client under that name or as `bessd ctl` (D-120); the standalone
@@ -8874,8 +8874,10 @@ consumer-driven (D-008, §31.3 item 2).
   `shutdown`); live suite `live_bessctl` (tests/live, C++). Task placement is desired state, and
   all 39 `conf/samples` are manifests, each applied live (D-109, D-110,
   D-111, D-114, D-134); no `.bess` script ships (D-134: the metadata graphs are a
-  C++ test, the port and plugin scripts manifests, perftest retired). Pending: the
-  legacy commands (daemon start, `.bess`, shell).
+  C++ test, the port and plugin scripts manifests, perftest retired). The legacy
+  commands are retired (D-226): `.bess` is gone (D-134), no interactive shell
+  is carried, and `daemon start` belongs to the service manager or container;
+  `bessd` runs foreground and owns its pidfile.
 - **G1.8 — v2 Admin service: DONE at D-104's scope (D-107).** Plugins, port
   status, capture into a client FIFO, packet pools, pause/resume of every
   worker and shutdown, epoch-checked like Control, in both SDKs and bessctl.
@@ -10543,9 +10545,9 @@ Then extend the full-chain live gate with prepare-failure injection and Mpps
 measurements under sustained updates. D-027's live benchmark is useful
 evidence, but it measures ExactMatch rule churn, not that complete chain.
 
-Still open after that gate: production streaming/bulk RPC, `ReplaceScope`,
-and the legacy C++ bessctl commands (G1.7). `GetSystem`/capabilities (G1.3) and
-transaction statistics/events (G1.4) are complete. Generic Mode W operation
+Still open after that gate: production streaming/bulk RPC and `ReplaceScope`.
+`GetSystem`/capabilities (G1.3), C++ bessctl (G1.7, D-226) and transaction
+statistics/events (G1.4) are complete. Generic Mode W operation
 rings remain deliberately deferred until two real consumers need them (D-008;
 §31.3 item 2).
 
@@ -11220,12 +11222,13 @@ WildcardMatch lookups on small tables are +15..+31% (§31.3 item 1).
      resources that cannot provide it. The earlier packed `ScopeCell` word was
      deleted.
    **Pending:**
-   legacy C++ bessctl commands (G1.7) and the Python SDK rebuild. Done since
+   the Python SDK rebuild. Done since
    2026-10-01: the shipped scope consumer (D-197); production streaming (Go,
    C++ and Python SDKs over `Control.TransactionChannel`); `GetSystem` and
    capabilities (G1.3, D-225); G1.4 stats/events on the shipped surfaces
    (`WatchEvents`/`EventHub`, `WatchCounters`, D-210 final values; D-211); the
-   C++ SDK and bessctl on the public SDK (G1.6, G1.7; legacy commands pending).
+   C++ SDK and bessctl on the public SDK (G1.6, G1.7; legacy commands retired
+   by D-226).
    Generic Mode W remains intentionally deferred until two consumers need it
    (D-008, item 2 above).
 7. **Graph changes without pauses:** publish connections and tasks via RCU.
@@ -11620,7 +11623,7 @@ Every hardware acceleration must retain a software fallback with identical BESS 
 Closed: A, B-software, C-software, E, J (subsumed by K1), G0, K1–K7, K9,
 G1.1, G1.2a single-table updates, G1.2b transaction core, G1.2c unary RPC and
 persistent transaction streams, G1.2d scope snapshots with a shipped consumer
-(D-197), G1.5, G1.6, G1.7 (legacy commands pending), G1.8, G1.9, and M2
+(D-197), G1.5, G1.6, G1.7, G1.8, G1.9, and M2
 curated plugin package.
 Partial: F, H, and I. Not started: D and K8 (consumer-driven).
 ---
@@ -11636,7 +11639,7 @@ in the dated entries above.
 Closed: A, B-software, C-software, E, J (subsumed by K1), G0, K1–K7, K9,
 G1.1, G1.2a, G1.2b transaction core, G1.2c unary RPC and persistent
 transaction streams, G1.2d scope snapshots with a shipped consumer (D-197),
-G1.5, G1.6, G1.7 (legacy commands pending), G1.8, G1.9, and M2 curated
+G1.5, G1.6, G1.7, G1.8, G1.9, and M2 curated
 plugin package.
 Partial: F, H, and I. Not started: D and K8 (consumer-driven).
 C-HW remains a separate deferred hardware-validation track.
@@ -11646,8 +11649,8 @@ entry 168 lists the November landings. Historical entries below/above record
 what was planned at the time; do not reopen completed transaction
 core/providers or duplicate the D-032 session slice.
 
-**Next software work:** legacy C++ bessctl commands (G1.7) and the Python SDK
-rebuild; continue Phase L (section 27) as a parallel performance track. The
+**Next software work:** the Python SDK rebuild; continue Phase L (section 27)
+as a parallel performance track. The
 unary control-path ceiling arms parked on 2026-10-17
 (performance-contract.md §4) resume when a consumer's numbers ask for them.
 Do not block software work on real-NIC validation.
