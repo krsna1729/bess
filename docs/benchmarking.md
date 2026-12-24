@@ -92,7 +92,7 @@ metadata records the exact pkg-config paths; the sequence was:
 export M0_REV_A=ff89bae6084e6fd1faab16ba4fafd03731d3de07 M0_BASE=../base-ff
 python3 tools/bootstrap_dpdk.py --cpu x86-64-v3 --profile bess --jobs 6
 export M0_DPDK_PKGCONFIG_A=<bess-main>/deps/dpdk-25.11.3/install-ci-gcc/lib/pkgconfig
-export M0_DPDK_PKGCONFIG=deps/dpdk-26.11/install/lib/pkgconfig
+export M0_DPDK_PKGCONFIG="$PWD/deps/dpdk-26.11/install/lib/pkgconfig"
 export M0_LOCK=<bess-main>/.scratch/build.lock
 python3 tools/run_m0_baseline.py build --jobs 6
 for group in packet classify state threads; do
