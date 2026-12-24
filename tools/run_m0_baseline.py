@@ -11,13 +11,14 @@ One command (builds, measures every group under CPU isolation, summarizes):
       flock LOCK python3 tools/run_m0_baseline.py measure --group <g> --outdir DIR
   python3 tools/run_m0_baseline.py summarize DIR/*.json --output OUT.json
 
-Layout: A is the detached worktree ../base at f4fdab03 (override: M0_BASE), B is
+Layout: A is the detached worktree ../base at f4fdab03 (override: M0_BASE,
+M0_REV_A; e.g. M0_REV_A=ff89bae6 for the pair across the DPDK 26.11 pin), B is
 this checkout; both have build/perf-release configured with the same compiler, -O3
 (buildtype=release) and -Dcpu=x86-64-v3, each against the main checkout's DPDK
 install it builds with: A against 25.11.3 (override: M0_DPDK_PKGCONFIG_A), B
 against the pin in deps/dpdk.json (override: M0_DPDK_PKGCONFIG), so B vs A
 includes the DPDK bump (D-218); the lock: M0_LOCK. `measure`
-refuses to start unless A is at f4fdab03, every
+refuses to start unless A is at REV_A, every
 compared benchmark source is byte-identical apart from D-059's logging include
 (route_bench.cc is the one documented API-adapted exception;
 route_domain_bench.cc is rewritten and not compared), the compile flags match
@@ -48,7 +49,7 @@ MAIN = Path(subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=
                             "--git-common-dir"], capture_output=True, text=True,
                            check=True).stdout.strip()).parent
 BASE = Path(os.environ.get("M0_BASE", ROOT.parent / "base"))
-REV_A = "f4fdab03c10f9f0b39147a59230d2a678e6050a8"
+REV_A = os.environ.get("M0_REV_A", "f4fdab03c10f9f0b39147a59230d2a678e6050a8")
 LOCK = os.environ.get("M0_LOCK", str(MAIN / ".scratch/build.lock"))
 # A (f4fdab03) builds only against DPDK 25.11.3; B builds against the pin.
 PKG = {
