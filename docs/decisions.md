@@ -2592,7 +2592,8 @@ packet buffers stay user-sized (modules need memory too).
 
 ## D-031 Daemon instance identity follows the RPC listen address
 
-**Status:** accepted (2026-09-29).
+**Status:** accepted (2026-09-29); the `bessctl daemon start` bullet is retired
+by D-226 (the Python bessctl went with D-140).
 **Code:** `core/bessd.cc`, `core/main.cc`, `bessctl/commands.py`.
 
 **Context.** One default pidfile rejected every second daemon using the default
@@ -15687,9 +15688,10 @@ were gone. Those statements contradicted each other.
 
 **Decision.**
 - **No daemon helper.** `bessctl` is a client only. It does not fork or
-  daemonize `bessd`; the service manager or container starts `bessd` in the
-  foreground. `bessd` keeps its pidfile and instance-lock contract (D-031)
-  through `-i` and `-k`.
+  daemonize `bessd`; the service manager or container starts `bessd` itself,
+  forking by default or in the foreground with `-f`. `bessd` keeps its D-031
+  contract: endpoint-derived pidfiles and `-k` for a background daemon, none in
+  `-f` mode unless `-i` names one.
 - **No `.bess` or legacy shell.** `.bess` scripts stay retired (D-134), and
   G1.7 does not carry the Python shell. An interactive client, if wanted
   later, is a new feature with its own decision; scripts use manifests,

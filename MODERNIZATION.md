@@ -8862,7 +8862,7 @@ consumer-driven (D-008, §31.3 item 2).
   driver per SDK, integration test `control_sdk_conformance`), so they cannot
   drift (D-104).
 - **G1.7 — C++ `bessctl` on the public C++ SDK: DONE** (D-104; replaces the
-  Python bessctl, which is deleted last). `bessctl/`'s code is on the SDK
+  Python bessctl, removed by D-140). `bessctl/`'s code is on the SDK
   alone and ships inside bessd: `bin/bessctl` is a symlink to bessd, which
   runs the client under that name or as `bessd ctl` (D-120); the standalone
   `bessctl-standalone` links `libbess-sdk`, and each release ships it as one file at the
@@ -8876,8 +8876,10 @@ consumer-driven (D-008, §31.3 item 2).
   D-111, D-114, D-134); no `.bess` script ships (D-134: the metadata graphs are a
   C++ test, the port and plugin scripts manifests, perftest retired). The legacy
   commands are retired (D-226): `.bess` is gone (D-134), no interactive shell
-  is carried, and `daemon start` belongs to the service manager or container;
-  `bessd` runs foreground and owns its pidfile.
+  is carried, and `daemon start` belongs to the service manager or container,
+  which starts `bessd` itself (forking by default, foreground with `-f`);
+  `bessd` checks and holds its own pidfile and instance lock (D-031; none with
+  `-f` unless `-i` names one).
 - **G1.8 — v2 Admin service: DONE at D-104's scope (D-107).** Plugins, port
   status, capture into a client FIFO, packet pools, pause/resume of every
   worker and shutdown, epoch-checked like Control, in both SDKs and bessctl.
