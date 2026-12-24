@@ -1614,7 +1614,15 @@ grpc::Status ControlV2Service::GetSystem(grpc::ServerContext *context,
   query.max_bytes = kMaxMessageBytes;
   auto read = control_plane_.ReadPipelineLocked(query);
   if (!read) {
-    return ToStatus(read.error(), context);
+    ControlError error = read.error();
+    if (error.code == ControlErrorCode::kResourceExhausted) {
+      error.field = "system";
+      error.message = std::format(
+          "the system snapshot's resources are above the {}-byte message limit: "
+          "retry with include_resources=false",
+          kMaxMessageBytes);
+    }
+    return ToStatus(error, context);
   }
   response->set_daemon_version(google::VersionString());
   response->set_daemon_epoch(transactions_.epoch());

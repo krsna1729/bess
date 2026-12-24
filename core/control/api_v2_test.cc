@@ -1155,6 +1155,15 @@ TEST_F(ApiV2ServiceTest, ReadResourceReadsATableAboveTheMessageLimit) {
     EXPECT_EQ(grpc::StatusCode::RESOURCE_EXHAUSTED, status.error_code())
         << "the table is above the one-message limit";
   }
+  {
+    grpc::ClientContext ctx;
+    v2::GetSystemRequest req;
+    req.set_include_resources(true);
+    v2::GetSystemResponse resp;
+    const grpc::Status status = stub_->GetSystem(&ctx, req, &resp);
+    EXPECT_EQ(grpc::StatusCode::RESOURCE_EXHAUSTED, status.error_code());
+    EXPECT_EQ("system", DetailOf(ctx).field());
+  }
 
   constexpr uint32_t kPageEntries = 4096;
   const uint32_t want_pages = (kRules + kPageEntries - 1) / kPageEntries;

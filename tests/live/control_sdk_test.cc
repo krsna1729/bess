@@ -91,6 +91,7 @@ class LossyTransport final : public bess::sdk::Transport {
   FORWARD(GetTransaction)
   FORWARD(ListTransactionResources)
   FORWARD(GetCapabilities)
+  FORWARD(GetSystem)
   FORWARD(GetSchema)
   FORWARD(ListMetrics)
   FORWARD(GetPipeline)
