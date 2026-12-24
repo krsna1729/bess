@@ -1652,7 +1652,7 @@ grpc::Status ControlV2Service::GetSystem(grpc::ServerContext *context,
     response->Clear();
     ControlError error = Err(EMSGSIZE,
                              "the system snapshot is %zu bytes, above the %d-byte "
-                             "message limit: request fewer resources",
+                             "message limit: retry with include_resources=false",
                              bytes, kMaxMessageBytes);
     error.code = ControlErrorCode::kResourceExhausted;
     error.field = "system";
