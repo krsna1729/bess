@@ -819,7 +819,7 @@ func (x SetCaptureRequest_Direction) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SetCaptureRequest_Direction.Descriptor instead.
 func (SetCaptureRequest_Direction) EnumDescriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{80, 0}
+	return file_control_v2_proto_rawDescGZIP(), []int{82, 0}
 }
 
 type SetCaptureRequest_Format int32
@@ -868,7 +868,7 @@ func (x SetCaptureRequest_Format) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SetCaptureRequest_Format.Descriptor instead.
 func (SetCaptureRequest_Format) EnumDescriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{80, 1}
+	return file_control_v2_proto_rawDescGZIP(), []int{82, 1}
 }
 
 type Port struct {
@@ -6171,6 +6171,171 @@ func (x *GetResourceStatusResponse) GetMemory() *MemoryStatus {
 	return nil
 }
 
+// One coherent snapshot of the system: the active pipeline and its placement,
+// the daemon's capabilities, and the current resource and memory status, all
+// read under one control-plane lock. `pipeline.resources` is included only
+// with include_resources; `metadata` only with include_metadata. A response
+// above the message limit is refused with RESOURCE_EXHAUSTED.
+type GetSystemRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	IncludeResources bool                   `protobuf:"varint,1,opt,name=include_resources,json=includeResources,proto3" json:"include_resources,omitempty"`
+	IncludeMetadata  bool                   `protobuf:"varint,2,opt,name=include_metadata,json=includeMetadata,proto3" json:"include_metadata,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *GetSystemRequest) Reset() {
+	*x = GetSystemRequest{}
+	mi := &file_control_v2_proto_msgTypes[70]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetSystemRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetSystemRequest) ProtoMessage() {}
+
+func (x *GetSystemRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_control_v2_proto_msgTypes[70]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetSystemRequest.ProtoReflect.Descriptor instead.
+func (*GetSystemRequest) Descriptor() ([]byte, []int) {
+	return file_control_v2_proto_rawDescGZIP(), []int{70}
+}
+
+func (x *GetSystemRequest) GetIncludeResources() bool {
+	if x != nil {
+		return x.IncludeResources
+	}
+	return false
+}
+
+func (x *GetSystemRequest) GetIncludeMetadata() bool {
+	if x != nil {
+		return x.IncludeMetadata
+	}
+	return false
+}
+
+type GetSystemResponse struct {
+	state              protoimpl.MessageState     `protogen:"open.v1"`
+	DaemonVersion      string                     `protobuf:"bytes,1,opt,name=daemon_version,json=daemonVersion,proto3" json:"daemon_version,omitempty"`
+	DaemonEpoch        uint64                     `protobuf:"varint,2,opt,name=daemon_epoch,json=daemonEpoch,proto3" json:"daemon_epoch,omitempty"`
+	Generation         uint64                     `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"`
+	ResourceGeneration uint64                     `protobuf:"varint,4,opt,name=resource_generation,json=resourceGeneration,proto3" json:"resource_generation,omitempty"`
+	Pipeline           *Pipeline                  `protobuf:"bytes,5,opt,name=pipeline,proto3" json:"pipeline,omitempty"`
+	Workers            []*WorkerPlacement         `protobuf:"bytes,6,rep,name=workers,proto3" json:"workers,omitempty"`
+	Metadata           *MetadataReport            `protobuf:"bytes,7,opt,name=metadata,proto3" json:"metadata,omitempty"`
+	Capabilities       *GetCapabilitiesResponse   `protobuf:"bytes,8,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	Status             *GetResourceStatusResponse `protobuf:"bytes,9,opt,name=status,proto3" json:"status,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *GetSystemResponse) Reset() {
+	*x = GetSystemResponse{}
+	mi := &file_control_v2_proto_msgTypes[71]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetSystemResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetSystemResponse) ProtoMessage() {}
+
+func (x *GetSystemResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_control_v2_proto_msgTypes[71]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetSystemResponse.ProtoReflect.Descriptor instead.
+func (*GetSystemResponse) Descriptor() ([]byte, []int) {
+	return file_control_v2_proto_rawDescGZIP(), []int{71}
+}
+
+func (x *GetSystemResponse) GetDaemonVersion() string {
+	if x != nil {
+		return x.DaemonVersion
+	}
+	return ""
+}
+
+func (x *GetSystemResponse) GetDaemonEpoch() uint64 {
+	if x != nil {
+		return x.DaemonEpoch
+	}
+	return 0
+}
+
+func (x *GetSystemResponse) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *GetSystemResponse) GetResourceGeneration() uint64 {
+	if x != nil {
+		return x.ResourceGeneration
+	}
+	return 0
+}
+
+func (x *GetSystemResponse) GetPipeline() *Pipeline {
+	if x != nil {
+		return x.Pipeline
+	}
+	return nil
+}
+
+func (x *GetSystemResponse) GetWorkers() []*WorkerPlacement {
+	if x != nil {
+		return x.Workers
+	}
+	return nil
+}
+
+func (x *GetSystemResponse) GetMetadata() *MetadataReport {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
+}
+
+func (x *GetSystemResponse) GetCapabilities() *GetCapabilitiesResponse {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
+func (x *GetSystemResponse) GetStatus() *GetResourceStatusResponse {
+	if x != nil {
+		return x.Status
+	}
+	return nil
+}
+
 type ImportPluginRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"` // a shared object, as the daemon's host sees it
@@ -6181,7 +6346,7 @@ type ImportPluginRequest struct {
 
 func (x *ImportPluginRequest) Reset() {
 	*x = ImportPluginRequest{}
-	mi := &file_control_v2_proto_msgTypes[70]
+	mi := &file_control_v2_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6193,7 +6358,7 @@ func (x *ImportPluginRequest) String() string {
 func (*ImportPluginRequest) ProtoMessage() {}
 
 func (x *ImportPluginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[70]
+	mi := &file_control_v2_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6206,7 +6371,7 @@ func (x *ImportPluginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportPluginRequest.ProtoReflect.Descriptor instead.
 func (*ImportPluginRequest) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{70}
+	return file_control_v2_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *ImportPluginRequest) GetPath() string {
@@ -6232,7 +6397,7 @@ type ImportPluginResponse struct {
 
 func (x *ImportPluginResponse) Reset() {
 	*x = ImportPluginResponse{}
-	mi := &file_control_v2_proto_msgTypes[71]
+	mi := &file_control_v2_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6244,7 +6409,7 @@ func (x *ImportPluginResponse) String() string {
 func (*ImportPluginResponse) ProtoMessage() {}
 
 func (x *ImportPluginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[71]
+	mi := &file_control_v2_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6257,7 +6422,7 @@ func (x *ImportPluginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportPluginResponse.ProtoReflect.Descriptor instead.
 func (*ImportPluginResponse) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{71}
+	return file_control_v2_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *ImportPluginResponse) GetDaemonEpoch() uint64 {
@@ -6277,7 +6442,7 @@ type UnloadPluginRequest struct {
 
 func (x *UnloadPluginRequest) Reset() {
 	*x = UnloadPluginRequest{}
-	mi := &file_control_v2_proto_msgTypes[72]
+	mi := &file_control_v2_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6289,7 +6454,7 @@ func (x *UnloadPluginRequest) String() string {
 func (*UnloadPluginRequest) ProtoMessage() {}
 
 func (x *UnloadPluginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[72]
+	mi := &file_control_v2_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6302,7 +6467,7 @@ func (x *UnloadPluginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnloadPluginRequest.ProtoReflect.Descriptor instead.
 func (*UnloadPluginRequest) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{72}
+	return file_control_v2_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *UnloadPluginRequest) GetPath() string {
@@ -6328,7 +6493,7 @@ type UnloadPluginResponse struct {
 
 func (x *UnloadPluginResponse) Reset() {
 	*x = UnloadPluginResponse{}
-	mi := &file_control_v2_proto_msgTypes[73]
+	mi := &file_control_v2_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6340,7 +6505,7 @@ func (x *UnloadPluginResponse) String() string {
 func (*UnloadPluginResponse) ProtoMessage() {}
 
 func (x *UnloadPluginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[73]
+	mi := &file_control_v2_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6353,7 +6518,7 @@ func (x *UnloadPluginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnloadPluginResponse.ProtoReflect.Descriptor instead.
 func (*UnloadPluginResponse) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{73}
+	return file_control_v2_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *UnloadPluginResponse) GetDaemonEpoch() uint64 {
@@ -6372,7 +6537,7 @@ type GetPortStatusRequest struct {
 
 func (x *GetPortStatusRequest) Reset() {
 	*x = GetPortStatusRequest{}
-	mi := &file_control_v2_proto_msgTypes[74]
+	mi := &file_control_v2_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6384,7 +6549,7 @@ func (x *GetPortStatusRequest) String() string {
 func (*GetPortStatusRequest) ProtoMessage() {}
 
 func (x *GetPortStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[74]
+	mi := &file_control_v2_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6397,7 +6562,7 @@ func (x *GetPortStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPortStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetPortStatusRequest) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{74}
+	return file_control_v2_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *GetPortStatusRequest) GetNames() []string {
@@ -6424,7 +6589,7 @@ type PortStatus struct {
 
 func (x *PortStatus) Reset() {
 	*x = PortStatus{}
-	mi := &file_control_v2_proto_msgTypes[75]
+	mi := &file_control_v2_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6436,7 +6601,7 @@ func (x *PortStatus) String() string {
 func (*PortStatus) ProtoMessage() {}
 
 func (x *PortStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[75]
+	mi := &file_control_v2_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6449,7 +6614,7 @@ func (x *PortStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortStatus.ProtoReflect.Descriptor instead.
 func (*PortStatus) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{75}
+	return file_control_v2_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *PortStatus) GetName() string {
@@ -6511,7 +6676,7 @@ type GetPortStatusResponse struct {
 
 func (x *GetPortStatusResponse) Reset() {
 	*x = GetPortStatusResponse{}
-	mi := &file_control_v2_proto_msgTypes[76]
+	mi := &file_control_v2_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6523,7 +6688,7 @@ func (x *GetPortStatusResponse) String() string {
 func (*GetPortStatusResponse) ProtoMessage() {}
 
 func (x *GetPortStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[76]
+	mi := &file_control_v2_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6536,7 +6701,7 @@ func (x *GetPortStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPortStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetPortStatusResponse) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{76}
+	return file_control_v2_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *GetPortStatusResponse) GetPorts() []*PortStatus {
@@ -6561,7 +6726,7 @@ type GetPacketPoolsRequest struct {
 
 func (x *GetPacketPoolsRequest) Reset() {
 	*x = GetPacketPoolsRequest{}
-	mi := &file_control_v2_proto_msgTypes[77]
+	mi := &file_control_v2_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6573,7 +6738,7 @@ func (x *GetPacketPoolsRequest) String() string {
 func (*GetPacketPoolsRequest) ProtoMessage() {}
 
 func (x *GetPacketPoolsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[77]
+	mi := &file_control_v2_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6586,7 +6751,7 @@ func (x *GetPacketPoolsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPacketPoolsRequest.ProtoReflect.Descriptor instead.
 func (*GetPacketPoolsRequest) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{77}
+	return file_control_v2_proto_rawDescGZIP(), []int{79}
 }
 
 // The default packet pool: one, on the memory node (D-123).
@@ -6605,7 +6770,7 @@ type PacketPool struct {
 
 func (x *PacketPool) Reset() {
 	*x = PacketPool{}
-	mi := &file_control_v2_proto_msgTypes[78]
+	mi := &file_control_v2_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6617,7 +6782,7 @@ func (x *PacketPool) String() string {
 func (*PacketPool) ProtoMessage() {}
 
 func (x *PacketPool) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[78]
+	mi := &file_control_v2_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6630,7 +6795,7 @@ func (x *PacketPool) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PacketPool.ProtoReflect.Descriptor instead.
 func (*PacketPool) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{78}
+	return file_control_v2_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *PacketPool) GetSocket() uint32 {
@@ -6692,7 +6857,7 @@ type GetPacketPoolsResponse struct {
 
 func (x *GetPacketPoolsResponse) Reset() {
 	*x = GetPacketPoolsResponse{}
-	mi := &file_control_v2_proto_msgTypes[79]
+	mi := &file_control_v2_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6704,7 +6869,7 @@ func (x *GetPacketPoolsResponse) String() string {
 func (*GetPacketPoolsResponse) ProtoMessage() {}
 
 func (x *GetPacketPoolsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[79]
+	mi := &file_control_v2_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6717,7 +6882,7 @@ func (x *GetPacketPoolsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPacketPoolsResponse.ProtoReflect.Descriptor instead.
 func (*GetPacketPoolsResponse) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{79}
+	return file_control_v2_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *GetPacketPoolsResponse) GetPools() []*PacketPool {
@@ -6757,7 +6922,7 @@ type SetCaptureRequest struct {
 
 func (x *SetCaptureRequest) Reset() {
 	*x = SetCaptureRequest{}
-	mi := &file_control_v2_proto_msgTypes[80]
+	mi := &file_control_v2_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6769,7 +6934,7 @@ func (x *SetCaptureRequest) String() string {
 func (*SetCaptureRequest) ProtoMessage() {}
 
 func (x *SetCaptureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[80]
+	mi := &file_control_v2_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6782,7 +6947,7 @@ func (x *SetCaptureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCaptureRequest.ProtoReflect.Descriptor instead.
 func (*SetCaptureRequest) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{80}
+	return file_control_v2_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *SetCaptureRequest) GetModule() string {
@@ -6843,7 +7008,7 @@ type SetCaptureResponse struct {
 
 func (x *SetCaptureResponse) Reset() {
 	*x = SetCaptureResponse{}
-	mi := &file_control_v2_proto_msgTypes[81]
+	mi := &file_control_v2_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6855,7 +7020,7 @@ func (x *SetCaptureResponse) String() string {
 func (*SetCaptureResponse) ProtoMessage() {}
 
 func (x *SetCaptureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[81]
+	mi := &file_control_v2_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6868,7 +7033,7 @@ func (x *SetCaptureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCaptureResponse.ProtoReflect.Descriptor instead.
 func (*SetCaptureResponse) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{81}
+	return file_control_v2_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *SetCaptureResponse) GetDaemonEpoch() uint64 {
@@ -6890,7 +7055,7 @@ type PauseWorkersRequest struct {
 
 func (x *PauseWorkersRequest) Reset() {
 	*x = PauseWorkersRequest{}
-	mi := &file_control_v2_proto_msgTypes[82]
+	mi := &file_control_v2_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6902,7 +7067,7 @@ func (x *PauseWorkersRequest) String() string {
 func (*PauseWorkersRequest) ProtoMessage() {}
 
 func (x *PauseWorkersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[82]
+	mi := &file_control_v2_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6915,7 +7080,7 @@ func (x *PauseWorkersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PauseWorkersRequest.ProtoReflect.Descriptor instead.
 func (*PauseWorkersRequest) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{82}
+	return file_control_v2_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *PauseWorkersRequest) GetDaemonEpoch() uint64 {
@@ -6934,7 +7099,7 @@ type PauseWorkersResponse struct {
 
 func (x *PauseWorkersResponse) Reset() {
 	*x = PauseWorkersResponse{}
-	mi := &file_control_v2_proto_msgTypes[83]
+	mi := &file_control_v2_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6946,7 +7111,7 @@ func (x *PauseWorkersResponse) String() string {
 func (*PauseWorkersResponse) ProtoMessage() {}
 
 func (x *PauseWorkersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[83]
+	mi := &file_control_v2_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6959,7 +7124,7 @@ func (x *PauseWorkersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PauseWorkersResponse.ProtoReflect.Descriptor instead.
 func (*PauseWorkersResponse) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{83}
+	return file_control_v2_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *PauseWorkersResponse) GetDaemonEpoch() uint64 {
@@ -6978,7 +7143,7 @@ type ResumeWorkersRequest struct {
 
 func (x *ResumeWorkersRequest) Reset() {
 	*x = ResumeWorkersRequest{}
-	mi := &file_control_v2_proto_msgTypes[84]
+	mi := &file_control_v2_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6990,7 +7155,7 @@ func (x *ResumeWorkersRequest) String() string {
 func (*ResumeWorkersRequest) ProtoMessage() {}
 
 func (x *ResumeWorkersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[84]
+	mi := &file_control_v2_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7003,7 +7168,7 @@ func (x *ResumeWorkersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeWorkersRequest.ProtoReflect.Descriptor instead.
 func (*ResumeWorkersRequest) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{84}
+	return file_control_v2_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *ResumeWorkersRequest) GetDaemonEpoch() uint64 {
@@ -7022,7 +7187,7 @@ type ResumeWorkersResponse struct {
 
 func (x *ResumeWorkersResponse) Reset() {
 	*x = ResumeWorkersResponse{}
-	mi := &file_control_v2_proto_msgTypes[85]
+	mi := &file_control_v2_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7034,7 +7199,7 @@ func (x *ResumeWorkersResponse) String() string {
 func (*ResumeWorkersResponse) ProtoMessage() {}
 
 func (x *ResumeWorkersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[85]
+	mi := &file_control_v2_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7047,7 +7212,7 @@ func (x *ResumeWorkersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeWorkersResponse.ProtoReflect.Descriptor instead.
 func (*ResumeWorkersResponse) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{85}
+	return file_control_v2_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *ResumeWorkersResponse) GetDaemonEpoch() uint64 {
@@ -7066,7 +7231,7 @@ type ShutdownRequest struct {
 
 func (x *ShutdownRequest) Reset() {
 	*x = ShutdownRequest{}
-	mi := &file_control_v2_proto_msgTypes[86]
+	mi := &file_control_v2_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7078,7 +7243,7 @@ func (x *ShutdownRequest) String() string {
 func (*ShutdownRequest) ProtoMessage() {}
 
 func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[86]
+	mi := &file_control_v2_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7091,7 +7256,7 @@ func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownRequest.ProtoReflect.Descriptor instead.
 func (*ShutdownRequest) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{86}
+	return file_control_v2_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *ShutdownRequest) GetDaemonEpoch() uint64 {
@@ -7111,7 +7276,7 @@ type ShutdownResponse struct {
 
 func (x *ShutdownResponse) Reset() {
 	*x = ShutdownResponse{}
-	mi := &file_control_v2_proto_msgTypes[87]
+	mi := &file_control_v2_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7123,7 +7288,7 @@ func (x *ShutdownResponse) String() string {
 func (*ShutdownResponse) ProtoMessage() {}
 
 func (x *ShutdownResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[87]
+	mi := &file_control_v2_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7136,7 +7301,7 @@ func (x *ShutdownResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownResponse.ProtoReflect.Descriptor instead.
 func (*ShutdownResponse) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{87}
+	return file_control_v2_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *ShutdownResponse) GetDaemonEpoch() uint64 {
@@ -7158,7 +7323,7 @@ type PortStatus_Link struct {
 
 func (x *PortStatus_Link) Reset() {
 	*x = PortStatus_Link{}
-	mi := &file_control_v2_proto_msgTypes[93]
+	mi := &file_control_v2_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7170,7 +7335,7 @@ func (x *PortStatus_Link) String() string {
 func (*PortStatus_Link) ProtoMessage() {}
 
 func (x *PortStatus_Link) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[93]
+	mi := &file_control_v2_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7183,7 +7348,7 @@ func (x *PortStatus_Link) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortStatus_Link.ProtoReflect.Descriptor instead.
 func (*PortStatus_Link) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{75, 0}
+	return file_control_v2_proto_rawDescGZIP(), []int{77, 0}
 }
 
 func (x *PortStatus_Link) GetUp() bool {
@@ -7228,7 +7393,7 @@ type PortStatus_Counters struct {
 
 func (x *PortStatus_Counters) Reset() {
 	*x = PortStatus_Counters{}
-	mi := &file_control_v2_proto_msgTypes[94]
+	mi := &file_control_v2_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7240,7 +7405,7 @@ func (x *PortStatus_Counters) String() string {
 func (*PortStatus_Counters) ProtoMessage() {}
 
 func (x *PortStatus_Counters) ProtoReflect() protoreflect.Message {
-	mi := &file_control_v2_proto_msgTypes[94]
+	mi := &file_control_v2_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7253,7 +7418,7 @@ func (x *PortStatus_Counters) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortStatus_Counters.ProtoReflect.Descriptor instead.
 func (*PortStatus_Counters) Descriptor() ([]byte, []int) {
-	return file_control_v2_proto_rawDescGZIP(), []int{75, 1}
+	return file_control_v2_proto_rawDescGZIP(), []int{77, 1}
 }
 
 func (x *PortStatus_Counters) GetPackets() uint64 {
@@ -7813,7 +7978,22 @@ const file_control_v2_proto_rawDesc = "" +
 	"\aworkers\x18\b \x03(\v2\x18.bess.pb.v2.WorkerStatusR\aworkers\x12!\n" +
 	"\fdaemon_epoch\x18\t \x01(\x04R\vdaemonEpoch\x120\n" +
 	"\x06memory\x18\n" +
-	" \x01(\v2\x18.bess.pb.v2.MemoryStatusR\x06memory\"L\n" +
+	" \x01(\v2\x18.bess.pb.v2.MemoryStatusR\x06memory\"j\n" +
+	"\x10GetSystemRequest\x12+\n" +
+	"\x11include_resources\x18\x01 \x01(\bR\x10includeResources\x12)\n" +
+	"\x10include_metadata\x18\x02 \x01(\bR\x0fincludeMetadata\"\xd7\x03\n" +
+	"\x11GetSystemResponse\x12%\n" +
+	"\x0edaemon_version\x18\x01 \x01(\tR\rdaemonVersion\x12!\n" +
+	"\fdaemon_epoch\x18\x02 \x01(\x04R\vdaemonEpoch\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x03 \x01(\x04R\n" +
+	"generation\x12/\n" +
+	"\x13resource_generation\x18\x04 \x01(\x04R\x12resourceGeneration\x120\n" +
+	"\bpipeline\x18\x05 \x01(\v2\x14.bess.pb.v2.PipelineR\bpipeline\x125\n" +
+	"\aworkers\x18\x06 \x03(\v2\x1b.bess.pb.v2.WorkerPlacementR\aworkers\x126\n" +
+	"\bmetadata\x18\a \x01(\v2\x1a.bess.pb.v2.MetadataReportR\bmetadata\x12G\n" +
+	"\fcapabilities\x18\b \x01(\v2#.bess.pb.v2.GetCapabilitiesResponseR\fcapabilities\x12=\n" +
+	"\x06status\x18\t \x01(\v2%.bess.pb.v2.GetResourceStatusResponseR\x06status\"L\n" +
 	"\x13ImportPluginRequest\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12!\n" +
 	"\fdaemon_epoch\x18\x02 \x01(\x04R\vdaemonEpoch\"9\n" +
@@ -7926,7 +8106,7 @@ const file_control_v2_proto_rawDesc = "" +
 	"\n" +
 	"\x06COMMIT\x10\x02\x12\n" +
 	"\n" +
-	"\x06RETIRE\x10\x032\x83\f\n" +
+	"\x06RETIRE\x10\x032\xcf\f\n" +
 	"\aControl\x12P\n" +
 	"\vGetPipeline\x12\x1e.bess.pb.v2.GetPipelineRequest\x1a\x1f.bess.pb.v2.GetPipelineResponse\"\x00\x12M\n" +
 	"\fReadResource\x12\x1f.bess.pb.v2.ReadResourceRequest\x1a\x18.bess.pb.v2.ResourcePage\"\x000\x01\x12Y\n" +
@@ -7940,6 +8120,7 @@ const file_control_v2_proto_rawDesc = "" +
 	"\x0eGetTransaction\x12!.bess.pb.v2.GetTransactionRequest\x1a\".bess.pb.v2.GetTransactionResponse\"\x00\x12P\n" +
 	"\vListMetrics\x12\x1e.bess.pb.v2.ListMetricsRequest\x1a\x1f.bess.pb.v2.ListMetricsResponse\"\x00\x12\\\n" +
 	"\x0fGetCapabilities\x12\".bess.pb.v2.GetCapabilitiesRequest\x1a#.bess.pb.v2.GetCapabilitiesResponse\"\x00\x12J\n" +
+	"\tGetSystem\x12\x1c.bess.pb.v2.GetSystemRequest\x1a\x1d.bess.pb.v2.GetSystemResponse\"\x00\x12J\n" +
 	"\tGetSchema\x12\x1c.bess.pb.v2.GetSchemaRequest\x1a\x1d.bess.pb.v2.GetSchemaResponse\"\x00\x12D\n" +
 	"\vWatchEvents\x12\x1e.bess.pb.v2.WatchEventsRequest\x1a\x11.bess.pb.v2.Event\"\x000\x01\x12w\n" +
 	"\x18ListTransactionResources\x12+.bess.pb.v2.ListTransactionResourcesRequest\x1a,.bess.pb.v2.ListTransactionResourcesResponse\"\x00\x12S\n" +
@@ -7969,7 +8150,7 @@ func file_control_v2_proto_rawDescGZIP() []byte {
 }
 
 var file_control_v2_proto_enumTypes = make([]protoimpl.EnumInfo, 15)
-var file_control_v2_proto_msgTypes = make([]protoimpl.MessageInfo, 95)
+var file_control_v2_proto_msgTypes = make([]protoimpl.MessageInfo, 97)
 var file_control_v2_proto_goTypes = []any{
 	(ObjectType)(0),                          // 0: bess.pb.v2.ObjectType
 	(ChangeKind)(0),                          // 1: bess.pb.v2.ChangeKind
@@ -8056,41 +8237,43 @@ var file_control_v2_proto_goTypes = []any{
 	(*MemoryStatus)(nil),                     // 82: bess.pb.v2.MemoryStatus
 	(*ModuleMemory)(nil),                     // 83: bess.pb.v2.ModuleMemory
 	(*GetResourceStatusResponse)(nil),        // 84: bess.pb.v2.GetResourceStatusResponse
-	(*ImportPluginRequest)(nil),              // 85: bess.pb.v2.ImportPluginRequest
-	(*ImportPluginResponse)(nil),             // 86: bess.pb.v2.ImportPluginResponse
-	(*UnloadPluginRequest)(nil),              // 87: bess.pb.v2.UnloadPluginRequest
-	(*UnloadPluginResponse)(nil),             // 88: bess.pb.v2.UnloadPluginResponse
-	(*GetPortStatusRequest)(nil),             // 89: bess.pb.v2.GetPortStatusRequest
-	(*PortStatus)(nil),                       // 90: bess.pb.v2.PortStatus
-	(*GetPortStatusResponse)(nil),            // 91: bess.pb.v2.GetPortStatusResponse
-	(*GetPacketPoolsRequest)(nil),            // 92: bess.pb.v2.GetPacketPoolsRequest
-	(*PacketPool)(nil),                       // 93: bess.pb.v2.PacketPool
-	(*GetPacketPoolsResponse)(nil),           // 94: bess.pb.v2.GetPacketPoolsResponse
-	(*SetCaptureRequest)(nil),                // 95: bess.pb.v2.SetCaptureRequest
-	(*SetCaptureResponse)(nil),               // 96: bess.pb.v2.SetCaptureResponse
-	(*PauseWorkersRequest)(nil),              // 97: bess.pb.v2.PauseWorkersRequest
-	(*PauseWorkersResponse)(nil),             // 98: bess.pb.v2.PauseWorkersResponse
-	(*ResumeWorkersRequest)(nil),             // 99: bess.pb.v2.ResumeWorkersRequest
-	(*ResumeWorkersResponse)(nil),            // 100: bess.pb.v2.ResumeWorkersResponse
-	(*ShutdownRequest)(nil),                  // 101: bess.pb.v2.ShutdownRequest
-	(*ShutdownResponse)(nil),                 // 102: bess.pb.v2.ShutdownResponse
-	nil,                                      // 103: bess.pb.v2.TrafficClass.LimitEntry
-	nil,                                      // 104: bess.pb.v2.TrafficClass.MaxBurstEntry
-	nil,                                      // 105: bess.pb.v2.ValidatePipelineResponse.CapabilitiesEntry
-	nil,                                      // 106: bess.pb.v2.Event.FieldsEntry
-	nil,                                      // 107: bess.pb.v2.MetricSample.LabelsEntry
-	(*PortStatus_Link)(nil),                  // 108: bess.pb.v2.PortStatus.Link
-	(*PortStatus_Counters)(nil),              // 109: bess.pb.v2.PortStatus.Counters
-	(*anypb.Any)(nil),                        // 110: google.protobuf.Any
-	(*descriptorpb.FileDescriptorSet)(nil),   // 111: google.protobuf.FileDescriptorSet
+	(*GetSystemRequest)(nil),                 // 85: bess.pb.v2.GetSystemRequest
+	(*GetSystemResponse)(nil),                // 86: bess.pb.v2.GetSystemResponse
+	(*ImportPluginRequest)(nil),              // 87: bess.pb.v2.ImportPluginRequest
+	(*ImportPluginResponse)(nil),             // 88: bess.pb.v2.ImportPluginResponse
+	(*UnloadPluginRequest)(nil),              // 89: bess.pb.v2.UnloadPluginRequest
+	(*UnloadPluginResponse)(nil),             // 90: bess.pb.v2.UnloadPluginResponse
+	(*GetPortStatusRequest)(nil),             // 91: bess.pb.v2.GetPortStatusRequest
+	(*PortStatus)(nil),                       // 92: bess.pb.v2.PortStatus
+	(*GetPortStatusResponse)(nil),            // 93: bess.pb.v2.GetPortStatusResponse
+	(*GetPacketPoolsRequest)(nil),            // 94: bess.pb.v2.GetPacketPoolsRequest
+	(*PacketPool)(nil),                       // 95: bess.pb.v2.PacketPool
+	(*GetPacketPoolsResponse)(nil),           // 96: bess.pb.v2.GetPacketPoolsResponse
+	(*SetCaptureRequest)(nil),                // 97: bess.pb.v2.SetCaptureRequest
+	(*SetCaptureResponse)(nil),               // 98: bess.pb.v2.SetCaptureResponse
+	(*PauseWorkersRequest)(nil),              // 99: bess.pb.v2.PauseWorkersRequest
+	(*PauseWorkersResponse)(nil),             // 100: bess.pb.v2.PauseWorkersResponse
+	(*ResumeWorkersRequest)(nil),             // 101: bess.pb.v2.ResumeWorkersRequest
+	(*ResumeWorkersResponse)(nil),            // 102: bess.pb.v2.ResumeWorkersResponse
+	(*ShutdownRequest)(nil),                  // 103: bess.pb.v2.ShutdownRequest
+	(*ShutdownResponse)(nil),                 // 104: bess.pb.v2.ShutdownResponse
+	nil,                                      // 105: bess.pb.v2.TrafficClass.LimitEntry
+	nil,                                      // 106: bess.pb.v2.TrafficClass.MaxBurstEntry
+	nil,                                      // 107: bess.pb.v2.ValidatePipelineResponse.CapabilitiesEntry
+	nil,                                      // 108: bess.pb.v2.Event.FieldsEntry
+	nil,                                      // 109: bess.pb.v2.MetricSample.LabelsEntry
+	(*PortStatus_Link)(nil),                  // 110: bess.pb.v2.PortStatus.Link
+	(*PortStatus_Counters)(nil),              // 111: bess.pb.v2.PortStatus.Counters
+	(*anypb.Any)(nil),                        // 112: google.protobuf.Any
+	(*descriptorpb.FileDescriptorSet)(nil),   // 113: google.protobuf.FileDescriptorSet
 }
 var file_control_v2_proto_depIdxs = []int32{
-	110, // 0: bess.pb.v2.Port.arg:type_name -> google.protobuf.Any
-	110, // 1: bess.pb.v2.Module.arg:type_name -> google.protobuf.Any
-	103, // 2: bess.pb.v2.TrafficClass.limit:type_name -> bess.pb.v2.TrafficClass.LimitEntry
-	104, // 3: bess.pb.v2.TrafficClass.max_burst:type_name -> bess.pb.v2.TrafficClass.MaxBurstEntry
-	110, // 4: bess.pb.v2.ResourceEntry.key:type_name -> google.protobuf.Any
-	110, // 5: bess.pb.v2.ResourceEntry.value:type_name -> google.protobuf.Any
+	112, // 0: bess.pb.v2.Port.arg:type_name -> google.protobuf.Any
+	112, // 1: bess.pb.v2.Module.arg:type_name -> google.protobuf.Any
+	105, // 2: bess.pb.v2.TrafficClass.limit:type_name -> bess.pb.v2.TrafficClass.LimitEntry
+	106, // 3: bess.pb.v2.TrafficClass.max_burst:type_name -> bess.pb.v2.TrafficClass.MaxBurstEntry
+	112, // 4: bess.pb.v2.ResourceEntry.key:type_name -> google.protobuf.Any
+	112, // 5: bess.pb.v2.ResourceEntry.value:type_name -> google.protobuf.Any
 	21,  // 6: bess.pb.v2.ResourceContents.entries:type_name -> bess.pb.v2.ResourceEntry
 	15,  // 7: bess.pb.v2.Pipeline.ports:type_name -> bess.pb.v2.Port
 	16,  // 8: bess.pb.v2.Pipeline.modules:type_name -> bess.pb.v2.Module
@@ -8117,7 +8300,7 @@ var file_control_v2_proto_depIdxs = []int32{
 	21,  // 29: bess.pb.v2.ResourcePage.entries:type_name -> bess.pb.v2.ResourceEntry
 	23,  // 30: bess.pb.v2.ValidatePipelineRequest.pipeline:type_name -> bess.pb.v2.Pipeline
 	23,  // 31: bess.pb.v2.ValidatePipelineResponse.normalized:type_name -> bess.pb.v2.Pipeline
-	105, // 32: bess.pb.v2.ValidatePipelineResponse.capabilities:type_name -> bess.pb.v2.ValidatePipelineResponse.CapabilitiesEntry
+	107, // 32: bess.pb.v2.ValidatePipelineResponse.capabilities:type_name -> bess.pb.v2.ValidatePipelineResponse.CapabilitiesEntry
 	3,   // 33: bess.pb.v2.ModuleCapabilities.state:type_name -> bess.pb.v2.ModuleCapabilities.State
 	4,   // 34: bess.pb.v2.ModuleCapabilities.flow_affinity:type_name -> bess.pb.v2.ModuleCapabilities.FlowAffinity
 	5,   // 35: bess.pb.v2.ModuleCapabilities.updates:type_name -> bess.pb.v2.ModuleCapabilities.Updates
@@ -8128,8 +8311,8 @@ var file_control_v2_proto_depIdxs = []int32{
 	27,  // 40: bess.pb.v2.PlanPipelineResponse.steps:type_name -> bess.pb.v2.PlanStep
 	23,  // 41: bess.pb.v2.ApplyPipelineRequest.pipeline:type_name -> bess.pb.v2.Pipeline
 	6,   // 42: bess.pb.v2.ErrorDetail.code:type_name -> bess.pb.v2.ErrorDetail.Code
-	110, // 43: bess.pb.v2.TransactionOp.key:type_name -> google.protobuf.Any
-	110, // 44: bess.pb.v2.TransactionOp.value:type_name -> google.protobuf.Any
+	112, // 43: bess.pb.v2.TransactionOp.key:type_name -> google.protobuf.Any
+	112, // 44: bess.pb.v2.TransactionOp.value:type_name -> google.protobuf.Any
 	48,  // 45: bess.pb.v2.ScopeReplacement.scope:type_name -> bess.pb.v2.TransactionOp
 	48,  // 46: bess.pb.v2.ScopeReplacement.objects:type_name -> bess.pb.v2.TransactionOp
 	48,  // 47: bess.pb.v2.ApplyTransactionRequest.ops:type_name -> bess.pb.v2.TransactionOp
@@ -8156,80 +8339,87 @@ var file_control_v2_proto_depIdxs = []int32{
 	67,  // 68: bess.pb.v2.ModuleClassSchema.resources:type_name -> bess.pb.v2.ResourceSchema
 	69,  // 69: bess.pb.v2.GetSchemaResponse.module_classes:type_name -> bess.pb.v2.ModuleClassSchema
 	70,  // 70: bess.pb.v2.GetSchemaResponse.port_drivers:type_name -> bess.pb.v2.PortDriverSchema
-	111, // 71: bess.pb.v2.GetSchemaResponse.descriptors:type_name -> google.protobuf.FileDescriptorSet
-	106, // 72: bess.pb.v2.Event.fields:type_name -> bess.pb.v2.Event.FieldsEntry
+	113, // 71: bess.pb.v2.GetSchemaResponse.descriptors:type_name -> google.protobuf.FileDescriptorSet
+	108, // 72: bess.pb.v2.Event.fields:type_name -> bess.pb.v2.Event.FieldsEntry
 	12,  // 73: bess.pb.v2.MetricSample.kind:type_name -> bess.pb.v2.MetricSample.Kind
-	107, // 74: bess.pb.v2.MetricSample.labels:type_name -> bess.pb.v2.MetricSample.LabelsEntry
+	109, // 74: bess.pb.v2.MetricSample.labels:type_name -> bess.pb.v2.MetricSample.LabelsEntry
 	75,  // 75: bess.pb.v2.ListMetricsResponse.samples:type_name -> bess.pb.v2.MetricSample
-	110, // 76: bess.pb.v2.InvokeActionRequest.arg:type_name -> google.protobuf.Any
-	110, // 77: bess.pb.v2.InvokeActionResponse.result:type_name -> google.protobuf.Any
+	112, // 76: bess.pb.v2.InvokeActionRequest.arg:type_name -> google.protobuf.Any
+	112, // 77: bess.pb.v2.InvokeActionResponse.result:type_name -> google.protobuf.Any
 	83,  // 78: bess.pb.v2.MemoryStatus.modules:type_name -> bess.pb.v2.ModuleMemory
 	80,  // 79: bess.pb.v2.GetResourceStatusResponse.resources:type_name -> bess.pb.v2.ResourceOccupancy
 	81,  // 80: bess.pb.v2.GetResourceStatusResponse.workers:type_name -> bess.pb.v2.WorkerStatus
 	82,  // 81: bess.pb.v2.GetResourceStatusResponse.memory:type_name -> bess.pb.v2.MemoryStatus
-	108, // 82: bess.pb.v2.PortStatus.link:type_name -> bess.pb.v2.PortStatus.Link
-	109, // 83: bess.pb.v2.PortStatus.rx:type_name -> bess.pb.v2.PortStatus.Counters
-	109, // 84: bess.pb.v2.PortStatus.tx:type_name -> bess.pb.v2.PortStatus.Counters
-	90,  // 85: bess.pb.v2.GetPortStatusResponse.ports:type_name -> bess.pb.v2.PortStatus
-	93,  // 86: bess.pb.v2.GetPacketPoolsResponse.pools:type_name -> bess.pb.v2.PacketPool
-	13,  // 87: bess.pb.v2.SetCaptureRequest.direction:type_name -> bess.pb.v2.SetCaptureRequest.Direction
-	14,  // 88: bess.pb.v2.SetCaptureRequest.format:type_name -> bess.pb.v2.SetCaptureRequest.Format
-	40,  // 89: bess.pb.v2.ValidatePipelineResponse.CapabilitiesEntry.value:type_name -> bess.pb.v2.ModuleCapabilities
-	32,  // 90: bess.pb.v2.Control.GetPipeline:input_type -> bess.pb.v2.GetPipelineRequest
-	34,  // 91: bess.pb.v2.Control.ReadResource:input_type -> bess.pb.v2.ReadResourceRequest
-	36,  // 92: bess.pb.v2.Control.ResetResources:input_type -> bess.pb.v2.ResetResourcesRequest
-	38,  // 93: bess.pb.v2.Control.ValidatePipeline:input_type -> bess.pb.v2.ValidatePipelineRequest
-	41,  // 94: bess.pb.v2.Control.DiffPipeline:input_type -> bess.pb.v2.DiffPipelineRequest
-	43,  // 95: bess.pb.v2.Control.PlanPipeline:input_type -> bess.pb.v2.PlanPipelineRequest
-	45,  // 96: bess.pb.v2.Control.ApplyPipeline:input_type -> bess.pb.v2.ApplyPipelineRequest
-	50,  // 97: bess.pb.v2.Control.ApplyTransaction:input_type -> bess.pb.v2.ApplyTransactionRequest
-	54,  // 98: bess.pb.v2.Control.TransactionChannel:input_type -> bess.pb.v2.TransactionChannelRequest
-	57,  // 99: bess.pb.v2.Control.GetTransaction:input_type -> bess.pb.v2.GetTransactionRequest
-	74,  // 100: bess.pb.v2.Control.ListMetrics:input_type -> bess.pb.v2.ListMetricsRequest
-	62,  // 101: bess.pb.v2.Control.GetCapabilities:input_type -> bess.pb.v2.GetCapabilitiesRequest
-	66,  // 102: bess.pb.v2.Control.GetSchema:input_type -> bess.pb.v2.GetSchemaRequest
-	72,  // 103: bess.pb.v2.Control.WatchEvents:input_type -> bess.pb.v2.WatchEventsRequest
-	59,  // 104: bess.pb.v2.Control.ListTransactionResources:input_type -> bess.pb.v2.ListTransactionResourcesRequest
-	77,  // 105: bess.pb.v2.Control.InvokeAction:input_type -> bess.pb.v2.InvokeActionRequest
-	79,  // 106: bess.pb.v2.Control.GetResourceStatus:input_type -> bess.pb.v2.GetResourceStatusRequest
-	85,  // 107: bess.pb.v2.Admin.ImportPlugin:input_type -> bess.pb.v2.ImportPluginRequest
-	87,  // 108: bess.pb.v2.Admin.UnloadPlugin:input_type -> bess.pb.v2.UnloadPluginRequest
-	89,  // 109: bess.pb.v2.Admin.GetPortStatus:input_type -> bess.pb.v2.GetPortStatusRequest
-	92,  // 110: bess.pb.v2.Admin.GetPacketPools:input_type -> bess.pb.v2.GetPacketPoolsRequest
-	95,  // 111: bess.pb.v2.Admin.SetCapture:input_type -> bess.pb.v2.SetCaptureRequest
-	97,  // 112: bess.pb.v2.Admin.PauseWorkers:input_type -> bess.pb.v2.PauseWorkersRequest
-	99,  // 113: bess.pb.v2.Admin.ResumeWorkers:input_type -> bess.pb.v2.ResumeWorkersRequest
-	101, // 114: bess.pb.v2.Admin.Shutdown:input_type -> bess.pb.v2.ShutdownRequest
-	33,  // 115: bess.pb.v2.Control.GetPipeline:output_type -> bess.pb.v2.GetPipelineResponse
-	35,  // 116: bess.pb.v2.Control.ReadResource:output_type -> bess.pb.v2.ResourcePage
-	37,  // 117: bess.pb.v2.Control.ResetResources:output_type -> bess.pb.v2.ResetResourcesResponse
-	39,  // 118: bess.pb.v2.Control.ValidatePipeline:output_type -> bess.pb.v2.ValidatePipelineResponse
-	42,  // 119: bess.pb.v2.Control.DiffPipeline:output_type -> bess.pb.v2.DiffPipelineResponse
-	44,  // 120: bess.pb.v2.Control.PlanPipeline:output_type -> bess.pb.v2.PlanPipelineResponse
-	46,  // 121: bess.pb.v2.Control.ApplyPipeline:output_type -> bess.pb.v2.ApplyPipelineResponse
-	53,  // 122: bess.pb.v2.Control.ApplyTransaction:output_type -> bess.pb.v2.ApplyTransactionResponse
-	56,  // 123: bess.pb.v2.Control.TransactionChannel:output_type -> bess.pb.v2.TransactionChannelResponse
-	58,  // 124: bess.pb.v2.Control.GetTransaction:output_type -> bess.pb.v2.GetTransactionResponse
-	76,  // 125: bess.pb.v2.Control.ListMetrics:output_type -> bess.pb.v2.ListMetricsResponse
-	65,  // 126: bess.pb.v2.Control.GetCapabilities:output_type -> bess.pb.v2.GetCapabilitiesResponse
-	71,  // 127: bess.pb.v2.Control.GetSchema:output_type -> bess.pb.v2.GetSchemaResponse
-	73,  // 128: bess.pb.v2.Control.WatchEvents:output_type -> bess.pb.v2.Event
-	61,  // 129: bess.pb.v2.Control.ListTransactionResources:output_type -> bess.pb.v2.ListTransactionResourcesResponse
-	78,  // 130: bess.pb.v2.Control.InvokeAction:output_type -> bess.pb.v2.InvokeActionResponse
-	84,  // 131: bess.pb.v2.Control.GetResourceStatus:output_type -> bess.pb.v2.GetResourceStatusResponse
-	86,  // 132: bess.pb.v2.Admin.ImportPlugin:output_type -> bess.pb.v2.ImportPluginResponse
-	88,  // 133: bess.pb.v2.Admin.UnloadPlugin:output_type -> bess.pb.v2.UnloadPluginResponse
-	91,  // 134: bess.pb.v2.Admin.GetPortStatus:output_type -> bess.pb.v2.GetPortStatusResponse
-	94,  // 135: bess.pb.v2.Admin.GetPacketPools:output_type -> bess.pb.v2.GetPacketPoolsResponse
-	96,  // 136: bess.pb.v2.Admin.SetCapture:output_type -> bess.pb.v2.SetCaptureResponse
-	98,  // 137: bess.pb.v2.Admin.PauseWorkers:output_type -> bess.pb.v2.PauseWorkersResponse
-	100, // 138: bess.pb.v2.Admin.ResumeWorkers:output_type -> bess.pb.v2.ResumeWorkersResponse
-	102, // 139: bess.pb.v2.Admin.Shutdown:output_type -> bess.pb.v2.ShutdownResponse
-	115, // [115:140] is the sub-list for method output_type
-	90,  // [90:115] is the sub-list for method input_type
-	90,  // [90:90] is the sub-list for extension type_name
-	90,  // [90:90] is the sub-list for extension extendee
-	0,   // [0:90] is the sub-list for field type_name
+	23,  // 82: bess.pb.v2.GetSystemResponse.pipeline:type_name -> bess.pb.v2.Pipeline
+	28,  // 83: bess.pb.v2.GetSystemResponse.workers:type_name -> bess.pb.v2.WorkerPlacement
+	31,  // 84: bess.pb.v2.GetSystemResponse.metadata:type_name -> bess.pb.v2.MetadataReport
+	65,  // 85: bess.pb.v2.GetSystemResponse.capabilities:type_name -> bess.pb.v2.GetCapabilitiesResponse
+	84,  // 86: bess.pb.v2.GetSystemResponse.status:type_name -> bess.pb.v2.GetResourceStatusResponse
+	110, // 87: bess.pb.v2.PortStatus.link:type_name -> bess.pb.v2.PortStatus.Link
+	111, // 88: bess.pb.v2.PortStatus.rx:type_name -> bess.pb.v2.PortStatus.Counters
+	111, // 89: bess.pb.v2.PortStatus.tx:type_name -> bess.pb.v2.PortStatus.Counters
+	92,  // 90: bess.pb.v2.GetPortStatusResponse.ports:type_name -> bess.pb.v2.PortStatus
+	95,  // 91: bess.pb.v2.GetPacketPoolsResponse.pools:type_name -> bess.pb.v2.PacketPool
+	13,  // 92: bess.pb.v2.SetCaptureRequest.direction:type_name -> bess.pb.v2.SetCaptureRequest.Direction
+	14,  // 93: bess.pb.v2.SetCaptureRequest.format:type_name -> bess.pb.v2.SetCaptureRequest.Format
+	40,  // 94: bess.pb.v2.ValidatePipelineResponse.CapabilitiesEntry.value:type_name -> bess.pb.v2.ModuleCapabilities
+	32,  // 95: bess.pb.v2.Control.GetPipeline:input_type -> bess.pb.v2.GetPipelineRequest
+	34,  // 96: bess.pb.v2.Control.ReadResource:input_type -> bess.pb.v2.ReadResourceRequest
+	36,  // 97: bess.pb.v2.Control.ResetResources:input_type -> bess.pb.v2.ResetResourcesRequest
+	38,  // 98: bess.pb.v2.Control.ValidatePipeline:input_type -> bess.pb.v2.ValidatePipelineRequest
+	41,  // 99: bess.pb.v2.Control.DiffPipeline:input_type -> bess.pb.v2.DiffPipelineRequest
+	43,  // 100: bess.pb.v2.Control.PlanPipeline:input_type -> bess.pb.v2.PlanPipelineRequest
+	45,  // 101: bess.pb.v2.Control.ApplyPipeline:input_type -> bess.pb.v2.ApplyPipelineRequest
+	50,  // 102: bess.pb.v2.Control.ApplyTransaction:input_type -> bess.pb.v2.ApplyTransactionRequest
+	54,  // 103: bess.pb.v2.Control.TransactionChannel:input_type -> bess.pb.v2.TransactionChannelRequest
+	57,  // 104: bess.pb.v2.Control.GetTransaction:input_type -> bess.pb.v2.GetTransactionRequest
+	74,  // 105: bess.pb.v2.Control.ListMetrics:input_type -> bess.pb.v2.ListMetricsRequest
+	62,  // 106: bess.pb.v2.Control.GetCapabilities:input_type -> bess.pb.v2.GetCapabilitiesRequest
+	85,  // 107: bess.pb.v2.Control.GetSystem:input_type -> bess.pb.v2.GetSystemRequest
+	66,  // 108: bess.pb.v2.Control.GetSchema:input_type -> bess.pb.v2.GetSchemaRequest
+	72,  // 109: bess.pb.v2.Control.WatchEvents:input_type -> bess.pb.v2.WatchEventsRequest
+	59,  // 110: bess.pb.v2.Control.ListTransactionResources:input_type -> bess.pb.v2.ListTransactionResourcesRequest
+	77,  // 111: bess.pb.v2.Control.InvokeAction:input_type -> bess.pb.v2.InvokeActionRequest
+	79,  // 112: bess.pb.v2.Control.GetResourceStatus:input_type -> bess.pb.v2.GetResourceStatusRequest
+	87,  // 113: bess.pb.v2.Admin.ImportPlugin:input_type -> bess.pb.v2.ImportPluginRequest
+	89,  // 114: bess.pb.v2.Admin.UnloadPlugin:input_type -> bess.pb.v2.UnloadPluginRequest
+	91,  // 115: bess.pb.v2.Admin.GetPortStatus:input_type -> bess.pb.v2.GetPortStatusRequest
+	94,  // 116: bess.pb.v2.Admin.GetPacketPools:input_type -> bess.pb.v2.GetPacketPoolsRequest
+	97,  // 117: bess.pb.v2.Admin.SetCapture:input_type -> bess.pb.v2.SetCaptureRequest
+	99,  // 118: bess.pb.v2.Admin.PauseWorkers:input_type -> bess.pb.v2.PauseWorkersRequest
+	101, // 119: bess.pb.v2.Admin.ResumeWorkers:input_type -> bess.pb.v2.ResumeWorkersRequest
+	103, // 120: bess.pb.v2.Admin.Shutdown:input_type -> bess.pb.v2.ShutdownRequest
+	33,  // 121: bess.pb.v2.Control.GetPipeline:output_type -> bess.pb.v2.GetPipelineResponse
+	35,  // 122: bess.pb.v2.Control.ReadResource:output_type -> bess.pb.v2.ResourcePage
+	37,  // 123: bess.pb.v2.Control.ResetResources:output_type -> bess.pb.v2.ResetResourcesResponse
+	39,  // 124: bess.pb.v2.Control.ValidatePipeline:output_type -> bess.pb.v2.ValidatePipelineResponse
+	42,  // 125: bess.pb.v2.Control.DiffPipeline:output_type -> bess.pb.v2.DiffPipelineResponse
+	44,  // 126: bess.pb.v2.Control.PlanPipeline:output_type -> bess.pb.v2.PlanPipelineResponse
+	46,  // 127: bess.pb.v2.Control.ApplyPipeline:output_type -> bess.pb.v2.ApplyPipelineResponse
+	53,  // 128: bess.pb.v2.Control.ApplyTransaction:output_type -> bess.pb.v2.ApplyTransactionResponse
+	56,  // 129: bess.pb.v2.Control.TransactionChannel:output_type -> bess.pb.v2.TransactionChannelResponse
+	58,  // 130: bess.pb.v2.Control.GetTransaction:output_type -> bess.pb.v2.GetTransactionResponse
+	76,  // 131: bess.pb.v2.Control.ListMetrics:output_type -> bess.pb.v2.ListMetricsResponse
+	65,  // 132: bess.pb.v2.Control.GetCapabilities:output_type -> bess.pb.v2.GetCapabilitiesResponse
+	86,  // 133: bess.pb.v2.Control.GetSystem:output_type -> bess.pb.v2.GetSystemResponse
+	71,  // 134: bess.pb.v2.Control.GetSchema:output_type -> bess.pb.v2.GetSchemaResponse
+	73,  // 135: bess.pb.v2.Control.WatchEvents:output_type -> bess.pb.v2.Event
+	61,  // 136: bess.pb.v2.Control.ListTransactionResources:output_type -> bess.pb.v2.ListTransactionResourcesResponse
+	78,  // 137: bess.pb.v2.Control.InvokeAction:output_type -> bess.pb.v2.InvokeActionResponse
+	84,  // 138: bess.pb.v2.Control.GetResourceStatus:output_type -> bess.pb.v2.GetResourceStatusResponse
+	88,  // 139: bess.pb.v2.Admin.ImportPlugin:output_type -> bess.pb.v2.ImportPluginResponse
+	90,  // 140: bess.pb.v2.Admin.UnloadPlugin:output_type -> bess.pb.v2.UnloadPluginResponse
+	93,  // 141: bess.pb.v2.Admin.GetPortStatus:output_type -> bess.pb.v2.GetPortStatusResponse
+	96,  // 142: bess.pb.v2.Admin.GetPacketPools:output_type -> bess.pb.v2.GetPacketPoolsResponse
+	98,  // 143: bess.pb.v2.Admin.SetCapture:output_type -> bess.pb.v2.SetCaptureResponse
+	100, // 144: bess.pb.v2.Admin.PauseWorkers:output_type -> bess.pb.v2.PauseWorkersResponse
+	102, // 145: bess.pb.v2.Admin.ResumeWorkers:output_type -> bess.pb.v2.ResumeWorkersResponse
+	104, // 146: bess.pb.v2.Admin.Shutdown:output_type -> bess.pb.v2.ShutdownResponse
+	121, // [121:147] is the sub-list for method output_type
+	95,  // [95:121] is the sub-list for method input_type
+	95,  // [95:95] is the sub-list for extension type_name
+	95,  // [95:95] is the sub-list for extension extendee
+	0,   // [0:95] is the sub-list for field type_name
 }
 
 func init() { file_control_v2_proto_init() }
@@ -8247,14 +8437,14 @@ func file_control_v2_proto_init() {
 		(*TransactionChannelResult_Transaction)(nil),
 		(*TransactionChannelResult_Error)(nil),
 	}
-	file_control_v2_proto_msgTypes[80].OneofWrappers = []any{}
+	file_control_v2_proto_msgTypes[82].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_control_v2_proto_rawDesc), len(file_control_v2_proto_rawDesc)),
 			NumEnums:      15,
-			NumMessages:   95,
+			NumMessages:   97,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

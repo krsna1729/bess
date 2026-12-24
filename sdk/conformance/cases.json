@@ -12,6 +12,7 @@
       "steps": [
         {"do": "capabilities", "want_rpcs": ["bess.pb.v2.Control/GetCapabilities"],
          "want_classes": ["ExactMatch"], "want_resources": ["$resource"]},
+        {"do": "system"},
         {"do": "supports", "rpc": "ApplyTransaction", "want": true},
         {"do": "supports", "rpc": "bess.pb.v2.Control/GetSchema", "want": true},
         {"do": "supports", "rpc": "NoSuchRpc", "want": false},

@@ -334,6 +334,19 @@ Result<pb::GetCapabilitiesResponse> Client::Capabilities() {
   return r;
 }
 
+Result<pb::GetSystemResponse> Client::System(bool include_resources, bool include_metadata) {
+  pb::GetSystemRequest request;
+  request.set_include_resources(include_resources);
+  request.set_include_metadata(include_metadata);
+  auto r = Unary<pb::GetSystemResponse>([&](Deadline d, auto *resp, Trailers *t) {
+    return transport_->GetSystem(d, request, resp, t);
+  });
+  if (r) {
+    ObserveEpoch(r->daemon_epoch());
+  }
+  return r;
+}
+
 Result<bool> Client::Supports(std::string_view rpc) {
   auto r = Capabilities();
   if (!r) {

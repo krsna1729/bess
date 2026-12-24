@@ -8842,10 +8842,11 @@ consumer-driven (D-008, §31.3 item 2).
   carries 1..64 independent transactions per frame over 1..64 persistent
   streams, driven by the Go, C++ and Python SDKs (D-210). The proto in
   `protobuf/tests/ingress_bench.proto` remains benchmark-only.
-- **G1.3 — `GetSystem` / `GetCapabilities`: PARTIAL.** `GetCapabilities` (version,
-  RPCs, plugin API, classes, plugins, ports, resources) and `GetSchema` (every
-  init and command argument type with its descriptors, D-105) are served;
-  `GetSystem` is not.
+- **G1.3 — `GetSystem` / `GetCapabilities`: DONE.** `GetCapabilities` (version,
+  RPCs, plugin API, classes, plugins, ports, resources), `GetSchema` (every
+  init and command argument type with its descriptors, D-105) and `GetSystem`
+  (one coherent pipeline, placement, capabilities and status snapshot, D-225)
+  are served; the Go, C++ and Python SDKs expose `GetSystem`.
 - **G1.4 — resource stats and events: DONE at the shipped surface (D-211).**
   The bounded event channel is `stats::EventHub` with `WatchEvents`
   (sequence, explicit gaps, daemon epoch, per-worker rings);
@@ -10543,9 +10544,10 @@ measurements under sustained updates. D-027's live benchmark is useful
 evidence, but it measures ExactMatch rule churn, not that complete chain.
 
 Still open after that gate: production streaming/bulk RPC, `ReplaceScope`,
-the C++ SDK and C++ bessctl (G1.6/G1.7), `GetSystem`/capabilities (G1.3), and transaction
-statistics/events (G1.4). Generic Mode W operation rings remain deliberately
-deferred until two real consumers need them (D-008; §31.3 item 2).
+and the legacy C++ bessctl commands (G1.7). `GetSystem`/capabilities (G1.3) and
+transaction statistics/events (G1.4) are complete. Generic Mode W operation
+rings remain deliberately deferred until two real consumers need them (D-008;
+§31.3 item 2).
 
 ### Following stages
 
@@ -11218,11 +11220,12 @@ WildcardMatch lookups on small tables are +15..+31% (§31.3 item 1).
      resources that cannot provide it. The earlier packed `ScopeCell` word was
      deleted.
    **Pending:**
-   `GetSystem` (G1.3). Done since 2026-10-01: the shipped scope consumer
-   (D-197); production streaming (Go, C++ and Python SDKs over
-   `Control.TransactionChannel`); G1.4 stats/events on the shipped surfaces
+   legacy C++ bessctl commands (G1.7) and the Python SDK rebuild. Done since
+   2026-10-01: the shipped scope consumer (D-197); production streaming (Go,
+   C++ and Python SDKs over `Control.TransactionChannel`); `GetSystem` and
+   capabilities (G1.3, D-225); G1.4 stats/events on the shipped surfaces
    (`WatchEvents`/`EventHub`, `WatchCounters`, D-210 final values; D-211); the
-   C++ SDK and bessctl (G1.6, G1.7; legacy commands pending).
+   C++ SDK and bessctl on the public SDK (G1.6, G1.7; legacy commands pending).
    Generic Mode W remains intentionally deferred until two consumers need it
    (D-008, item 2 above).
 7. **Graph changes without pauses:** publish connections and tasks via RCU.
@@ -11619,7 +11622,7 @@ G1.1, G1.2a single-table updates, G1.2b transaction core, G1.2c unary RPC and
 persistent transaction streams, G1.2d scope snapshots with a shipped consumer
 (D-197), G1.5, G1.6, G1.7 (legacy commands pending), G1.8, G1.9, and M2
 curated plugin package.
-Partial: F, G1 (`GetSystem`), H, and I. Not started: D and K8 (consumer-driven).
+Partial: F, H, and I. Not started: D and K8 (consumer-driven).
 ---
 
 
@@ -11635,7 +11638,7 @@ G1.1, G1.2a, G1.2b transaction core, G1.2c unary RPC and persistent
 transaction streams, G1.2d scope snapshots with a shipped consumer (D-197),
 G1.5, G1.6, G1.7 (legacy commands pending), G1.8, G1.9, and M2 curated
 plugin package.
-Partial: F, G1 (`GetSystem`), H, and I. Not started: D and K8 (consumer-driven).
+Partial: F, H, and I. Not started: D and K8 (consumer-driven).
 C-HW remains a separate deferred hardware-validation track.
 
 **Start here:** §14 G1 status and §31.3 remaining work, updated 2026-11-25;
@@ -11643,8 +11646,9 @@ entry 168 lists the November landings. Historical entries below/above record
 what was planned at the time; do not reopen completed transaction
 core/providers or duplicate the D-032 session slice.
 
-**Next software work:** `GetSystem` (G1.3); continue Phase L (section 27) as a parallel
-performance track. The unary control-path ceiling arms parked on 2026-10-17
+**Next software work:** legacy C++ bessctl commands (G1.7) and the Python SDK
+rebuild; continue Phase L (section 27) as a parallel performance track. The
+unary control-path ceiling arms parked on 2026-10-17
 (performance-contract.md §4) resume when a consumer's numbers ask for them.
 Do not block software work on real-NIC validation.
 

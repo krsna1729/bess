@@ -15633,3 +15633,38 @@ SDK files.
 **Revisit when** a driver reports or uses a different hash function for an
 explicit key, or when a controller needs the driver default key itself rather
 than only explicit and symmetric settings.
+
+## D-225 GetSystem returns one coherent system snapshot
+
+**Status:** accepted (2026-12-24).
+**Code:** `protobuf/control_v2.proto` (`GetSystemRequest`,
+`GetSystemResponse`, `Control.GetSystem`), `core/control/control_plane.{h,cc}`
+(`ReadPipelineLocked`), `core/control/api_v2.{h,cc}`,
+`sdk/{cpp,go,python}`, `sdk/conformance/parity.tsv`,
+`sdk/conformance/cases.json`.
+
+**Context.** G1.3 left `GetSystem` unimplemented. Controllers needed one call
+that reports the active pipeline, placement, capabilities and resource status
+without correlating generations from separate RPCs. Calling the existing read
+RPCs in sequence would take separate locks and could report states from
+different transactions.
+
+**Decision.** `GetSystem` returns the pipeline and worker placement, the
+`GetCapabilitiesResponse`, and the `GetResourceStatusResponse` in one response.
+The service collects the lock-free memory, heap and RCU reads first, then holds
+the control-plane lock once while reading the pipeline through
+`ControlPlane::ReadPipelineLocked`, filling capabilities, and filling resource
+status. `include_resources` and `include_metadata` have the same meaning as in
+`GetPipeline`; the response is bounded by `kMaxMessageBytes` and refused whole
+with `RESOURCE_EXHAUSTED` (field `system`) when too large. All three SDKs expose
+one method (`Client.System`, Go `Client.System(ctx, includeResources,
+includeMetadata)`, Python `Client.system(include_resources=, include_metadata=)`)
+and the shared conformance suite runs a `system` step.
+
+**Cost.** Concurrent readers are serialized for the duration of the snapshot,
+as `GetPipeline` and `GetResourceStatus` already are. `GetSystem` copies the
+capabilities and status messages in addition to the pipeline; the message
+bound prevents an oversized reply from reaching the transport.
+
+**Evidence.** `ApiV2ServiceTest.GetSystemReturnsOneCoherentSnapshot` and the
+shared SDK conformance `discovery` case (all three drivers).

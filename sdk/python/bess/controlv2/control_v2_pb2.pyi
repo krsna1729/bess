@@ -1111,6 +1111,36 @@ class GetResourceStatusResponse(_message.Message):
     memory: MemoryStatus
     def __init__(self, resources: _Optional[_Iterable[_Union[ResourceOccupancy, _Mapping]]] = ..., generation: _Optional[int] = ..., rss_bytes: _Optional[int] = ..., heap_total_bytes: _Optional[int] = ..., heap_alloc_bytes: _Optional[int] = ..., rcu_pending: _Optional[int] = ..., rcu_high_water: _Optional[int] = ..., workers: _Optional[_Iterable[_Union[WorkerStatus, _Mapping]]] = ..., daemon_epoch: _Optional[int] = ..., memory: _Optional[_Union[MemoryStatus, _Mapping]] = ...) -> None: ...
 
+class GetSystemRequest(_message.Message):
+    __slots__ = ("include_resources", "include_metadata")
+    INCLUDE_RESOURCES_FIELD_NUMBER: _ClassVar[int]
+    INCLUDE_METADATA_FIELD_NUMBER: _ClassVar[int]
+    include_resources: bool
+    include_metadata: bool
+    def __init__(self, include_resources: _Optional[bool] = ..., include_metadata: _Optional[bool] = ...) -> None: ...
+
+class GetSystemResponse(_message.Message):
+    __slots__ = ("daemon_version", "daemon_epoch", "generation", "resource_generation", "pipeline", "workers", "metadata", "capabilities", "status")
+    DAEMON_VERSION_FIELD_NUMBER: _ClassVar[int]
+    DAEMON_EPOCH_FIELD_NUMBER: _ClassVar[int]
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
+    RESOURCE_GENERATION_FIELD_NUMBER: _ClassVar[int]
+    PIPELINE_FIELD_NUMBER: _ClassVar[int]
+    WORKERS_FIELD_NUMBER: _ClassVar[int]
+    METADATA_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    daemon_version: str
+    daemon_epoch: int
+    generation: int
+    resource_generation: int
+    pipeline: Pipeline
+    workers: _containers.RepeatedCompositeFieldContainer[WorkerPlacement]
+    metadata: MetadataReport
+    capabilities: GetCapabilitiesResponse
+    status: GetResourceStatusResponse
+    def __init__(self, daemon_version: _Optional[str] = ..., daemon_epoch: _Optional[int] = ..., generation: _Optional[int] = ..., resource_generation: _Optional[int] = ..., pipeline: _Optional[_Union[Pipeline, _Mapping]] = ..., workers: _Optional[_Iterable[_Union[WorkerPlacement, _Mapping]]] = ..., metadata: _Optional[_Union[MetadataReport, _Mapping]] = ..., capabilities: _Optional[_Union[GetCapabilitiesResponse, _Mapping]] = ..., status: _Optional[_Union[GetResourceStatusResponse, _Mapping]] = ...) -> None: ...
+
 class ImportPluginRequest(_message.Message):
     __slots__ = ("path", "daemon_epoch")
     PATH_FIELD_NUMBER: _ClassVar[int]

@@ -1219,44 +1219,49 @@ uint64_t ReadRssBytes() {
   return resident_pages * static_cast<uint64_t>(page_size > 0 ? page_size : 0);
 }
 
-}  // namespace
-
-grpc::Status ControlV2Service::GetResourceStatus(
-    grpc::ServerContext *, const v2::GetResourceStatusRequest *,
-    v2::GetResourceStatusResponse *response) {
-  // Reads that need no control-plane lock come first, so a controller polling
-  // this RPC does not hold the lock ApplyPipeline wants while they run: the
-  // daemon's RSS, the EAL heap, and the two RCU numbers. The RCU numbers are
-  // the ones PressureMonitor::Take() reads for the rcu_backlog alert, taken
-  // from the same accessors, without the port walk Take() does under the lock
-  // for samples this reply has no use for. The heap is the daemon's memory
-  // node, not socket 0: bessd confines its DPDK memory to one node (D-123),
-  // so every other socket's heap is empty and reading it would report a
-  // successful zero for a daemon that has memory.
-  const uint64_t rss_bytes = ReadRssBytes();
+struct ResourceStatusReads {
+  uint64_t rss_bytes = 0;
   rte_malloc_socket_stats stats{};
-  const bool have_heap =
-      rte_malloc_get_socket_stats(bess::utils::MemoryNode(), &stats) == 0;
-  rcu::RcuDomain &rcu = runtime::runtime().rcu();
-  const uint64_t rcu_pending = rcu.pending_retired();
-  const uint64_t rcu_high_water = rcu.retire_high_water();
-  // The memory policy and where the daemon stands against it (D-198): what a
-  // controller compares a table's size with before it asks for one, so a
-  // refusal is predictable rather than discovered. Read without the lock,
-  // like the RSS above.
-  const bess::utils::MemoryStatus memory = bess::utils::GetMemoryStatus();
+  bool have_heap = false;
+  uint64_t rcu_pending = 0;
+  uint64_t rcu_high_water = 0;
+  bess::utils::MemoryStatus memory;
+};
 
-  // The control-plane lock, as ReadPipeline takes it: the resource walk and
-  // the worker list are control-plane state.
-  auto lock = control_plane_.AcquireLock();
-  *response = transactions_.ResourceStatus();
-  response->set_rss_bytes(rss_bytes);
-  if (have_heap) {
-    response->set_heap_total_bytes(stats.heap_totalsz_bytes);
-    response->set_heap_alloc_bytes(stats.heap_allocsz_bytes);
+// Reads that need no control-plane lock, so neither this RPC nor GetSystem
+// holds the lock ApplyPipeline wants while they run: the daemon's RSS, the
+// EAL heap, and the two RCU numbers. The RCU numbers are the ones
+// PressureMonitor::Take() reads for the rcu_backlog alert, taken from the same
+// accessors, without the port walk Take() does under the lock for samples this
+// reply has no use for. The heap is the daemon's memory node, not socket 0:
+// bessd confines its DPDK memory to one node (D-123), so every other socket's
+// heap is empty and reading it would report a successful zero for a daemon
+// that has memory.
+ResourceStatusReads CollectResourceStatus() {
+  ResourceStatusReads reads;
+  reads.rss_bytes = ReadRssBytes();
+  reads.have_heap =
+      rte_malloc_get_socket_stats(bess::utils::MemoryNode(), &reads.stats) == 0;
+  rcu::RcuDomain &rcu = runtime::runtime().rcu();
+  reads.rcu_pending = rcu.pending_retired();
+  reads.rcu_high_water = rcu.retire_high_water();
+  reads.memory = bess::utils::GetMemoryStatus();
+  return reads;
+}
+
+// Fills the current resource status; the caller holds the control-plane lock.
+void FillResourceStatusLocked(DataplaneTransactions &transactions,
+                              const ResourceStatusReads &reads,
+                              v2::GetResourceStatusResponse *response) {
+  *response = transactions.ResourceStatus();
+  response->set_rss_bytes(reads.rss_bytes);
+  if (reads.have_heap) {
+    response->set_heap_total_bytes(reads.stats.heap_totalsz_bytes);
+    response->set_heap_alloc_bytes(reads.stats.heap_allocsz_bytes);
   }
-  response->set_rcu_pending(rcu_pending);
-  response->set_rcu_high_water(rcu_high_water);
+  response->set_rcu_pending(reads.rcu_pending);
+  response->set_rcu_high_water(reads.rcu_high_water);
+  const bess::utils::MemoryStatus &memory = reads.memory;
   v2::MemoryStatus *out = response->mutable_memory();
   out->set_hugepages(memory.hugepages);
   out->set_fallback(memory.fallback);
@@ -1281,8 +1286,8 @@ grpc::Status ControlV2Service::GetResourceStatus(
   out->set_spilled_bytes(memory.spilled_bytes);
   // What each module admitted, by resource (D-198) and by where it landed
   // (D-206), with what the objects hold now: their bytes() are read here,
-  // under the control-plane lock that orders every module's creation,
-  // growth and destruction.
+  // under the control-plane lock that orders every module's creation, growth
+  // and destruction.
   const std::vector<bess::framework::ModuleMemoryUse> rows =
       bess::framework::MemoryAccounts::List();
   uint64_t admitted = 0;
@@ -1308,6 +1313,16 @@ grpc::Status ControlV2Service::GetResourceStatus(
   for (int core : runtime::runtime().workers().Cores()) {
     response->add_workers()->set_cpu(static_cast<uint32_t>(core));
   }
+}
+
+}  // namespace
+
+grpc::Status ControlV2Service::GetResourceStatus(
+    grpc::ServerContext *, const v2::GetResourceStatusRequest *,
+    v2::GetResourceStatusResponse *response) {
+  const ResourceStatusReads reads = CollectResourceStatus();
+  auto lock = control_plane_.AcquireLock();
+  FillResourceStatusLocked(transactions_, reads, response);
   return grpc::Status::OK;
 }
 
@@ -1504,10 +1519,11 @@ grpc::Status ControlV2Service::ListMetrics(grpc::ServerContext *,
   return grpc::Status::OK;
 }
 
-grpc::Status ControlV2Service::GetCapabilities(grpc::ServerContext *,
-                                               const v2::GetCapabilitiesRequest *,
-                                               v2::GetCapabilitiesResponse *response) {
-  auto lock = control_plane_.AcquireLock();
+namespace {
+
+// Fills what the daemon offers; the caller holds the control-plane lock.
+void FillCapabilities(DataplaneTransactions &transactions,
+                      v2::GetCapabilitiesResponse *response) {
   response->set_daemon_version(google::VersionString());
   // The RPCs as this binary's schema declares them (Control and Admin, both
   // served by bessd): a client built against a newer schema sees which ones
@@ -1560,11 +1576,11 @@ grpc::Status ControlV2Service::GetCapabilities(grpc::ServerContext *,
     }
     out->set_rss_algorithm(rss.algorithm);
   }
-  const v2::ListTransactionResourcesResponse listed = transactions_.List();
+  const v2::ListTransactionResourcesResponse listed = transactions.List();
   for (const v2::TransactionResource &r : listed.resources()) {
     *response->add_resources() = r;
   }
-  response->set_daemon_epoch(transactions_.epoch());
+  response->set_daemon_epoch(transactions.epoch());
   const runtime::Placement &placement = runtime::ProcessPlacement();
   response->set_placement(placement.Summary());
   response->set_memory_node(placement.node);
@@ -1574,6 +1590,73 @@ grpc::Status ControlV2Service::GetCapabilities(grpc::ServerContext *,
   // DPDK's own answer: equal to the above on x86, its default on arm64.
   if (IsDpdkInitialized()) {
     response->set_dpdk_simd_width(arch::DpdkMaxSimdWidth());
+  }
+}
+
+}  // namespace
+
+grpc::Status ControlV2Service::GetCapabilities(grpc::ServerContext *,
+                                               const v2::GetCapabilitiesRequest *,
+                                               v2::GetCapabilitiesResponse *response) {
+  auto lock = control_plane_.AcquireLock();
+  FillCapabilities(transactions_, response);
+  return grpc::Status::OK;
+}
+
+grpc::Status ControlV2Service::GetSystem(grpc::ServerContext *context,
+                                         const v2::GetSystemRequest *request,
+                                         v2::GetSystemResponse *response) {
+  const ResourceStatusReads reads = CollectResourceStatus();
+  auto lock = control_plane_.AcquireLock();
+  ControlPlane::ResourceQuery query;
+  query.include = request->include_resources();
+  query.include_metadata = request->include_metadata();
+  query.max_bytes = kMaxMessageBytes;
+  auto read = control_plane_.ReadPipelineLocked(query);
+  if (!read) {
+    ControlError error = read.error();
+    if (error.code == ControlErrorCode::kResourceExhausted) {
+      error.field = "system";
+      error.message = std::format(
+          "the system snapshot's resources are above the {}-byte message limit: "
+          "retry with include_resources=false",
+          kMaxMessageBytes);
+    }
+    return ToStatus(error, context);
+  }
+  response->set_daemon_version(google::VersionString());
+  response->set_daemon_epoch(transactions_.epoch());
+  response->set_generation(read->generation);
+  response->set_resource_generation(read->resource_generation);
+  *response->mutable_pipeline() = ToProto(SpecFromSnapshot(read->value.snapshot));
+  AddResources(std::move(read->value.resources), response->mutable_pipeline());
+  for (const WorkerSnapshot &w : read->value.snapshot.workers) {
+    v2::WorkerPlacement *out = response->add_workers();
+    out->set_wid(w.wid);
+    out->set_core(w.core);
+    out->set_numa_node(w.numa_node);
+    out->set_cross_numa(w.cross_numa);
+    out->set_shares_core(w.shares_core);
+    out->set_on_control_cpu(w.on_control_cpu);
+  }
+  if (request->include_metadata()) {
+    const auto &metadata = read->value.metadata;
+    if (metadata) {
+      *response->mutable_metadata() = ToProto(*metadata);
+    }
+  }
+  FillCapabilities(transactions_, response->mutable_capabilities());
+  FillResourceStatusLocked(transactions_, reads, response->mutable_status());
+  if (response->ByteSizeLong() > static_cast<size_t>(kMaxMessageBytes)) {
+    const size_t bytes = response->ByteSizeLong();
+    response->Clear();
+    ControlError error = Err(EMSGSIZE,
+                             "the system snapshot is %zu bytes, above the %d-byte "
+                             "message limit: retry with include_resources=false",
+                             bytes, kMaxMessageBytes);
+    error.code = ControlErrorCode::kResourceExhausted;
+    error.field = "system";
+    return ToStatus(error, context);
   }
   return grpc::Status::OK;
 }

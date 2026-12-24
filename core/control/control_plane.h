@@ -197,6 +197,8 @@ class ControlPlane {
     std::optional<metadata::MetadataReport> metadata;
   };
   ControlResult<Versioned<PipelineRead>> ReadPipeline(const ResourceQuery& query) const;
+  // The same read for a caller that already holds AcquireLock().
+  ControlResult<Versioned<PipelineRead>> ReadPipelineLocked(const ResourceQuery& query) const;
   // One page of one resource's contents, for the streamed read: the entries
   // from `cursor` (empty: the first page), bounded as ReadResourcePage bounds
   // them, the next page's cursor, and the generations they were read at.

@@ -87,6 +87,7 @@ class GrpcTransportImpl final : public Transport {
   BESS_SDK_GRPC_UNARY(stub_, GetTransaction)
   BESS_SDK_GRPC_UNARY(stub_, ListTransactionResources)
   BESS_SDK_GRPC_UNARY(stub_, GetCapabilities)
+  BESS_SDK_GRPC_UNARY(stub_, GetSystem)
   BESS_SDK_GRPC_UNARY(stub_, GetSchema)
   BESS_SDK_GRPC_UNARY(stub_, ListMetrics)
   BESS_SDK_GRPC_UNARY(stub_, GetPipeline)

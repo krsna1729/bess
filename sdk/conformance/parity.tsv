@@ -12,6 +12,7 @@ Control.TransactionChannel|Client.DialTransactionStreams|DialTransactionStreams,
 Control.GetTransaction|Client.GetTransaction|Client.GetTransaction|Client.get_transaction|transaction_status|
 Control.ListMetrics|Client.Metrics|Client.Metrics|Client.metrics|metrics|
 Control.GetCapabilities|Client.Capabilities|Client.Capabilities|Client.capabilities|capabilities|
+Control.GetSystem|Client.System|Client.System|Client.system|system|
 Control.GetSchema|Client.Schema|Client.Schema|Client.schema|schema|
 Control.WatchEvents|Client.WatchEvents|Client.WatchEvents|Client.watch_events|watch|
 Control.ListTransactionResources|Client.Resources,Client.Resource|Client.Resources,Client.Resource|Client.resources,Client.resource|resource|

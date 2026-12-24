@@ -508,6 +508,12 @@ both); `GetPortStatus` a port's `numa_node` (-1: unknown) and `cross_numa`.
 (D-126): `simd_width`, BESS kernels' width in bits, `dpdk_simd_width`, DPDK's own limit after EAL init (32768: unlimited; equal on x86, DPDK's default on arm64), and the `simd` summary line (`bessctl status`
 prints it; see [placement.md](placement.md#simd-width)).
 
+`GetSystem` returns one coherent snapshot under one control-plane lock (D-225):
+the pipeline and placement, `capabilities`, and `status`, with the same
+generations and daemon epoch. `include_resources` adds resource contents and
+`include_metadata` the metadata report; a snapshot above the message limit is
+`RESOURCE_EXHAUSTED` with field `system`.
+
 `GetResourceStatus` answers in one call what the daemon has and has used (D-149)
 -- the numbers a controller reads before it grows the graph. Every resource the
 RPC can reach is listed with what it holds now (`live`, `Resource::LiveCount`)
@@ -976,6 +982,7 @@ if it succeeds.
 | `do` | Fields | Checks |
 |---|---|---|
 | `capabilities` | `want_rpcs`, `want_classes`, `want_resources` | a daemon version, at least one module class, a plugin API version and a daemon epoch; these RPCs (full names), module classes and resources among those offered |
+| `system` | | `GetSystem` returns an epoch-consistent snapshot with a pipeline, metadata, capabilities and status; its capabilities list `GetSystem` |
 | `supports` | `rpc`, `want` | `Supports(rpc) == want` |
 | `metrics` | | at least one sample |
 | `schema` | `class` | the class's init type is in the schema's descriptors |

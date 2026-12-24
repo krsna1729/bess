@@ -69,6 +69,14 @@ class Driver:
                                   ("want_resources", [r.name for r in caps.resources])):
                 for name in s.get(field, []):
                     self.test.assertIn(self.vary(name), actual)
+        elif kind == "system":
+            system = self.client.system(include_resources=True, include_metadata=True)
+            self.test.assertTrue(system.daemon_version and system.daemon_epoch)
+            self.test.assertIsNotNone(system.pipeline)
+            self.test.assertEqual(system.daemon_epoch, system.capabilities.daemon_epoch)
+            self.test.assertEqual(system.daemon_epoch, system.status.daemon_epoch)
+            self.test.assertTrue(system.HasField("metadata"))
+            self.test.assertIn("bess.pb.v2.Control/GetSystem", system.capabilities.rpcs)
         elif kind == "supports":
             self.test.assertEqual(s["want"], self.client.supports(s["rpc"]))
         elif kind == "metrics":
