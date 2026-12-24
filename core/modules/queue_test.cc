@@ -63,6 +63,12 @@ bess::pb::QueueSettings Settings(uint64_t size, uint64_t burst) {
   return s;
 }
 
+bess::pb::QueueHold Hold(bool hold) {
+  bess::pb::QueueHold h;
+  h.set_hold(hold);
+  return h;
+}
+
 uint64_t Status(ModuleHarness &h, Module *q, uint64_t *size) {
   CommandResponse r =
       h.Action(q, "get_status", bess::pb::QueueCommandGetStatusArg());
@@ -140,6 +146,32 @@ TEST(QueueSettingsTest, RequiresPausedWorkers) {
   ModuleHarness h;
   ASSERT_NE(nullptr, h.Create("Queue", bess::pb::QueueArg(), "q"));
   EXPECT_TRUE(RequiresPausedWorkers("q/settings"));
+}
+
+TEST(QueueHoldTest, LiveHoldKeepsPacketsAndReleaseDrains) {
+  ModuleHarness h;
+  Module *q = h.Create("Queue", bess::pb::QueueArg(), "q");
+  ASSERT_NE(nullptr, q);
+  bess::pb::QueueHold held = Hold(true);
+
+  ASSERT_EQ("", h.SetResource("q/hold", held));
+  h.Run(q, 0, Packets(5), {});
+  uint64_t size = 0;
+  EXPECT_EQ(5u, Status(h, q, &size));
+  EXPECT_EQ(1024u, size);
+  EXPECT_EQ(0u, h.RunTask(q, {0})[0].size());
+  EXPECT_EQ(5u, Status(h, q, &size));
+  EXPECT_EQ("", h.ReadBackDiffers("q/hold", {{nullptr, &held}}));
+
+  ASSERT_EQ("", h.SetResource("q/hold", Hold(false)));
+  EXPECT_EQ(5u, h.RunTask(q, {0})[0].size());
+  EXPECT_EQ(0u, Status(h, q, &size));
+}
+
+TEST(QueueHoldTest, HoldIsLive) {
+  ModuleHarness h;
+  ASSERT_NE(nullptr, h.Create("Queue", bess::pb::QueueArg(), "q"));
+  EXPECT_FALSE(RequiresPausedWorkers("q/hold"));
 }
 
 TEST(QueueObservationTest, OverflowDrainAndResizeKeepLifetimeCounts) {

@@ -9742,7 +9742,7 @@ The in-tree classes:
 | Router | `next_hops`, `routes` maps | — | — |
 | Source, PortInc, QueueInc, DRR, HashLB | `settings` (`<Class>Settings`) | their setters; PortInc's get_initial_arg | — |
 | FlowGen | `settings`* (`FlowGenSettings`) | update, set_burst | — |
-| Queue | `settings`* (`QueueSettings`) | set_size, set_burst, get/set_runtime_config, get_initial_arg | get_status |
+| Queue | `settings`* (`QueueSettings`), `hold` (`QueueHold`, live) | set_size, set_burst, get/set_runtime_config, get_initial_arg | get_status |
 | RoundRobin, RandomSplit, Replicate, VLANPush, MPLSPop, WorkerSplit | `settings`* (their init argument) | their setters (`set_*`, MPLSPop `set`, WorkerSplit `reset`) | — |
 | Dump | `settings` (`DumpArg`) | set_interval | — |
 | ACL | `rules` (`ACLArg`, the whole list) | add, clear | — |

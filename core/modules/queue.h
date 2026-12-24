@@ -34,6 +34,7 @@ class Queue : public Module {
         prefetch_(),
         backpressure_(),
         burst_(),
+        held_(false),
         enqueue_fn_(&rte_ring_mp_enqueue_burst),
         size_(),
         high_water_(),
@@ -115,6 +116,9 @@ class Queue : public Module {
   // Set by THREAD_SAFE commands while workers read it.
 
   std::atomic<int> burst_;
+  // "<name>/hold" (QueueHold): live gate on the task. ProcessBatch keeps
+  // enqueueing while true; RunTask returns without dequeuing.
+  std::atomic<bool> held_;
   using EnqueueFn = unsigned int (*)(struct rte_ring *, void * const *,
                                      unsigned int, unsigned int *);
   EnqueueFn enqueue_fn_;
@@ -154,6 +158,7 @@ class Queue : public Module {
   bess::stats::EventThrottle full_;
 
   bess::framework::Singleton<bess::pb::QueueSettings, Staged> settings_;
+  bess::framework::Singleton<bess::pb::QueueHold, bool> hold_resource_;
 };
 
 #endif  // BESS_MODULES_QUEUE_H_
