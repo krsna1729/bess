@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Supplemental M0 baseline benchmark (tools/run_m0_baseline.py): f4fdab03 has
-// no SlotTable::Lookup/Publish or StrongId benchmark, so this one source is
-// compiled against both trees' core/dataplane/{slot_table,strong_id}.h, which
-// the script requires to be byte-identical.
+// Supplemental M0 baseline benchmark (tools/run_m0_baseline.py): older
+// revisions have no SlotTable::Lookup/Publish or StrongId benchmark, so this
+// one source is compiled against both trees' core/dataplane/{slot_table,
+// strong_id}.h. SlotTable's API changed from unique_ptr objects to slab-owned
+// objects; the checks below select each tree's API with if constexpr.
 #include <benchmark/benchmark.h>
 
 #include <array>

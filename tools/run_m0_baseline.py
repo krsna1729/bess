@@ -330,13 +330,32 @@ def cmd_build(o):
     print("built", len(TARGETS) + 1, "targets in", BASE, "and", ROOT)
 
 
+def build_pkg_config(root):
+    path = root / BUILD / "meson-info" / "intro-buildoptions.json"
+    data = json.loads(path.read_text())
+    for option in data:
+        if option.get("name") == "pkg_config_path":
+            value = option.get("value")
+            return [value] if isinstance(value, str) else value
+    return []
+
+
 def check_built():
     for root in (BASE, ROOT):
+        configured = build_pkg_config(root)
+        expected = [str(PKG[root])]
+        if configured != expected:
+            sys.exit(f"{root / BUILD} was configured with pkg_config_path "
+                     f"{configured}, expected {expected}; rebuild it first")
         out = run(["ninja", "-C", root / BUILD, "-n", *[f"core/{t}" for t in TARGETS]])
         if "no work to do" not in out:
             sys.exit(f"{root / BUILD} is stale; run the build step first")
         slot = root / BUILD / SLOT_TARGET
-        if not slot.exists() or slot.stat().st_mtime < SLOT_SOURCE.stat().st_mtime:
+        inputs = [SLOT_SOURCE]
+        eal = root / BUILD / "core" / "libbess_eal.a"
+        if eal.exists():
+            inputs += [eal, root / BUILD / "core" / "libbess_utils.a"]
+        if not slot.exists() or any(slot.stat().st_mtime < p.stat().st_mtime for p in inputs):
             sys.exit(f"{slot} missing or stale; run the build step first")
 
 
