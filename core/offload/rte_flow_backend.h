@@ -33,7 +33,8 @@ namespace bess::offload {
 // port; then with a MARK, a COUNT, a VXLAN match, the transfer attribute, an
 // RSS action, an IPv6 match and a GTP-U match), each ending in QUEUE 0 or else
 // DROP (an RSS action is its own fate; the RSS probe tries a one-queue action
-// and then a queue-less one). A PMD that refuses the sample may
+// on the masked sample and then a queue-less one on a wildcard pattern). A PMD
+// that refuses the sample may
 // accept the application's rule, so the owner does not gate on them; the
 // device's answer at install (or Validate beforehand) decides. `mark_bits` is
 // a lower bound: the widest of 32, 24, 16 and 8 bits whose top bit the PMD
@@ -214,6 +215,11 @@ class RteFlowBackend {
         {RTE_FLOW_ITEM_TYPE_IPV6, &ip6_spec, nullptr, &ip6_mask},
         {RTE_FLOW_ITEM_TYPE_UDP, &udp_spec, nullptr, &udp_mask},
         {RTE_FLOW_ITEM_TYPE_END, nullptr, nullptr, nullptr}};
+    const rte_flow_item rss_wildcard[4] = {
+        {RTE_FLOW_ITEM_TYPE_ETH, nullptr, nullptr, nullptr},
+        {RTE_FLOW_ITEM_TYPE_IPV4, nullptr, nullptr, nullptr},
+        {RTE_FLOW_ITEM_TYPE_UDP, nullptr, nullptr, nullptr},
+        {RTE_FLOW_ITEM_TYPE_END, nullptr, nullptr, nullptr}};
     rte_flow_item_gtp gtp_spec{}, gtp_mask{};
     gtp_spec.hdr.teid = rte_cpu_to_be_32(0x10000000);
     gtp_mask.hdr.teid = RTE_BE32(UINT32_MAX);
@@ -251,7 +257,7 @@ class RteFlowBackend {
     rte_flow_action_rss rss{};
     rss.func = RTE_ETH_HASH_FUNCTION_DEFAULT;
     rss.level = 0;
-    rss.types = RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_UDP;
+    rss.types = RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_NONFRAG_IPV4_UDP;
     rss.key_len = 0;
     rss.key = nullptr;
     const uint16_t rss_queue = 0;
@@ -259,11 +265,12 @@ class RteFlowBackend {
     rss.queue = &rss_queue;
     c.rss_action = TryRss(port, ingress, sample, rss);
     if (!c.rss_action) {
-      // ice and i40e refuse a queue list when a pattern is present; a
-      // queue-less RSS action lets those drivers answer for the pattern.
+      // ice_hash refuses a queue list with a pattern and i40e refuses header
+      // spec/mask fields for RSS; try the queue-less form on a wildcard
+      // ETH/IPV4/UDP pattern.
       rss.queue_num = 0;
       rss.queue = nullptr;
-      c.rss_action = TryRss(port, ingress, sample, rss);
+      c.rss_action = TryRss(port, ingress, rss_wildcard, rss);
     }
     rte_flow_attr transfer{};
     transfer.transfer = 1;
