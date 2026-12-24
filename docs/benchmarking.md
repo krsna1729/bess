@@ -79,18 +79,20 @@ tools/ab_bench.py OLD_BINARY NEW_BINARY --filter 'BM_Lookup' \
 `tools/run_m0_baseline.py` defaults to the historical M0 pair (f4fdab03
 against e035e892). `docs/baselines/m0-baseline.json` stays that record. The
 refresh across D-218 runs the same 6-pair ABBA matrix with `M0_REV_A=ff89bae6`
-(the last commit on DPDK 25.11.3) against the tree on DPDK 26.11, with both
-DPDKs built for x86-64-v3; it writes `docs/baselines/m0-baseline-dpdk2611.json`.
-That run was measured without CPU isolation (`--allow-busy`; the host could
-not create an isolated cgroup), so its metadata marks it provisional; rerun it
-under `omarchy-benchmark --isolate` on a quiet host before treating a ratio as
-a regression decision. The run's metadata records the exact pkg-config paths;
-the sequence was:
+(the last commit on DPDK 25.11.3) against the tree on DPDK 26.11; both DPDK
+installs were built for x86-64-v3 with GCC 16.2.1, and the 26.11 install was
+bootstrapped from the pinned tarball with the three FIB patches. It writes
+`docs/baselines/m0-baseline-dpdk2611.json`. That run was measured without CPU
+isolation (`--allow-busy`; the host could not create an isolated cgroup), so
+its metadata marks it provisional; rerun it under `omarchy-benchmark --isolate`
+on a quiet host before treating a ratio as a regression decision. The run's
+metadata records the exact pkg-config paths; the sequence was:
 
 ```
 export M0_REV_A=ff89bae6084e6fd1faab16ba4fafd03731d3de07 M0_BASE=../base-ff
+python3 tools/bootstrap_dpdk.py --cpu x86-64-v3 --profile bess --jobs 6
 export M0_DPDK_PKGCONFIG_A=<bess-main>/deps/dpdk-25.11.3/install-ci-gcc/lib/pkgconfig
-export M0_DPDK_PKGCONFIG=<26.11-install>/lib/pkgconfig
+export M0_DPDK_PKGCONFIG=deps/dpdk-26.11/install/lib/pkgconfig
 export M0_LOCK=<bess-main>/.scratch/build.lock
 python3 tools/run_m0_baseline.py build --jobs 6
 for group in packet classify state threads; do

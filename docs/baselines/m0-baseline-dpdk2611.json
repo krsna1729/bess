@@ -7,7 +7,7 @@
   },
   "B": {
    "tree": "/home/krsna1729/Projects/bess/build/run/m0-b",
-   "commit": "779f0e9492043d85f63b7f40db5a5da1889fd7e1"
+   "commit": "5e3013c483c758fd9a9a749107a8b2efc401fb2f"
   },
   "identical_sources": {
    "packet_bench": {
@@ -183,7 +183,7 @@
  "groups": {
   "packet": {
    "metadata": {
-    "captured_utc": "2026-12-24T09:56:20Z",
+    "captured_utc": "2026-12-24T10:21:40Z",
     "host_kernel": "7.3.10-6-omarchy",
     "compiler": "g++ (GCC) 16.2.1 20260810",
     "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900H",
@@ -204,7 +204,7 @@
     },
     "dpdk_pkg_config": {
      "A": "/home/krsna1729/Projects/bess/deps/dpdk-25.11.3/install-ci-gcc/lib/pkgconfig",
-     "B": "/home/krsna1729/Projects/bess/build/run/dpdk26-upf/lib/pkgconfig"
+     "B": "/home/krsna1729/Projects/bess/build/run/m0-b/deps/dpdk-26.11/install/lib/pkgconfig"
     },
     "dpdk_version": {
      "A": "25.11.3",
@@ -217,7 +217,7 @@
     "cpu_isolated": false,
     "allow_busy": true,
     "provisional": true,
-    "seconds": 63.7
+    "seconds": 61.8
    },
    "cases": [
     {
@@ -232,10 +232,10 @@
        "bss": 24288
       },
       "B": {
-       "file_bytes": 10978680,
-       "text": 8345895,
+       "file_bytes": 10978744,
+       "text": 8345913,
        "data": 193960,
-       "bss": 25600
+       "bss": 25536
       }
      },
      "rows": [
@@ -244,18 +244,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 20.53157467333883,
-       "B_median": 23.215161617269267,
-       "paired_ratio_median": 1.121424063554644,
-       "paired_ratio_min": 0.8953026942301439,
-       "paired_ratio_max": 1.4051648256864142,
-       "pairs_B_better": 1,
+       "A_median": 20.45448387598592,
+       "B_median": 25.122209747294853,
+       "paired_ratio_median": 1.1677264530753346,
+       "paired_ratio_min": 1.0856336585359025,
+       "paired_ratio_max": 1.3033869378045588,
+       "pairs_B_better": 0,
        "pairs": 6,
-       "verdict": "B worse (+12.1% real_time)",
+       "verdict": "B worse (+16.8% real_time)",
        "counters": {
         "items_per_second": {
-         "A": 49099657.14194313,
-         "B": 43348688.905913584
+         "A": 49143267.10150604,
+         "B": 40071359.96871448
         }
        }
       },
@@ -264,11 +264,11 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 21.054987959941734,
-       "B_median": 21.18698628391654,
-       "paired_ratio_median": 0.9908459014331615,
-       "paired_ratio_min": 0.9219549899003896,
-       "paired_ratio_max": 2.261430106313139,
+       "A_median": 20.91567712106885,
+       "B_median": 21.76330396721292,
+       "paired_ratio_median": 1.0195358985764715,
+       "paired_ratio_min": 0.7015496341875631,
+       "paired_ratio_max": 1.1986225177797325,
        "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
@@ -278,16 +278,16 @@
          "B": 4.0
         },
         "bytes_per_second": {
-         "A": 191217819.42365056,
-         "B": 189752776.66464624
+         "A": 192348005.8926099,
+         "B": 184794634.76537308
         },
         "cursor_copies/read": {
          "A": 1.0,
          "B": 1.0
         },
         "items_per_second": {
-         "A": 47804454.85591264,
-         "B": 47438194.16616156
+         "A": 48087001.47315247,
+         "B": 46198658.69134327
         },
         "segment_transitions/read": {
          "A": 0.0,
@@ -300,12 +300,12 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 21.38551094571877,
-       "B_median": 21.05400869500851,
-       "paired_ratio_median": 0.9522466127970992,
-       "paired_ratio_min": 0.8324646152671138,
-       "paired_ratio_max": 2.2645204054569987,
-       "pairs_B_better": 3,
+       "A_median": 21.609534761914773,
+       "B_median": 21.91828448894524,
+       "paired_ratio_median": 1.021725938153688,
+       "paired_ratio_min": 0.889437664083058,
+       "paired_ratio_max": 1.1007657628600074,
+       "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
@@ -314,16 +314,16 @@
          "B": 4.0
         },
         "bytes_per_second": {
-         "A": 188194245.94636238,
-         "B": 191161714.9611764
+         "A": 186067318.00037426,
+         "B": 183319951.89777675
         },
         "cursor_copies/read": {
          "A": 1.0,
          "B": 1.0
         },
         "items_per_second": {
-         "A": 47048561.486590594,
-         "B": 47790428.7402941
+         "A": 46516829.500093564,
+         "B": 45829987.97444419
         },
         "segment_transitions/read": {
          "A": 0.0,
@@ -336,11 +336,11 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 419.947747988948,
-       "B_median": 398.8620818662646,
-       "paired_ratio_median": 0.9941357575701605,
-       "paired_ratio_min": 0.7498240172931298,
-       "paired_ratio_max": 1.2309591141179075,
+       "A_median": 433.3756025289473,
+       "B_median": 406.71042257686975,
+       "paired_ratio_median": 0.9501542262596231,
+       "paired_ratio_min": 0.8425973917199261,
+       "paired_ratio_max": 1.0153206476611973,
        "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
@@ -350,16 +350,16 @@
          "B": 15.0
         },
         "bytes_per_second": {
-         "A": 287411477.4686046,
-         "B": 302239434.3839065
+         "A": 278179509.07426685,
+         "B": 296724857.0397574
         },
         "fields/read": {
          "A": 4.0,
          "B": 4.0
         },
         "items_per_second": {
-         "A": 76643060.65829456,
-         "B": 80597182.50237507
+         "A": 74181202.41980448,
+         "B": 79126628.5439353
         },
         "segment_transitions/read": {
          "A": 0.0,
@@ -372,12 +372,12 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 458.986101986477,
-       "B_median": 464.57523281820295,
-       "paired_ratio_median": 1.014854716239638,
-       "paired_ratio_min": 0.8201451299537098,
-       "paired_ratio_max": 1.0689498919499238,
-       "pairs_B_better": 2,
+       "A_median": 493.17850884210765,
+       "B_median": 469.1694421290682,
+       "paired_ratio_median": 0.9811022160669671,
+       "paired_ratio_min": 0.8711219826758543,
+       "paired_ratio_max": 1.2553994874338505,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
@@ -386,8 +386,8 @@
          "B": 14.0
         },
         "items_per_second": {
-         "A": 2169991.651053276,
-         "B": 2145570.366898648
+         "A": 2023695.066564151,
+         "B": 2124529.7635122566
         },
         "segments/mutation": {
          "A": 1.0,
@@ -400,12 +400,12 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 415.68029286372723,
-       "B_median": 462.00875996738336,
-       "paired_ratio_median": 1.0016943460051504,
-       "paired_ratio_min": 0.7835226037618035,
-       "paired_ratio_max": 1.359075836218332,
-       "pairs_B_better": 3,
+       "A_median": 465.06473040145545,
+       "B_median": 472.5406390600835,
+       "paired_ratio_median": 1.0601889260712696,
+       "paired_ratio_min": 0.8922175851494173,
+       "paired_ratio_max": 1.1527853708998654,
+       "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
@@ -414,8 +414,8 @@
          "B": 8.0
         },
         "items_per_second": {
-         "A": 2394977.2938249726,
-         "B": 2174282.8157882113
+         "A": 2144052.297746907,
+         "B": 2119398.826601714
         },
         "segments/mutation": {
          "A": 1.0,
@@ -428,22 +428,22 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 411.030475533364,
-       "B_median": 422.009482833516,
-       "paired_ratio_median": 1.0129510009167517,
-       "paired_ratio_min": 0.947598969153872,
-       "paired_ratio_max": 1.2787171185132682,
-       "pairs_B_better": 2,
+       "A_median": 420.7920910768024,
+       "B_median": 476.1980087063808,
+       "paired_ratio_median": 1.104142310243913,
+       "paired_ratio_min": 0.9343684510528604,
+       "paired_ratio_max": 1.2125101188985432,
+       "pairs_B_better": 1,
        "pairs": 6,
-       "verdict": "no clear difference",
+       "verdict": "B worse (+10.4% real_time)",
        "counters": {
         "bytes/mutation": {
          "A": 14.0,
          "B": 14.0
         },
         "items_per_second": {
-         "A": 2421893.433244853,
-         "B": 2355591.900790641
+         "A": 2364491.1740605934,
+         "B": 2090886.1140910473
         },
         "segments/mutation": {
          "A": 1.0,
@@ -456,18 +456,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 0.8544318786022533,
-       "B_median": 0.8979928140890245,
-       "paired_ratio_median": 1.0093008245531943,
-       "paired_ratio_min": 0.976470028825129,
-       "paired_ratio_max": 1.505974263889257,
+       "A_median": 0.8784146956852908,
+       "B_median": 0.923345928510751,
+       "paired_ratio_median": 1.0053815717148016,
+       "paired_ratio_min": 0.9154075228240591,
+       "paired_ratio_max": 1.214035361588008,
        "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 1174168365.1883216,
-         "B": 1118293185.894954
+         "A": 1144121403.7860932,
+         "B": 1087491775.3856595
         },
         "writable": {
          "A": 1.0,
@@ -480,14 +480,14 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 18.265066028444018,
-       "B_median": 19.80281819455429,
-       "paired_ratio_median": 1.0373501532654101,
-       "paired_ratio_min": 0.8249279306730344,
-       "paired_ratio_max": 1.159807118642594,
-       "pairs_B_better": 1,
+       "A_median": 18.97420260796642,
+       "B_median": 18.846417352233964,
+       "paired_ratio_median": 1.013257776040989,
+       "paired_ratio_min": 0.9420801550241475,
+       "paired_ratio_max": 1.120362236533987,
+       "pairs_B_better": 3,
        "pairs": 6,
-       "verdict": "B worse (+3.7% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "allocation/op": {
          "A": 0.0,
@@ -502,8 +502,8 @@
          "B": 0.0
         },
         "items_per_second": {
-         "A": 54998354.2845338,
-         "B": 50684260.16481541
+         "A": 52890845.76120891,
+         "B": 53238550.105565615
         },
         "segments/op": {
          "A": 1.0,
@@ -516,14 +516,14 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 494.2825464751304,
-       "B_median": 489.11052085765266,
-       "paired_ratio_median": 0.9875104224913205,
-       "paired_ratio_min": 0.9034521031517633,
-       "paired_ratio_max": 1.0734266387943754,
-       "pairs_B_better": 3,
+       "A_median": 499.70593019459636,
+       "B_median": 529.4276254352749,
+       "paired_ratio_median": 1.03918584298119,
+       "paired_ratio_min": 0.9319907193210231,
+       "paired_ratio_max": 1.1299931417514009,
+       "pairs_B_better": 1,
        "pairs": 6,
-       "verdict": "no clear difference",
+       "verdict": "B worse (+3.9% real_time)",
        "counters": {
         "allocation/op": {
          "A": 1.0,
@@ -538,8 +538,8 @@
          "B": 1.0
         },
         "items_per_second": {
-         "A": 2035470.3587046885,
-         "B": 2043028.9613095582
+         "A": 2008543.844976216,
+         "B": 1891464.3931553103
         },
         "segments/op": {
          "A": 1.0,
@@ -552,11 +552,11 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 480.08843203700536,
-       "B_median": 444.334804962939,
-       "paired_ratio_median": 0.9967317268450977,
-       "paired_ratio_min": 0.8495921519891608,
-       "paired_ratio_max": 1.0700106979186794,
+       "A_median": 471.18633326452084,
+       "B_median": 459.61879765357514,
+       "paired_ratio_median": 0.9959524864849418,
+       "paired_ratio_min": 0.8301560638802533,
+       "paired_ratio_max": 1.3317168700908277,
        "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
@@ -574,8 +574,8 @@
          "B": 0.0
         },
         "items_per_second": {
-         "A": 2084205.295596426,
-         "B": 2233433.2530450085
+         "A": 2122726.7904311786,
+         "B": 2173640.2350339154
         },
         "segments_freed": {
          "A": 1.0,
@@ -588,14 +588,14 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 497.6420370870794,
-       "B_median": 500.20716533772026,
-       "paired_ratio_median": 1.0237526211566412,
-       "paired_ratio_min": 0.8536676218006501,
-       "paired_ratio_max": 1.0581175113609014,
-       "pairs_B_better": 2,
+       "A_median": 492.4740548798759,
+       "B_median": 468.97703432865757,
+       "paired_ratio_median": 0.9697128953700369,
+       "paired_ratio_min": 0.7036678975584826,
+       "paired_ratio_max": 1.016045485367765,
+       "pairs_B_better": 5,
        "pairs": 6,
-       "verdict": "no clear difference",
+       "verdict": "B better (-3.0% real_time)",
        "counters": {
         "allocations": {
          "A": 0.0,
@@ -610,8 +610,8 @@
          "B": 0.0
         },
         "items_per_second": {
-         "A": 2010537.053840203,
-         "B": 1999175.216066406
+         "A": 2030411.3702357416,
+         "B": 2127306.0448120055
         },
         "segments_freed": {
          "A": 1.0,
@@ -620,7 +620,7 @@
        }
       }
      ],
-     "seconds": 28.3
+     "seconds": 26.9
     },
     {
      "target": "packet_checksum_bench",
@@ -635,7 +635,7 @@
       },
       "B": {
        "file_bytes": 10862424,
-       "text": 8251124,
+       "text": 8251142,
        "data": 193784,
        "bss": 26336
       }
@@ -646,12 +646,12 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 7.069657187321104,
-       "B_median": 6.767105655165421,
-       "paired_ratio_median": 1.008934664209207,
-       "paired_ratio_min": 0.6972375813724061,
-       "paired_ratio_max": 1.0611244067207808,
-       "pairs_B_better": 3,
+       "A_median": 7.232121895924454,
+       "B_median": 7.049597339579295,
+       "paired_ratio_median": 0.9933969859196581,
+       "paired_ratio_min": 0.8870803996359544,
+       "paired_ratio_max": 1.0686842492529045,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
@@ -664,8 +664,8 @@
          "B": 0.0
         },
         "items_per_second": {
-         "A": 142489885.59591997,
-         "B": 148446494.23740977
+         "A": 139073544.19674993,
+         "B": 142521560.7518692
         },
         "packet_bytes": {
          "A": 64.0,
@@ -686,14 +686,14 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 7.036279390288476,
-       "B_median": 6.989598450234853,
-       "paired_ratio_median": 0.9806520737160047,
-       "paired_ratio_min": 0.8090207816206932,
-       "paired_ratio_max": 1.3961444195238888,
-       "pairs_B_better": 3,
+       "A_median": 7.297184909663947,
+       "B_median": 6.737372969903381,
+       "paired_ratio_median": 0.9106885313396138,
+       "paired_ratio_min": 0.8190048297098402,
+       "paired_ratio_max": 1.113441870365236,
+       "pairs_B_better": 5,
        "pairs": 6,
-       "verdict": "no clear difference",
+       "verdict": "B better (-8.9% real_time)",
        "counters": {
         "checksum_intent": {
          "A": 0.0,
@@ -704,8 +704,8 @@
          "B": 0.0
         },
         "items_per_second": {
-         "A": 144247717.83296922,
-         "B": 144102843.99297503
+         "A": 137837208.54315948,
+         "B": 149218214.0132751
         },
         "packet_bytes": {
          "A": 1500.0,
@@ -726,14 +726,14 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 34.35998207833657,
-       "B_median": 31.421033887819263,
-       "paired_ratio_median": 0.9475006790259356,
-       "paired_ratio_min": 0.8099965991302128,
-       "paired_ratio_max": 0.9979370825016869,
-       "pairs_B_better": 6,
+       "A_median": 32.78136830724195,
+       "B_median": 32.18116867127288,
+       "paired_ratio_median": 0.948903113821892,
+       "paired_ratio_min": 0.8940481844024503,
+       "paired_ratio_max": 1.2368540710961635,
+       "pairs_B_better": 4,
        "pairs": 6,
-       "verdict": "B better (-5.2% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "checksum_intent": {
          "A": 0.0,
@@ -744,8 +744,8 @@
          "B": 0.0
         },
         "items_per_second": {
-         "A": 29259491.530472677,
-         "B": 31955793.43121525
+         "A": 30676199.7294478,
+         "B": 31237436.80748418
         },
         "packet_bytes": {
          "A": 64.0,
@@ -766,12 +766,12 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 31.528870339412805,
-       "B_median": 32.60125071905445,
-       "paired_ratio_median": 1.030907145193284,
-       "paired_ratio_min": 0.915294872868598,
-       "paired_ratio_max": 1.1059796381059812,
-       "pairs_B_better": 2,
+       "A_median": 35.03169395576025,
+       "B_median": 33.03236701974164,
+       "paired_ratio_median": 0.9792754528051943,
+       "paired_ratio_min": 0.7800496946158878,
+       "paired_ratio_max": 1.0803440250218328,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
@@ -784,8 +784,8 @@
          "B": 0.0
         },
         "items_per_second": {
-         "A": 31880170.932828624,
-         "B": 30842812.43466367
+         "A": 28702743.266055144,
+         "B": 30419680.078714516
         },
         "packet_bytes": {
          "A": 1500.0,
@@ -806,11 +806,11 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 51.40605510274672,
-       "B_median": 50.984629011373215,
-       "paired_ratio_median": 1.0067690149848134,
-       "paired_ratio_min": 0.9673200633285629,
-       "paired_ratio_max": 1.036795292499792,
+       "A_median": 56.05375059669167,
+       "B_median": 54.33223055970115,
+       "paired_ratio_median": 0.9792096283796303,
+       "paired_ratio_min": 0.7561361507741601,
+       "paired_ratio_max": 1.1632519340426808,
        "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
@@ -824,8 +824,8 @@
          "B": 0.0
         },
         "items_per_second": {
-         "A": 19544453.899668574,
-         "B": 19701226.822411828
+         "A": 17917323.26671308,
+         "B": 18491547.435326297
         },
         "packet_bytes": {
          "A": 1500.0,
@@ -846,7 +846,7 @@
        }
       }
      ],
-     "seconds": 12.7
+     "seconds": 12.4
     },
     {
      "target": "packet_tx_checksum_bench",
@@ -860,10 +860,10 @@
        "bss": 24192
       },
       "B": {
-       "file_bytes": 10827448,
-       "text": 8217752,
+       "file_bytes": 10827512,
+       "text": 8217770,
        "data": 194032,
-       "bss": 26656
+       "bss": 26592
       }
      },
      "rows": [
@@ -872,22 +872,22 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 34.758203477946196,
-       "B_median": 31.98298813775549,
-       "paired_ratio_median": 0.9578294122033346,
-       "paired_ratio_min": 0.7690824381338286,
-       "paired_ratio_max": 1.0721338951557453,
-       "pairs_B_better": 4,
+       "A_median": 32.510256022355556,
+       "B_median": 33.60486714682513,
+       "paired_ratio_median": 1.0124835382710708,
+       "paired_ratio_min": 0.6559420692745053,
+       "paired_ratio_max": 1.4372199790437403,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "bytes_per_second": {
-         "A": 1387789448147.4521,
-         "B": 1508368303350.271
+         "A": 1483886676640.4346,
+         "B": 1436216411575.0708
         },
         "items_per_second": {
-         "A": 925192965.4316349,
-         "B": 1005578868.9001807
+         "A": 989257784.4269564,
+         "B": 957477607.7167138
         }
        }
       },
@@ -896,22 +896,22 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 8744.367427634988,
-       "B_median": 8163.061721864865,
-       "paired_ratio_median": 0.9706769730036675,
-       "paired_ratio_min": 0.906552625673692,
-       "paired_ratio_max": 1.0786771208184724,
+       "A_median": 8914.527408813992,
+       "B_median": 8766.970331548724,
+       "paired_ratio_median": 0.9613097949901733,
+       "paired_ratio_min": 0.7246091731027888,
+       "paired_ratio_max": 1.111922260672328,
        "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "bytes_per_second": {
-         "A": 5517850473.892043,
-         "B": 5909351779.077091
+         "A": 5432707467.712042,
+         "B": 5507396296.527306
         },
         "items_per_second": {
-         "A": 3678566.9825946954,
-         "B": 3939567.852718061
+         "A": 3621804.9784746943,
+         "B": 3671597.531018204
         }
        }
       },
@@ -920,22 +920,22 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 0.677789436827372,
-       "B_median": 0.6629783352088853,
-       "paired_ratio_median": 0.9678903765633535,
-       "paired_ratio_min": 0.7652341902509844,
-       "paired_ratio_max": 1.086892535612693,
+       "A_median": 0.6421709573207732,
+       "B_median": 0.6933223878873689,
+       "paired_ratio_median": 1.0211547865622355,
+       "paired_ratio_min": 0.7825918804546356,
+       "paired_ratio_max": 1.2615111222038426,
        "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "bytes_per_second": {
-         "A": 71179595618380.3,
-         "B": 72855233327625.88
+         "A": 75081012966948.25,
+         "B": 69611704737268.32
         },
         "items_per_second": {
-         "A": 47453063745.58686,
-         "B": 48570155551.75058
+         "A": 50054008644.632164,
+         "B": 46407803158.17888
         }
        }
       },
@@ -944,27 +944,27 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 5.7949327568979045,
-       "B_median": 6.6372707269793425,
-       "paired_ratio_median": 1.1236676870592834,
-       "paired_ratio_min": 0.9137325508166305,
-       "paired_ratio_max": 1.4854227549865906,
-       "pairs_B_better": 1,
+       "A_median": 5.929946323945476,
+       "B_median": 6.579129673377295,
+       "paired_ratio_median": 1.1223378331794227,
+       "paired_ratio_min": 1.0404361835338365,
+       "paired_ratio_max": 1.175238871045172,
+       "pairs_B_better": 0,
        "pairs": 6,
-       "verdict": "B worse (+12.4% real_time)",
+       "verdict": "B worse (+12.2% real_time)",
        "counters": {
         "bytes_per_second": {
-         "A": 8321995585192.316,
-         "B": 7267320223530.401
+         "A": 8132881436983.829,
+         "B": 7337531358547.781
         },
         "items_per_second": {
-         "A": 5547997056.794878,
-         "B": 4844880149.0202675
+         "A": 5421920957.98922,
+         "B": 4891687572.365187
         }
        }
       }
      ],
-     "seconds": 12.5
+     "seconds": 12.3
     },
     {
      "target": "utils_checksum_bench",
@@ -978,10 +978,10 @@
        "bss": 23296
       },
       "B": {
-       "file_bytes": 10849816,
-       "text": 8232388,
+       "file_bytes": 10849880,
+       "text": 8232406,
        "data": 195360,
-       "bss": 26944
+       "bss": 26880
       }
      },
      "rows": [
@@ -990,22 +990,22 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 73.69076631089285,
-       "B_median": 70.57648480885032,
-       "paired_ratio_median": 0.9702169454731264,
-       "paired_ratio_min": 0.748550985355672,
-       "paired_ratio_max": 1.1713094900637324,
-       "pairs_B_better": 4,
+       "A_median": 70.58381713612864,
+       "B_median": 71.26127738603697,
+       "paired_ratio_median": 0.9993749335557413,
+       "paired_ratio_min": 0.8526399881157757,
+       "paired_ratio_max": 1.2004785272310585,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "bytes_per_second": {
-         "A": 13987163823.40651,
-         "B": 14588541605.024565
+         "A": 14587395867.492416,
+         "B": 14459264395.135353
         },
         "items_per_second": {
-         "A": 13659339.67129542,
-         "B": 14246622.661156802
+         "A": 14245503.776848063,
+         "B": 14120375.385874368
         }
        }
       },
@@ -1014,22 +1014,22 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 43.67490239074289,
-       "B_median": 38.96857441224203,
-       "paired_ratio_median": 0.8881565944580839,
-       "paired_ratio_min": 0.6287366708314766,
-       "paired_ratio_max": 1.1867035316110288,
-       "pairs_B_better": 4,
+       "A_median": 40.28344214379978,
+       "B_median": 40.24776481510659,
+       "paired_ratio_median": 1.0081643550612922,
+       "paired_ratio_min": 0.8381008167783898,
+       "paired_ratio_max": 1.1930132103127928,
+       "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "bytes_per_second": {
-         "A": 23673561616.544147,
-         "B": 26618423410.017586
+         "A": 25549900824.620014,
+         "B": 25566065148.40792
         },
         "items_per_second": {
-         "A": 23118712.516156394,
-         "B": 25994554.1113453
+         "A": 24951075.024042983,
+         "B": 24966860.49649211
         }
        }
       },
@@ -1038,18 +1038,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 5.894491216862969,
-       "B_median": 5.774171091315528,
-       "paired_ratio_median": 1.0171602572607648,
-       "paired_ratio_min": 0.7142903968406704,
-       "paired_ratio_max": 1.347660985199318,
+       "A_median": 5.735289583750035,
+       "B_median": 5.80662003429552,
+       "paired_ratio_median": 1.0374880564348588,
+       "paired_ratio_min": 0.7918796852826503,
+       "paired_ratio_max": 1.4605002162208005,
        "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 170689039.19702923,
-         "B": 174230674.24964696
+         "A": 175672086.29768872,
+         "B": 173183572.76311475
         }
        }
       },
@@ -1058,29 +1058,29 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 7.991280933336058,
-       "B_median": 7.944500229121642,
-       "paired_ratio_median": 1.0012729291312623,
-       "paired_ratio_min": 0.822157481545636,
-       "paired_ratio_max": 1.2484953878621512,
-       "pairs_B_better": 3,
+       "A_median": 7.813851594941647,
+       "B_median": 8.31926388261899,
+       "paired_ratio_median": 1.0479298234257,
+       "paired_ratio_min": 1.019230851919051,
+       "paired_ratio_max": 1.08521763954267,
+       "pairs_B_better": 0,
        "pairs": 6,
-       "verdict": "no clear difference",
+       "verdict": "B worse (+4.8% real_time)",
        "counters": {
         "items_per_second": {
-         "A": 125654890.69827086,
-         "B": 126425622.70842329
+         "A": 128534192.38133033,
+         "B": 120815051.7856405
         }
        }
       }
      ],
-     "seconds": 10.1
+     "seconds": 10.2
     }
    ]
   },
   "classify": {
    "metadata": {
-    "captured_utc": "2026-12-24T09:57:25Z",
+    "captured_utc": "2026-12-24T10:22:43Z",
     "host_kernel": "7.3.10-6-omarchy",
     "compiler": "g++ (GCC) 16.2.1 20260810",
     "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900H",
@@ -1101,7 +1101,7 @@
     },
     "dpdk_pkg_config": {
      "A": "/home/krsna1729/Projects/bess/deps/dpdk-25.11.3/install-ci-gcc/lib/pkgconfig",
-     "B": "/home/krsna1729/Projects/bess/build/run/dpdk26-upf/lib/pkgconfig"
+     "B": "/home/krsna1729/Projects/bess/build/run/m0-b/deps/dpdk-26.11/install/lib/pkgconfig"
     },
     "dpdk_version": {
      "A": "25.11.3",
@@ -1114,7 +1114,7 @@
     "cpu_isolated": false,
     "allow_busy": true,
     "provisional": true,
-    "seconds": 81.8
+    "seconds": 82.9
    },
    "cases": [
     {
@@ -1130,7 +1130,7 @@
       },
       "B": {
        "file_bytes": 10872776,
-       "text": 8259144,
+       "text": 8259162,
        "data": 193832,
        "bss": 26208
       }
@@ -1141,18 +1141,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 2.7814834302726075,
-       "B_median": 2.992420256508641,
-       "paired_ratio_median": 1.0419649076777484,
-       "paired_ratio_min": 0.9749873358883288,
-       "paired_ratio_max": 1.1738875553285129,
-       "pairs_B_better": 1,
+       "A_median": 2.7189069834966197,
+       "B_median": 2.992136500515665,
+       "paired_ratio_median": 1.1354143553870126,
+       "paired_ratio_min": 0.856011346089273,
+       "paired_ratio_max": 1.2830311199951066,
+       "pairs_B_better": 2,
        "pairs": 6,
-       "verdict": "B worse (+4.2% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 361216969.93542016,
-         "B": 335798986.9919298
+         "A": 370177154.31391233,
+         "B": 336289389.0217458
         }
        }
       },
@@ -1161,18 +1161,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 27.377981448338375,
-       "B_median": 28.302879304118253,
-       "paired_ratio_median": 1.059159262831018,
-       "paired_ratio_min": 0.8670073664489694,
-       "paired_ratio_max": 1.2971053877369796,
-       "pairs_B_better": 2,
+       "A_median": 27.240139602508584,
+       "B_median": 26.676430739526708,
+       "paired_ratio_median": 0.9895718793623178,
+       "paired_ratio_min": 0.9386699377474448,
+       "paired_ratio_max": 1.058137945336829,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 1175177847.5799413,
-         "B": 1138845635.550969
+         "A": 1181277481.0006518,
+         "B": 1206140773.0088904
         }
        }
       },
@@ -1181,18 +1181,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 2.6704139925732067,
-       "B_median": 2.7810546951335873,
-       "paired_ratio_median": 1.026627329139838,
-       "paired_ratio_min": 0.9537669398594476,
-       "paired_ratio_max": 1.1981044486209957,
-       "pairs_B_better": 1,
+       "A_median": 2.5221389009057207,
+       "B_median": 2.7085632323708797,
+       "paired_ratio_median": 0.9933390084511895,
+       "paired_ratio_min": 0.8555057905467175,
+       "paired_ratio_max": 1.3632681488256908,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 376480662.0630306,
-         "B": 361743858.262234
+         "A": 398723095.6097561,
+         "B": 371457625.5229584
         }
        }
       },
@@ -1201,18 +1201,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 26.583878038663222,
-       "B_median": 27.595398672826796,
-       "paired_ratio_median": 1.0680792632756586,
-       "paired_ratio_min": 0.8508516666741803,
-       "paired_ratio_max": 1.1692109227631713,
-       "pairs_B_better": 2,
+       "A_median": 26.922223881992615,
+       "B_median": 26.29502757500606,
+       "paired_ratio_median": 1.0122767994670883,
+       "paired_ratio_min": 0.7619531553406506,
+       "paired_ratio_max": 1.06887006023245,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 1209745025.030888,
-         "B": 1164972269.2024152
+         "A": 1197002556.979673,
+         "B": 1222428472.3888574
         }
        }
       },
@@ -1221,18 +1221,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 8.731416128378186,
-       "B_median": 8.699951849706112,
-       "paired_ratio_median": 0.9735977978002188,
-       "paired_ratio_min": 0.8212280321974116,
-       "paired_ratio_max": 1.1755099708789152,
-       "pairs_B_better": 4,
+       "A_median": 8.573479940990017,
+       "B_median": 8.39250919242421,
+       "paired_ratio_median": 0.9756599790196986,
+       "paired_ratio_min": 0.8146010694778375,
+       "paired_ratio_max": 1.1069508026881385,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 115121123.48762053,
-         "B": 115633900.57902285
+         "A": 117518936.80408016,
+         "B": 119779903.70426574
         }
        }
       },
@@ -1241,18 +1241,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 334.188427677872,
-       "B_median": 293.2460749218252,
-       "paired_ratio_median": 0.9034491360093005,
-       "paired_ratio_min": 0.7517659031772488,
-       "paired_ratio_max": 0.9760706108429966,
-       "pairs_B_better": 6,
+       "A_median": 315.87799764903923,
+       "B_median": 299.0531693303112,
+       "paired_ratio_median": 0.9456057125176298,
+       "paired_ratio_min": 0.689798549084921,
+       "paired_ratio_max": 1.093497316684654,
+       "pairs_B_better": 4,
        "pairs": 6,
-       "verdict": "B better (-9.7% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 96267355.20724456,
-         "B": 109605718.97289455
+         "A": 101822437.35336575,
+         "B": 107492783.10975151
         }
        }
       },
@@ -1261,18 +1261,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 2.279112664452165,
-       "B_median": 2.335162954432553,
-       "paired_ratio_median": 1.0458357841175678,
-       "paired_ratio_min": 0.8494563730777734,
-       "paired_ratio_max": 1.0969671145630338,
-       "pairs_B_better": 2,
+       "A_median": 2.213830865749355,
+       "B_median": 2.1717577378587607,
+       "paired_ratio_median": 0.9905091992202568,
+       "paired_ratio_min": 0.8994127252994326,
+       "paired_ratio_max": 1.4872643632356295,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 441073657.0522926,
-         "B": 430398017.14710563
+         "A": 454446342.8834132,
+         "B": 463080746.84291947
         }
        }
       },
@@ -1281,18 +1281,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 456.7528687065951,
-       "B_median": 425.1315956277218,
-       "paired_ratio_median": 0.9668708558274368,
-       "paired_ratio_min": 0.8595078343092347,
-       "paired_ratio_max": 1.195640586223014,
-       "pairs_B_better": 4,
+       "A_median": 478.53165385448364,
+       "B_median": 494.28019592616124,
+       "paired_ratio_median": 0.9683796353752832,
+       "paired_ratio_min": 0.7909269624163449,
+       "paired_ratio_max": 1.47002918130342,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 70400915.33439595,
-         "B": 75572959.56232265
+         "A": 67226741.9722949,
+         "B": 65111593.05077837
         }
        }
       },
@@ -1301,18 +1301,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 42.16249684951333,
-       "B_median": 81.16687312944421,
-       "paired_ratio_median": 1.9251611454732744,
-       "paired_ratio_min": 1.5245557377315249,
-       "paired_ratio_max": 2.039307977837688,
-       "pairs_B_better": 0,
+       "A_median": 40.91760098146533,
+       "B_median": 38.81881361090217,
+       "paired_ratio_median": 0.9424681851834049,
+       "paired_ratio_min": 0.8232994644223699,
+       "paired_ratio_max": 1.049013503293547,
+       "pairs_B_better": 5,
        "pairs": 6,
-       "verdict": "B worse (+92.5% real_time)",
+       "verdict": "B better (-5.8% real_time)",
        "counters": {
         "items_per_second": {
-         "A": 23836802.650146082,
-         "B": 12398460.53176264
+         "A": 24577470.210447244,
+         "B": 25879890.8519989
         }
        }
       },
@@ -1321,23 +1321,23 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 868.5551617517324,
-       "B_median": 799.1401426875157,
-       "paired_ratio_median": 0.8982572700631997,
-       "paired_ratio_min": 0.6951012853165937,
-       "paired_ratio_max": 1.0528237443029922,
-       "pairs_B_better": 5,
+       "A_median": 848.6156877813805,
+       "B_median": 803.7411505443129,
+       "paired_ratio_median": 0.8549656928547632,
+       "paired_ratio_min": 0.7829422759986833,
+       "paired_ratio_max": 1.1199470177978217,
+       "pairs_B_better": 4,
        "pairs": 6,
-       "verdict": "B better (-10.2% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 37053680.600430354,
-         "B": 40240795.74205713
+         "A": 37912678.093814835,
+         "B": 40033583.02826306
         }
        }
       }
      ],
-     "seconds": 18.7
+     "seconds": 18.5
     },
     {
      "target": "classifier_typed_bench",
@@ -1352,7 +1352,7 @@
       },
       "B": {
        "file_bytes": 11362104,
-       "text": 8670293,
+       "text": 8670311,
        "data": 193768,
        "bss": 28896
       }
@@ -1363,18 +1363,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 59.78919311409538,
-       "B_median": 59.23896608553818,
-       "paired_ratio_median": 1.0117812184708341,
-       "paired_ratio_min": 0.9414425804471412,
-       "paired_ratio_max": 1.2149641173174976,
-       "pairs_B_better": 3,
+       "A_median": 63.79066142866395,
+       "B_median": 57.278585807704104,
+       "paired_ratio_median": 0.9140951050819984,
+       "paired_ratio_min": 0.7873245340609514,
+       "paired_ratio_max": 1.0277612130451594,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 134604006.53293592,
-         "B": 135717884.62838098
+         "A": 126361640.66240066,
+         "B": 140625107.4277084
         }
        }
       },
@@ -1383,18 +1383,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 54.34658091484724,
-       "B_median": 54.879566286503035,
-       "paired_ratio_median": 1.002605673319319,
-       "paired_ratio_min": 0.9246433351641339,
-       "paired_ratio_max": 1.0786383884023334,
-       "pairs_B_better": 3,
+       "A_median": 54.75487381397295,
+       "B_median": 54.531836455251934,
+       "paired_ratio_median": 0.9718772890998606,
+       "paired_ratio_min": 0.8080864982566635,
+       "paired_ratio_max": 1.0410099391184253,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 147822085.43393722,
-         "B": 146491503.08684438
+         "A": 147046255.66839677,
+         "B": 147544983.10095644
         }
        }
       },
@@ -1403,18 +1403,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 48.92135354699907,
-       "B_median": 45.599763672362656,
-       "paired_ratio_median": 0.9108798873764292,
-       "paired_ratio_min": 0.8441374880090842,
-       "paired_ratio_max": 1.1527174576189387,
-       "pairs_B_better": 5,
+       "A_median": 43.96565662134856,
+       "B_median": 45.30021432859466,
+       "paired_ratio_median": 0.9800788900295965,
+       "paired_ratio_min": 0.8377134365842027,
+       "paired_ratio_max": 1.1670296493669037,
+       "pairs_B_better": 4,
        "pairs": 6,
-       "verdict": "B better (-8.9% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 164526824.20695463,
-         "B": 176261516.65490478
+         "A": 182775855.60929793,
+         "B": 177675562.89814633
         }
        }
       },
@@ -1423,18 +1423,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 43.107557605893675,
-       "B_median": 46.54204876017988,
-       "paired_ratio_median": 1.0762366172893074,
-       "paired_ratio_min": 0.8858113694023848,
-       "paired_ratio_max": 1.340905407566146,
-       "pairs_B_better": 2,
+       "A_median": 40.789576911731714,
+       "B_median": 46.256573795932425,
+       "paired_ratio_median": 1.1130533181038318,
+       "paired_ratio_min": 0.8929403093695434,
+       "paired_ratio_max": 1.320418817101269,
+       "pairs_B_better": 1,
        "pairs": 6,
-       "verdict": "no clear difference",
+       "verdict": "B worse (+11.3% real_time)",
        "counters": {
         "items_per_second": {
-         "A": 186658165.6584037,
-         "B": 173106515.08137405
+         "A": 197108824.16585928,
+         "B": 173981896.95652586
         }
        }
       },
@@ -1443,18 +1443,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 40.352756795483955,
-       "B_median": 39.46006801089828,
-       "paired_ratio_median": 0.9740860870085488,
-       "paired_ratio_min": 0.9005245910978064,
-       "paired_ratio_max": 1.0313463426132723,
-       "pairs_B_better": 5,
+       "A_median": 39.787152124804436,
+       "B_median": 45.21350811191193,
+       "paired_ratio_median": 1.1552024562584884,
+       "paired_ratio_min": 0.8989550368642747,
+       "paired_ratio_max": 1.2309069529980738,
+       "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 199311618.1270606,
-         "B": 203532333.8991307
+         "A": 201935866.3248121,
+         "B": 177881681.73159337
         }
        }
       },
@@ -1463,18 +1463,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 46.0040494590438,
-       "B_median": 50.09250751565645,
-       "paired_ratio_median": 1.0415250976381074,
-       "paired_ratio_min": 0.8840929327105794,
-       "paired_ratio_max": 1.3108715335830967,
-       "pairs_B_better": 2,
+       "A_median": 50.198823943077144,
+       "B_median": 52.223339756921206,
+       "paired_ratio_median": 1.0592205393079028,
+       "paired_ratio_min": 0.8126902675455052,
+       "paired_ratio_max": 1.1947699633125686,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 174706324.13253623,
-         "B": 161314124.65725464
+         "A": 161441962.41277918,
+         "B": 153871130.8162101
         }
        }
       },
@@ -1483,18 +1483,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 41.85304244596615,
-       "B_median": 42.66228456145012,
-       "paired_ratio_median": 0.98217991729913,
-       "paired_ratio_min": 0.8271449892686512,
-       "paired_ratio_max": 1.2359931659441192,
-       "pairs_B_better": 4,
+       "A_median": 40.84466228859118,
+       "B_median": 41.7982358561588,
+       "paired_ratio_median": 1.0137124435636184,
+       "paired_ratio_min": 0.9148652087412827,
+       "paired_ratio_max": 1.1313807345899838,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 192119108.2660163,
-         "B": 188509312.86234826
+         "A": 197189258.89411455,
+         "B": 192232292.0216009
         }
        }
       },
@@ -1503,18 +1503,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 46.79503438774453,
-       "B_median": 48.7166944853855,
-       "paired_ratio_median": 1.0328392153724422,
-       "paired_ratio_min": 0.7355986150477163,
-       "paired_ratio_max": 1.2731289030962043,
+       "A_median": 48.70318943404101,
+       "B_median": 46.00350340667751,
+       "paired_ratio_median": 0.9688568761985252,
+       "paired_ratio_min": 0.8568667399003925,
+       "paired_ratio_max": 1.1386753670001342,
        "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 171748769.8860371,
-         "B": 165356262.05758616
+         "A": 165098491.87235162,
+         "B": 174816170.7775609
         }
        }
       },
@@ -1523,18 +1523,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 44.13404307716846,
-       "B_median": 44.46841758892932,
-       "paired_ratio_median": 1.0488090196903612,
-       "paired_ratio_min": 0.8622137228316655,
-       "paired_ratio_max": 1.2084626416886766,
-       "pairs_B_better": 2,
+       "A_median": 44.49037020313327,
+       "B_median": 42.70663321771718,
+       "paired_ratio_median": 0.9769206293773731,
+       "paired_ratio_min": 0.8362258904361666,
+       "paired_ratio_max": 1.1914865111055077,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 182308827.00368845,
-         "B": 180697321.9305506
+         "A": 180762052.66467315,
+         "B": 188337633.0959651
         }
        }
       },
@@ -1543,18 +1543,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 44.520098565930525,
-       "B_median": 46.76930309141825,
-       "paired_ratio_median": 1.0253625222596705,
-       "paired_ratio_min": 0.9001908167689567,
-       "paired_ratio_max": 1.3197482027781486,
-       "pairs_B_better": 2,
+       "A_median": 50.526690125885786,
+       "B_median": 44.178975214155386,
+       "paired_ratio_median": 0.8511957343356829,
+       "paired_ratio_min": 0.7835025599466985,
+       "paired_ratio_max": 1.1020530862418452,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 180519022.27827984,
-         "B": 171947319.3123813
+         "A": 159162557.9321312,
+         "B": 181824744.39658672
         }
        }
       },
@@ -1563,18 +1563,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 45.17303720215808,
-       "B_median": 44.72085076132122,
-       "paired_ratio_median": 1.041175624665099,
-       "paired_ratio_min": 0.8957439624473136,
-       "paired_ratio_max": 1.2733713530955333,
+       "A_median": 47.636424172838815,
+       "B_median": 49.34063248917647,
+       "paired_ratio_median": 1.0415318871941985,
+       "paired_ratio_min": 0.8629557617495915,
+       "paired_ratio_max": 1.1890663150422975,
        "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 177770977.78800142,
-         "B": 179729625.11527014
+         "A": 168720542.47784692,
+         "B": 163531375.5410431
         }
        }
       },
@@ -1583,23 +1583,23 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 43.659746650816594,
-       "B_median": 39.93057373182062,
-       "paired_ratio_median": 0.937621837723957,
-       "paired_ratio_min": 0.7721613591746679,
-       "paired_ratio_max": 1.0892266558815697,
-       "pairs_B_better": 3,
+       "A_median": 40.32006213066327,
+       "B_median": 39.87258501648685,
+       "paired_ratio_median": 0.9559537289296287,
+       "paired_ratio_min": 0.7978675074450456,
+       "paired_ratio_max": 1.6491447347034054,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 184398577.55476385,
-         "B": 201251011.37634617
+         "A": 199494807.9556979,
+         "B": 201653588.6350741
         }
        }
       }
      ],
-     "seconds": 19.9
+     "seconds": 20.8
     },
     {
      "target": "classifier_masked_bench",
@@ -1613,10 +1613,10 @@
        "bss": 25568
       },
       "B": {
-       "file_bytes": 11344456,
-       "text": 8657968,
+       "file_bytes": 11344520,
+       "text": 8657986,
        "data": 193768,
-       "bss": 28960
+       "bss": 28896
       }
      },
      "rows": [
@@ -1625,11 +1625,11 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 629.2755250251503,
-       "B_median": 594.8757332497481,
-       "paired_ratio_median": 0.97213549150774,
-       "paired_ratio_min": 0.7315396068119318,
-       "paired_ratio_max": 1.2066578240369437,
+       "A_median": 601.4574180110176,
+       "B_median": 582.637061277952,
+       "paired_ratio_median": 0.9864621044918603,
+       "paired_ratio_min": 0.8229222411705966,
+       "paired_ratio_max": 1.2915656810250205,
        "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
@@ -1639,8 +1639,8 @@
          "B": 1.0
         },
         "items_per_second": {
-         "A": 12771694.371967074,
-         "B": 13507661.968368497
+         "A": 13365168.066295266,
+         "B": 13795761.298920956
         }
        }
       },
@@ -1649,22 +1649,22 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 252.08135235160805,
-       "B_median": 241.78411406732812,
-       "paired_ratio_median": 0.9528474729416863,
-       "paired_ratio_min": 0.8744414721621337,
-       "paired_ratio_max": 0.9997155862167599,
-       "pairs_B_better": 6,
+       "A_median": 234.0486167721744,
+       "B_median": 260.60152048991625,
+       "paired_ratio_median": 1.078924218187205,
+       "paired_ratio_min": 0.9701695803398919,
+       "paired_ratio_max": 1.1723478575260227,
+       "pairs_B_better": 1,
        "pairs": 6,
-       "verdict": "B better (-4.7% real_time)",
+       "verdict": "B worse (+7.9% real_time)",
        "counters": {
         "avg_tuple_matches": {
          "A": 1.0,
          "B": 1.0
         },
         "items_per_second": {
-         "A": 31881071.93809483,
-         "B": 33206797.650842592
+         "A": 34374439.575176105,
+         "B": 30856367.209152997
         },
         "tuples": {
          "A": 4.0,
@@ -1673,7 +1673,7 @@
        }
       }
      ],
-     "seconds": 18.8
+     "seconds": 18.9
     },
     {
      "target": "classifier_range_backend_bench",
@@ -1688,7 +1688,7 @@
       },
       "B": {
        "file_bytes": 10875824,
-       "text": 8264924,
+       "text": 8264942,
        "data": 193776,
        "bss": 28704
       }
@@ -1699,18 +1699,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 52.32571949818521,
-       "B_median": 48.797902661547774,
-       "paired_ratio_median": 1.0238651665751948,
-       "paired_ratio_min": 0.6071365187368433,
-       "paired_ratio_max": 1.319496376148828,
-       "pairs_B_better": 3,
+       "A_median": 42.017592723426176,
+       "B_median": 46.355878490973964,
+       "paired_ratio_median": 1.1211197075449455,
+       "paired_ratio_min": 0.771800577447115,
+       "paired_ratio_max": 1.659291518900495,
+       "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 153858622.8661024,
-         "B": 165773976.51529902
+         "A": 191279348.25261647,
+         "B": 174001893.35366023
         }
        }
       },
@@ -1719,23 +1719,23 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 856.7858621388209,
-       "B_median": 871.7306718263226,
-       "paired_ratio_median": 1.123640907689055,
-       "paired_ratio_min": 0.8363520118117089,
-       "paired_ratio_max": 1.4045405165023845,
-       "pairs_B_better": 2,
+       "A_median": 782.9372341618373,
+       "B_median": 758.2062469643973,
+       "paired_ratio_median": 0.9796111912773646,
+       "paired_ratio_min": 0.9404381710058909,
+       "paired_ratio_max": 1.0464377370688598,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 9377783.748042967,
-         "B": 9228877.998480026
+         "A": 10271948.193447486,
+         "B": 10597019.110063985
         }
        }
       }
      ],
-     "seconds": 8.0
+     "seconds": 8.3
     },
     {
      "target": "modules_exact_match_bench",
@@ -1749,10 +1749,10 @@
        "bss": 23424
       },
       "B": {
-       "file_bytes": 10991728,
-       "text": 8369183,
+       "file_bytes": 10991792,
+       "text": 8369201,
        "data": 193776,
-       "bss": 26816
+       "bss": 26752
       }
      },
      "rows": [
@@ -1761,18 +1761,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 132.1538930157633,
-       "B_median": 115.88842996382621,
-       "paired_ratio_median": 0.928205812379022,
-       "paired_ratio_min": 0.642674188942941,
-       "paired_ratio_max": 1.1609199808519284,
-       "pairs_B_better": 4,
+       "A_median": 114.06317904507645,
+       "B_median": 132.3743060874824,
+       "paired_ratio_median": 1.166669290739291,
+       "paired_ratio_min": 0.8276288434855277,
+       "paired_ratio_max": 1.4620788773625393,
+       "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 60957463.91231339,
-         "B": 69451779.18797699
+         "A": 70671831.38748541,
+         "B": 60967014.14005263
         }
        }
       },
@@ -1781,18 +1781,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 57.910313198409,
-       "B_median": 52.51125176741958,
-       "paired_ratio_median": 0.9359057649964775,
-       "paired_ratio_min": 0.8587738499197889,
-       "paired_ratio_max": 1.0939059394657082,
-       "pairs_B_better": 4,
+       "A_median": 57.823274645539776,
+       "B_median": 61.438379985242506,
+       "paired_ratio_median": 1.0786102873508585,
+       "paired_ratio_min": 0.7698522544046362,
+       "paired_ratio_max": 1.3332475583513077,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 139004725.85950738,
-         "B": 153050526.2689677
+         "A": 139078841.82891625,
+         "B": 131838204.97109362
         }
        }
       }
@@ -1811,10 +1811,10 @@
        "bss": 24288
       },
       "B": {
-       "file_bytes": 11075024,
-       "text": 8429814,
+       "file_bytes": 11075088,
+       "text": 8429832,
        "data": 193768,
-       "bss": 27680
+       "bss": 27616
       }
      },
      "rows": [
@@ -1823,35 +1823,11 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 458.41748260792184,
-       "B_median": 501.9562333855828,
-       "paired_ratio_median": 1.1060236699832462,
-       "paired_ratio_min": 0.7429212703769313,
-       "paired_ratio_max": 1.340499677143164,
-       "pairs_B_better": 2,
-       "pairs": 6,
-       "verdict": "no clear difference",
-       "counters": {
-        "avg_tuple_matches": {
-         "A": 1.0,
-         "B": 1.0
-        },
-        "items_per_second": {
-         "A": 17534440.251642782,
-         "B": 16028194.554390796
-        }
-       }
-      },
-      {
-       "name": "BM_Wm_Module/4/8/0/0",
-       "metric": "real_time",
-       "higher_is_better": false,
-       "unit": "ns",
-       "A_median": 292.35413162895395,
-       "B_median": 301.15988732794835,
-       "paired_ratio_median": 0.9883146296645838,
-       "paired_ratio_min": 0.8331758364921336,
-       "paired_ratio_max": 1.1549249563878876,
+       "A_median": 556.9610194035419,
+       "B_median": 565.0352021564643,
+       "paired_ratio_median": 1.0084322844482712,
+       "paired_ratio_min": 0.6985357995201534,
+       "paired_ratio_max": 1.2938259616396321,
        "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
@@ -1861,8 +1837,32 @@
          "B": 1.0
         },
         "items_per_second": {
-         "A": 27537849.27427006,
-         "B": 26770632.219657
+         "A": 14456753.078474924,
+         "B": 14236285.873042561
+        }
+       }
+      },
+      {
+       "name": "BM_Wm_Module/4/8/0/0",
+       "metric": "real_time",
+       "higher_is_better": false,
+       "unit": "ns",
+       "A_median": 290.02740318219986,
+       "B_median": 282.7600560884984,
+       "paired_ratio_median": 0.956596148512109,
+       "paired_ratio_min": 0.7997437814735088,
+       "paired_ratio_max": 1.3642822524571907,
+       "pairs_B_better": 4,
+       "pairs": 6,
+       "verdict": "no clear difference",
+       "counters": {
+        "avg_tuple_matches": {
+         "A": 1.0,
+         "B": 1.0
+        },
+        "items_per_second": {
+         "A": 27770306.25096136,
+         "B": 28541377.99681224
         },
         "tuples": {
          "A": 4.0,
@@ -1871,13 +1871,13 @@
        }
       }
      ],
-     "seconds": 8.3
+     "seconds": 8.4
     }
    ]
   },
   "state": {
    "metadata": {
-    "captured_utc": "2026-12-24T09:58:48Z",
+    "captured_utc": "2026-12-24T10:24:07Z",
     "host_kernel": "7.3.10-6-omarchy",
     "compiler": "g++ (GCC) 16.2.1 20260810",
     "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900H",
@@ -1898,7 +1898,7 @@
     },
     "dpdk_pkg_config": {
      "A": "/home/krsna1729/Projects/bess/deps/dpdk-25.11.3/install-ci-gcc/lib/pkgconfig",
-     "B": "/home/krsna1729/Projects/bess/build/run/dpdk26-upf/lib/pkgconfig"
+     "B": "/home/krsna1729/Projects/bess/build/run/m0-b/deps/dpdk-26.11/install/lib/pkgconfig"
     },
     "dpdk_version": {
      "A": "25.11.3",
@@ -1911,7 +1911,7 @@
     "cpu_isolated": false,
     "allow_busy": true,
     "provisional": true,
-    "seconds": 195.8
+    "seconds": 190.1
    },
    "cases": [
     {
@@ -1927,7 +1927,7 @@
       },
       "B": {
        "file_bytes": 10833336,
-       "text": 8224401,
+       "text": 8224419,
        "data": 193792,
        "bss": 28576
       }
@@ -1938,18 +1938,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 18.04684678082603,
-       "B_median": 16.36450005541776,
-       "paired_ratio_median": 0.8945546726756721,
-       "paired_ratio_min": 0.7506873249784718,
-       "paired_ratio_max": 1.1813087931597273,
-       "pairs_B_better": 4,
+       "A_median": 16.661282592889123,
+       "B_median": 17.46137002293491,
+       "paired_ratio_median": 1.0311454870493233,
+       "paired_ratio_min": 0.9423689680373322,
+       "paired_ratio_max": 1.5047084108636595,
+       "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 55722860.995200254,
-         "B": 61394176.78757616
+         "A": 60396043.16721296,
+         "B": 57581754.5376078
         }
        }
       },
@@ -1958,18 +1958,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 28.340247652753646,
-       "B_median": 29.865197537883287,
-       "paired_ratio_median": 1.0387731711734491,
-       "paired_ratio_min": 0.8192890212211775,
-       "paired_ratio_max": 1.0961875344205962,
-       "pairs_B_better": 2,
+       "A_median": 27.428731031663155,
+       "B_median": 27.044551848115887,
+       "paired_ratio_median": 0.9761990072180905,
+       "paired_ratio_min": 0.939377887490413,
+       "paired_ratio_max": 1.0044371582782579,
+       "pairs_B_better": 5,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 35477410.58595448,
-         "B": 33691887.62627344
+         "A": 36630366.78921525,
+         "B": 37166666.51358095
         }
        }
       },
@@ -1978,18 +1978,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 592.6900310210258,
-       "B_median": 569.2138859093972,
-       "paired_ratio_median": 0.9607433881428435,
-       "paired_ratio_min": 0.7643423731626253,
-       "paired_ratio_max": 1.2304630108245274,
-       "pairs_B_better": 4,
+       "A_median": 556.3129769760055,
+       "B_median": 598.4398292103756,
+       "paired_ratio_median": 1.0183324914266692,
+       "paired_ratio_min": 0.9397029132617797,
+       "paired_ratio_max": 1.1279675291363476,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 54262748.018383175,
-         "B": 56559310.659235194
+         "A": 57781432.19259724,
+         "B": 53744073.03935541
         },
         "state_bytes": {
          "A": 65536.0,
@@ -2002,18 +2002,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 1029.0504412374157,
-       "B_median": 1128.169380585986,
-       "paired_ratio_median": 1.0780554953950006,
-       "paired_ratio_min": 0.684205982012907,
-       "paired_ratio_max": 1.3095436617002238,
+       "A_median": 1048.445189014371,
+       "B_median": 1167.4825761234893,
+       "paired_ratio_median": 1.0867758346527683,
+       "paired_ratio_min": 0.9337101392845518,
+       "paired_ratio_max": 1.1841093959937612,
        "pairs_B_better": 1,
        "pairs": 6,
-       "verdict": "B worse (+7.8% real_time)",
+       "verdict": "B worse (+8.7% real_time)",
        "counters": {
         "items_per_second": {
-         "A": 31259509.02304343,
-         "B": 28524328.059816528
+         "A": 30691459.515282907,
+         "B": 27573901.915178344
         },
         "state_bytes": {
          "A": 65536.0,
@@ -2022,7 +2022,7 @@
        }
       }
      ],
-     "seconds": 12.1
+     "seconds": 11.9
     },
     {
      "target": "stats_bench",
@@ -2036,10 +2036,10 @@
        "bss": 24352
       },
       "B": {
-       "file_bytes": 10820432,
-       "text": 8213119,
+       "file_bytes": 10820496,
+       "text": 8213137,
        "data": 193784,
-       "bss": 27808
+       "bss": 27744
       }
      },
      "rows": [
@@ -2048,18 +2048,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 1.1382864955039222,
-       "B_median": 1.4015928485736098,
-       "paired_ratio_median": 1.1584619207977016,
-       "paired_ratio_min": 1.0531248198029357,
-       "paired_ratio_max": 1.2787185018209428,
-       "pairs_B_better": 0,
+       "A_median": 1.216527687347193,
+       "B_median": 1.4002858630217823,
+       "paired_ratio_median": 1.1213482419477587,
+       "paired_ratio_min": 0.8287183772576927,
+       "paired_ratio_max": 1.4087185381556082,
+       "pairs_B_better": 3,
        "pairs": 6,
-       "verdict": "B worse (+15.8% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 882232089.6385531,
-         "B": 718417756.8165877
+         "A": 826489669.96684,
+         "B": 721789816.2798321
         }
        }
       },
@@ -2068,18 +2068,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 2.4827971977782344,
-       "B_median": 2.354770643742543,
-       "paired_ratio_median": 0.9760116163550958,
-       "paired_ratio_min": 0.8634387036183818,
-       "paired_ratio_max": 1.3913367648838462,
+       "A_median": 2.438878496421679,
+       "B_median": 2.3198214551097482,
+       "paired_ratio_median": 0.9610972456512599,
+       "paired_ratio_min": 0.7563705204289145,
+       "paired_ratio_max": 1.051697503247292,
        "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 405113266.3667785,
-         "B": 427250530.308692
+         "A": 411769979.9827291,
+         "B": 433172027.74263144
         }
        }
       },
@@ -2088,14 +2088,14 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 865.5781267553438,
-       "B_median": 792.4770082426037,
-       "paired_ratio_median": 0.9201600335278171,
-       "paired_ratio_min": 0.8428327330345009,
-       "paired_ratio_max": 1.3001296136931675,
-       "pairs_B_better": 5,
+       "A_median": 953.5203620243738,
+       "B_median": 835.5443919081599,
+       "paired_ratio_median": 0.9147419712898613,
+       "paired_ratio_min": 0.7848534927896412,
+       "paired_ratio_max": 0.9935966893318123,
+       "pairs_B_better": 6,
        "pairs": 6,
-       "verdict": "B better (-8.0% real_time)",
+       "verdict": "B better (-8.5% real_time)",
        "counters": {
         "storage_bytes": {
          "A": 5632.0,
@@ -2104,7 +2104,7 @@
        }
       }
      ],
-     "seconds": 11.0
+     "seconds": 10.9
     },
     {
      "target": "fib_bench",
@@ -2118,10 +2118,10 @@
        "bss": 24288
       },
       "B": {
-       "file_bytes": 10846544,
-       "text": 8237184,
+       "file_bytes": 10846608,
+       "text": 8237202,
        "data": 193792,
-       "bss": 27872
+       "bss": 27808
       }
      },
      "rows": [
@@ -2130,30 +2130,30 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 853577.4304192379,
-       "B_median": 1001413.281824434,
-       "paired_ratio_median": 1.176370021069121,
-       "paired_ratio_min": 1.093817777285432,
-       "paired_ratio_max": 1.2124470833696575,
-       "pairs_B_better": 0,
+       "A_median": 888558.8818209997,
+       "B_median": 798018.578652933,
+       "paired_ratio_median": 0.8946090404312672,
+       "paired_ratio_min": 0.7926933957418356,
+       "paired_ratio_max": 1.1721884062762857,
+       "pairs_B_better": 5,
        "pairs": 6,
-       "verdict": "B worse (+17.6% real_time)",
+       "verdict": "B better (-10.5% real_time)",
        "counters": {
         "build_ns_route": {
-         "A": 2195.5810546875,
-         "B": 1817.359375
+         "A": 2025.8603515625,
+         "B": 1747.1240234375
         },
         "bytes_route": {
          "A": 98321.0,
          "B": 98321.0
         },
         "cpu_ns_pkt": {
-         "A": 12.924507503720907,
-         "B": 15.163459782741551
+         "A": 13.466489713154143,
+         "B": 12.08831858476314
         },
         "items_per_second": {
-         "A": 77400494.56825124,
-         "B": 65955350.04179945
+         "A": 74284272.8567604,
+         "B": 82739977.67312065
         }
        }
       },
@@ -2162,35 +2162,35 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 693200.1459665,
-       "B_median": 644854.0570138567,
-       "paired_ratio_median": 0.9339037459726836,
-       "paired_ratio_min": 0.849129479127274,
-       "paired_ratio_max": 1.1683908687182192,
-       "pairs_B_better": 5,
+       "A_median": 728006.6002593285,
+       "B_median": 720208.4097541531,
+       "paired_ratio_median": 1.0054831143802618,
+       "paired_ratio_min": 0.8633308105558558,
+       "paired_ratio_max": 1.1262312864717927,
+       "pairs_B_better": 3,
        "pairs": 6,
-       "verdict": "B better (-6.6% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "build_ns_route": {
-         "A": 996.8056640625,
-         "B": 952.52197265625
+         "A": 1085.36962890625,
+         "B": 1071.03857421875
         },
         "bytes_route": {
          "A": 99156.25,
          "B": 100680.125
         },
         "cpu_ns_pkt": {
-         "A": 10.520985595213794,
-         "B": 9.772641717341909
+         "A": 11.039894872956092,
+         "B": 10.915601269610516
         },
         "items_per_second": {
-         "A": 95086695.10373014,
-         "B": 102352758.43873765
+         "A": 90590943.31568004,
+         "B": 91698715.77962309
         }
        }
       }
      ],
-     "seconds": 10.0
+     "seconds": 9.5
     },
     {
      "target": "route_bench",
@@ -2205,7 +2205,7 @@
       },
       "B": {
        "file_bytes": 10876240,
-       "text": 8262815,
+       "text": 8262833,
        "data": 193912,
        "bss": 26752
       }
@@ -2216,18 +2216,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 501.0999199884062,
-       "B_median": 510.00503221153133,
-       "paired_ratio_median": 0.9925108413520015,
-       "paired_ratio_min": 0.9459433808677312,
-       "paired_ratio_max": 1.161717829107645,
-       "pairs_B_better": 4,
+       "A_median": 483.65672674596624,
+       "B_median": 522.2033977269064,
+       "paired_ratio_median": 1.1101096960824886,
+       "paired_ratio_min": 0.8321369278077747,
+       "paired_ratio_max": 1.2373168498663516,
+       "pairs_B_better": 1,
        "pairs": 6,
-       "verdict": "no clear difference",
+       "verdict": "B worse (+11.0% real_time)",
        "counters": {
         "items_per_second": {
-         "A": 64354096.20006741,
-         "B": 63268251.38564481
+         "A": 66732143.159057334,
+         "B": 61878952.335529484
         }
        }
       },
@@ -2236,18 +2236,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 709.4837079984525,
-       "B_median": 732.4701932934414,
-       "paired_ratio_median": 1.0756549720525308,
-       "paired_ratio_min": 0.7873149706212791,
-       "paired_ratio_max": 1.2065926034195649,
-       "pairs_B_better": 2,
+       "A_median": 708.3010488951693,
+       "B_median": 683.4262937128824,
+       "paired_ratio_median": 0.9770190993247874,
+       "paired_ratio_min": 0.872678729423786,
+       "paired_ratio_max": 1.38978031206993,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 45489822.037063405,
-         "B": 44032002.98450585
+         "A": 45547030.66603101,
+         "B": 47168099.78821808
         }
        }
       },
@@ -2256,18 +2256,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 758.4491569687173,
-       "B_median": 741.9343021115656,
-       "paired_ratio_median": 0.9466918308639923,
-       "paired_ratio_min": 0.8573889777733696,
-       "paired_ratio_max": 1.0227989372835913,
-       "pairs_B_better": 4,
+       "A_median": 742.7465096603637,
+       "B_median": 732.0076846898398,
+       "paired_ratio_median": 0.9855684969866947,
+       "paired_ratio_min": 0.9458370188706642,
+       "paired_ratio_max": 1.064804036307066,
+       "pairs_B_better": 5,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 42546431.40096108,
-         "B": 43473805.069017395
+         "A": 43422637.25903663,
+         "B": 44060462.27753621
         }
        }
       },
@@ -2276,18 +2276,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 1665.4081694321228,
-       "B_median": 1764.3275355927317,
-       "paired_ratio_median": 1.059605855738087,
-       "paired_ratio_min": 0.6689990139521024,
-       "paired_ratio_max": 1.1115080870702623,
-       "pairs_B_better": 1,
+       "A_median": 1614.9202115830276,
+       "B_median": 1592.5036499127614,
+       "paired_ratio_median": 1.000317185988284,
+       "paired_ratio_min": 0.9029070968184143,
+       "paired_ratio_max": 1.1090422744633754,
+       "pairs_B_better": 3,
        "pairs": 6,
-       "verdict": "B worse (+6.0% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 1206013.8651701328,
-         "B": 1138501.1771173468
+         "A": 1243169.674828461,
+         "B": 1261667.106514213
         }
        }
       },
@@ -2296,23 +2296,23 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "us",
-       "A_median": 0.35406142634205506,
-       "B_median": 0.33567771646310035,
-       "paired_ratio_median": 0.9643350481915675,
-       "paired_ratio_min": 0.7343620317961472,
-       "paired_ratio_max": 1.0114710149596606,
-       "pairs_B_better": 4,
+       "A_median": 0.34522168457310165,
+       "B_median": 0.3472353315695343,
+       "paired_ratio_median": 1.0314340393016086,
+       "paired_ratio_min": 0.9431956927409436,
+       "paired_ratio_max": 1.181833597527434,
+       "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 2834357.103095626,
-         "B": 2988636.3008991713
+         "A": 2906871.7579234377,
+         "B": 2891378.5495949415
         }
        }
       }
      ],
-     "seconds": 108.9
+     "seconds": 104.9
     },
     {
      "target": "rcu_bench",
@@ -2327,7 +2327,7 @@
       },
       "B": {
        "file_bytes": 10803448,
-       "text": 8198328,
+       "text": 8198346,
        "data": 193744,
        "bss": 25728
       }
@@ -2338,14 +2338,14 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 220.34003487452276,
-       "B_median": 223.59178676736212,
-       "paired_ratio_median": 1.0082641493316915,
-       "paired_ratio_min": 0.694553989043728,
-       "paired_ratio_max": 1.0997501370574623,
-       "pairs_B_better": 3,
+       "A_median": 210.6159679503251,
+       "B_median": 220.2965977256075,
+       "paired_ratio_median": 1.053635073724551,
+       "paired_ratio_min": 0.9913904368528331,
+       "paired_ratio_max": 1.113768708271686,
+       "pairs_B_better": 1,
        "pairs": 6,
-       "verdict": "no clear difference",
+       "verdict": "B worse (+5.4% real_time)",
        "counters": {}
       },
       {
@@ -2353,11 +2353,11 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 157.8384965829747,
-       "B_median": 153.416792632035,
-       "paired_ratio_median": 0.9578356768589245,
-       "paired_ratio_min": 0.6314697877093909,
-       "paired_ratio_max": 1.0936730713643152,
+       "A_median": 157.88363605429683,
+       "B_median": 144.0608753877418,
+       "paired_ratio_median": 0.9227495249057013,
+       "paired_ratio_min": 0.7397137822069272,
+       "paired_ratio_max": 1.0816320365255376,
        "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
@@ -2368,18 +2368,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 47.91119497268697,
-       "B_median": 48.14234193888858,
-       "paired_ratio_median": 1.0103974415115737,
-       "paired_ratio_min": 0.8079081478235068,
-       "paired_ratio_max": 1.1178587084940999,
-       "pairs_B_better": 2,
+       "A_median": 43.98015756586569,
+       "B_median": 47.528870019333596,
+       "paired_ratio_median": 1.0745859627207093,
+       "paired_ratio_min": 0.9160801194961401,
+       "paired_ratio_max": 1.4037389461885112,
+       "pairs_B_better": 1,
        "pairs": 6,
-       "verdict": "no clear difference",
+       "verdict": "B worse (+7.5% real_time)",
        "counters": {}
       }
      ],
-     "seconds": 9.5
+     "seconds": 9.7
     },
     {
      "target": "object_table_bench",
@@ -2394,7 +2394,7 @@
       },
       "B": {
        "file_bytes": 11038952,
-       "text": 8399257,
+       "text": 8399275,
        "data": 193752,
        "bss": 25504
       }
@@ -2405,12 +2405,12 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 15.797239145326138,
-       "B_median": 15.959985875084097,
-       "paired_ratio_median": 1.0931624881066855,
-       "paired_ratio_min": 0.9404536162253642,
-       "paired_ratio_max": 1.3187444546048674,
-       "pairs_B_better": 2,
+       "A_median": 15.868468900442313,
+       "B_median": 14.691784804471995,
+       "paired_ratio_median": 0.9085788447446744,
+       "paired_ratio_min": 0.8690962879559945,
+       "paired_ratio_max": 1.413640696081515,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
@@ -2419,8 +2419,8 @@
          "B": 64.0
         },
         "items_per_second": {
-         "A": 509063490.98556614,
-         "B": 504154021.66052365
+         "A": 507426977.41675365,
+         "B": 547324554.8702643
         },
         "storage_bytes": {
          "A": 696388.0,
@@ -2437,22 +2437,22 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 12887.25797153317,
-       "B_median": 13739.43206272089,
-       "paired_ratio_median": 1.0757502047601677,
-       "paired_ratio_min": 0.9268684020172155,
-       "paired_ratio_max": 1.181090786680162,
-       "pairs_B_better": 1,
+       "A_median": 13228.32907709516,
+       "B_median": 13451.66049224864,
+       "paired_ratio_median": 0.9678217214086301,
+       "paired_ratio_min": 0.9062950467983921,
+       "paired_ratio_max": 1.1578439430390983,
+       "pairs_B_better": 3,
        "pairs": 6,
-       "verdict": "B worse (+7.6% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "batch": {
          "A": 32.0,
          "B": 32.0
         },
         "items_per_second": {
-         "A": 319514765.77384746,
-         "B": 300035614.13820493
+         "A": 311257951.66562325,
+         "B": 306054785.5043915
         }
        }
       },
@@ -2461,11 +2461,11 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 318914.0531589283,
-       "B_median": 331448.6357302421,
-       "paired_ratio_median": 1.0639647115749615,
-       "paired_ratio_min": 0.9009317263940287,
-       "paired_ratio_max": 1.1578689680770935,
+       "A_median": 294111.00669245166,
+       "B_median": 299843.36110605346,
+       "paired_ratio_median": 1.0140785087872537,
+       "paired_ratio_min": 0.942118154276656,
+       "paired_ratio_max": 1.1286003009918446,
        "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
@@ -2475,8 +2475,8 @@
          "B": 64.0
         },
         "items_per_second": {
-         "A": 32319934.992039256,
-         "B": 31168583.601976924
+         "A": 35042030.263002254,
+         "B": 34471202.88317183
         },
         "objects": {
          "A": 10240.0,
@@ -2489,7 +2489,7 @@
        }
       }
      ],
-     "seconds": 11.7
+     "seconds": 11.3
     },
     {
      "target": "transaction_bench",
@@ -2504,7 +2504,7 @@
       },
       "B": {
        "file_bytes": 10926992,
-       "text": 8291666,
+       "text": 8291684,
        "data": 194840,
        "bss": 25696
       }
@@ -2515,18 +2515,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 9355.617513117726,
-       "B_median": 10077.033671468529,
-       "paired_ratio_median": 1.0546385895216006,
-       "paired_ratio_min": 0.9853811468598331,
-       "paired_ratio_max": 1.2422201363675232,
-       "pairs_B_better": 1,
+       "A_median": 9813.629160616136,
+       "B_median": 9493.963845001574,
+       "paired_ratio_median": 0.9696577760396026,
+       "paired_ratio_min": 0.8789747482400508,
+       "paired_ratio_max": 1.1977128004455224,
+       "pairs_B_better": 4,
        "pairs": 6,
-       "verdict": "B worse (+5.5% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 107361.94995634863,
-         "B": 99849.06964093375
+         "A": 102348.97584497975,
+         "B": 105978.9967227577
         }
        }
       },
@@ -2535,18 +2535,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 131.58053416442078,
-       "B_median": 128.83904553615525,
-       "paired_ratio_median": 0.9576280487878821,
-       "paired_ratio_min": 0.7737344905094967,
-       "paired_ratio_max": 1.102437430812688,
+       "A_median": 137.7262030842772,
+       "B_median": 123.88191017228289,
+       "paired_ratio_median": 0.9448035699581133,
+       "paired_ratio_min": 0.8233905574169798,
+       "paired_ratio_max": 1.118938739004652,
        "pairs_B_better": 5,
        "pairs": 6,
-       "verdict": "B better (-4.2% real_time)",
+       "verdict": "B better (-5.5% real_time)",
        "counters": {
         "items_per_second": {
-         "A": 15296473.050448615,
-         "B": 15618586.260682957
+         "A": 14656193.326491844,
+         "B": 16265346.008927617
         }
        }
       },
@@ -2555,23 +2555,23 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 1888.370570555402,
-       "B_median": 1962.6435973506073,
-       "paired_ratio_median": 1.05902408945441,
-       "paired_ratio_min": 0.9658397148598533,
-       "paired_ratio_max": 1.1878132992571508,
+       "A_median": 1829.9855433946504,
+       "B_median": 1944.2483404602976,
+       "paired_ratio_median": 1.045682628472394,
+       "paired_ratio_min": 0.8836373234011687,
+       "paired_ratio_max": 1.374452258246389,
        "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 1066817.2485552914,
-         "B": 1025132.9623513132
+         "A": 1099077.7947086205,
+         "B": 1034558.428335668
         }
        }
       }
      ],
-     "seconds": 11.2
+     "seconds": 11.1
     },
     {
      "target": "modules_exact_match_transaction_bench",
@@ -2585,10 +2585,10 @@
        "bss": 23584
       },
       "B": {
-       "file_bytes": 10906624,
-       "text": 8288910,
+       "file_bytes": 10906688,
+       "text": 8288928,
        "data": 194072,
-       "bss": 25472
+       "bss": 29504
       }
      },
      "rows": [
@@ -2597,23 +2597,23 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 1645.4239881026942,
-       "B_median": 1730.905710761073,
-       "paired_ratio_median": 1.0918982873606913,
-       "paired_ratio_min": 0.9730879707099771,
-       "paired_ratio_max": 1.2701723036704433,
-       "pairs_B_better": 1,
+       "A_median": 1622.4010064924728,
+       "B_median": 1691.9009758001878,
+       "paired_ratio_median": 1.0257697055799744,
+       "paired_ratio_min": 0.9178638510098143,
+       "paired_ratio_max": 1.1642497935648632,
+       "pairs_B_better": 3,
        "pairs": 6,
-       "verdict": "B worse (+9.2% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 19646963.506634243,
-         "B": 18671358.96043329
+         "A": 19911211.91414593,
+         "B": 19090685.698904675
         }
        }
       }
      ],
-     "seconds": 16.2
+     "seconds": 15.9
     },
     {
      "target": "m0_slot_table_bench",
@@ -2629,7 +2629,7 @@
       "B": {
        "file_bytes": 465712,
        "text": 387362,
-       "data": 4564,
+       "data": 4548,
        "bss": 3137
       }
      },
@@ -2639,18 +2639,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 38.535425971462416,
-       "B_median": 34.27633185748643,
-       "paired_ratio_median": 0.9200744310551956,
-       "paired_ratio_min": 0.40295149905492084,
-       "paired_ratio_max": 1.3692629750719243,
-       "pairs_B_better": 5,
+       "A_median": 37.16638339960007,
+       "B_median": 36.897383655503035,
+       "paired_ratio_median": 1.010591394646331,
+       "paired_ratio_min": 0.8375297731795984,
+       "paired_ratio_max": 1.3150980577183125,
+       "pairs_B_better": 3,
        "pairs": 6,
-       "verdict": "B better (-8.0% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 836475376.2174928,
-         "B": 944554188.6044035
+         "A": 866155347.0602044,
+         "B": 871441877.4648752
         }
        }
       },
@@ -2659,18 +2659,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 16.522207935881646,
-       "B_median": 13.559072172772765,
-       "paired_ratio_median": 0.7141981561978991,
-       "paired_ratio_min": 0.5626562416894202,
-       "paired_ratio_max": 1.0586154720817622,
-       "pairs_B_better": 5,
+       "A_median": 15.679184705609313,
+       "B_median": 16.2595230150506,
+       "paired_ratio_median": 0.9980790034437712,
+       "paired_ratio_min": 0.7280902491117738,
+       "paired_ratio_max": 1.3967219418093724,
+       "pairs_B_better": 3,
        "pairs": 6,
-       "verdict": "B better (-28.6% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 60761168.34837803,
-         "B": 74025820.9714444
+         "A": 64042275.68484758,
+         "B": 61764652.122074455
         }
        }
       },
@@ -2679,29 +2679,29 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 10.18382990387784,
-       "B_median": 8.827562449322926,
-       "paired_ratio_median": 0.8392020023370486,
-       "paired_ratio_min": 0.560322903778985,
-       "paired_ratio_max": 1.1229991304730564,
-       "pairs_B_better": 5,
+       "A_median": 9.400419721031795,
+       "B_median": 9.407832414799547,
+       "paired_ratio_median": 1.0235053424851777,
+       "paired_ratio_min": 0.8107005464216702,
+       "paired_ratio_max": 1.3480978480261527,
+       "pairs_B_better": 2,
        "pairs": 6,
-       "verdict": "B better (-16.1% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 3167418853.57528,
-         "B": 3637940322.6888013
+         "A": 3417968435.16899,
+         "B": 3418331101.6965046
         }
        }
       }
      ],
-     "seconds": 5.1
+     "seconds": 5.0
     }
    ]
   },
   "threads": {
    "metadata": {
-    "captured_utc": "2026-12-24T10:02:04Z",
+    "captured_utc": "2026-12-24T10:27:18Z",
     "host_kernel": "7.3.10-6-omarchy",
     "compiler": "g++ (GCC) 16.2.1 20260810",
     "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900H",
@@ -2727,7 +2727,7 @@
     },
     "dpdk_pkg_config": {
      "A": "/home/krsna1729/Projects/bess/deps/dpdk-25.11.3/install-ci-gcc/lib/pkgconfig",
-     "B": "/home/krsna1729/Projects/bess/build/run/dpdk26-upf/lib/pkgconfig"
+     "B": "/home/krsna1729/Projects/bess/build/run/m0-b/deps/dpdk-26.11/install/lib/pkgconfig"
     },
     "dpdk_version": {
      "A": "25.11.3",
@@ -2740,7 +2740,7 @@
     "cpu_isolated": false,
     "allow_busy": true,
     "provisional": true,
-    "seconds": 172.9
+    "seconds": 171.4
    },
    "cases": [
     {
@@ -2756,7 +2756,7 @@
       },
       "B": {
        "file_bytes": 10926992,
-       "text": 8291666,
+       "text": 8291684,
        "data": 194840,
        "bss": 25696
       }
@@ -2767,26 +2767,26 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 11489.419500352058,
-       "B_median": 11860.26889718524,
-       "paired_ratio_median": 1.0070449953086533,
-       "paired_ratio_min": 0.9137238381497135,
-       "paired_ratio_max": 1.2574019663128426,
-       "pairs_B_better": 3,
+       "A_median": 12254.794219911022,
+       "B_median": 11444.249187916525,
+       "paired_ratio_median": 0.955708630636335,
+       "paired_ratio_min": 0.781554965158662,
+       "paired_ratio_max": 1.213656814185438,
+       "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "grace_periods": {
-         "A": 33768.5,
-         "B": 33568.5
+         "A": 34474.5,
+         "B": 39949.5
         },
         "items_per_second": {
-         "A": 87036.66256075661,
-         "B": 84321.71440021624
+         "A": 81818.54616723463,
+         "B": 87394.61459328505
         },
         "pending_at_end": {
-         "A": 2.0,
-         "B": 1.0
+         "A": 3.0,
+         "B": 2.0
         },
         "retries": {
          "A": 0.0,
@@ -2795,7 +2795,7 @@
        }
       }
      ],
-     "seconds": 9.3
+     "seconds": 9.2
     },
     {
      "target": "transaction_bench",
@@ -2810,7 +2810,7 @@
       },
       "B": {
        "file_bytes": 10926992,
-       "text": 8291666,
+       "text": 8291684,
        "data": 194840,
        "bss": 25696
       }
@@ -2821,35 +2821,35 @@
        "metric": "Mlookups_per_reader",
        "higher_is_better": true,
        "unit": "Mlookups_per_reader",
-       "A_median": 11.660958908567697,
-       "B_median": 11.274354130238532,
-       "paired_ratio_median": 0.9720872845383893,
-       "paired_ratio_min": 0.9486598766542272,
-       "paired_ratio_max": 0.9830693799124027,
+       "A_median": 11.589285681059788,
+       "B_median": 11.051471526986553,
+       "paired_ratio_median": 0.9417939463047571,
+       "paired_ratio_min": 0.9349773352849372,
+       "paired_ratio_max": 0.9970243657284319,
        "pairs_B_better": 0,
        "pairs": 6,
-       "verdict": "no clear difference",
+       "verdict": "B worse (-5.8% Mlookups_per_reader)",
        "counters": {
         "Mlookups_per_reader": {
-         "A": 11.660958908567697,
-         "B": 11.274354130238532
+         "A": 11.589285681059788,
+         "B": 11.051471526986553
         },
         "Mlookups_total": {
-         "A": 11.660958908567697,
-         "B": 11.274354130238532
+         "A": 11.589285681059788,
+         "B": 11.051471526986553
         },
         "busy_retries": {
          "A": 0.0,
          "B": 0.0
         },
         "sessions_per_s": {
-         "A": 9999.905261628279,
-         "B": 9999.891694051137
+         "A": 9999.908116915693,
+         "B": 9999.895054497576
         }
        }
       }
      ],
-     "seconds": 72.5
+     "seconds": 71.9
     },
     {
      "target": "modules_exact_match_transaction_bench",
@@ -2863,10 +2863,10 @@
        "bss": 23584
       },
       "B": {
-       "file_bytes": 10906624,
-       "text": 8288910,
+       "file_bytes": 10906688,
+       "text": 8288928,
        "data": 194072,
-       "bss": 25472
+       "bss": 29504
       }
      },
      "rows": [
@@ -2875,31 +2875,31 @@
        "metric": "Mpps_per_reader",
        "higher_is_better": true,
        "unit": "Mpps_per_reader",
-       "A_median": 11.936462017402135,
-       "B_median": 11.888808197414356,
-       "paired_ratio_median": 0.9838269126723895,
-       "paired_ratio_min": 0.9625294392220608,
-       "paired_ratio_max": 1.047449298305039,
+       "A_median": 12.118819703841574,
+       "B_median": 11.951611693639567,
+       "paired_ratio_median": 0.9759344946810304,
+       "paired_ratio_min": 0.9491312463919156,
+       "paired_ratio_max": 1.0403451082911503,
        "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "Mpps_per_reader": {
-         "A": 11.936462017402135,
-         "B": 11.888808197414356
+         "A": 12.118819703841574,
+         "B": 11.951611693639567
         },
         "busy_retries": {
          "A": 0.0,
          "B": 0.0
         },
         "sessions_per_s": {
-         "A": 9999.957946605518,
-         "B": 9999.95421092504
+         "A": 9999.948123485043,
+         "B": 9999.949012760162
         }
        }
       }
      ],
-     "seconds": 67.3
+     "seconds": 66.9
     },
     {
      "target": "ring_bench",
@@ -2914,7 +2914,7 @@
       },
       "B": {
        "file_bytes": 10846552,
-       "text": 8233822,
+       "text": 8233840,
        "data": 194000,
        "bss": 27040
       }
@@ -2925,18 +2925,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 3621828.091806827,
-       "B_median": 3789639.4004097343,
-       "paired_ratio_median": 1.019181153021024,
-       "paired_ratio_min": 0.8958534670556452,
-       "paired_ratio_max": 1.891925768993786,
-       "pairs_B_better": 2,
+       "A_median": 3011616.0580493873,
+       "B_median": 3142098.875105148,
+       "paired_ratio_median": 0.990735731143834,
+       "paired_ratio_min": 0.7870361114397136,
+       "paired_ratio_max": 2.04173850972754,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 73098413.05232632,
-         "B": 69938912.24973212
+         "A": 87870818.97228499,
+         "B": 84051742.7996982
         }
        }
       },
@@ -2945,18 +2945,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 4747277.9834303465,
-       "B_median": 5463255.879138679,
-       "paired_ratio_median": 1.2381727886634613,
-       "paired_ratio_min": 0.9435352514838808,
-       "paired_ratio_max": 1.3997358706383851,
-       "pairs_B_better": 1,
+       "A_median": 4313595.546014207,
+       "B_median": 4517276.084872999,
+       "paired_ratio_median": 1.0038313291733194,
+       "paired_ratio_min": 0.8869441774610745,
+       "paired_ratio_max": 1.0892814313134511,
+       "pairs_B_better": 3,
        "pairs": 6,
-       "verdict": "B worse (+23.8% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 55944926.49009472,
-         "B": 48398760.413843066
+         "A": 61206927.82589157,
+         "B": 58484028.17557924
         }
        }
       },
@@ -2965,23 +2965,23 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 2994329.6021072175,
-       "B_median": 3228286.879935435,
-       "paired_ratio_median": 1.1406887512338462,
-       "paired_ratio_min": 0.8551823727428521,
-       "paired_ratio_max": 1.7166792563183857,
-       "pairs_B_better": 1,
+       "A_median": 2879834.7934039505,
+       "B_median": 2793865.9167669965,
+       "paired_ratio_median": 0.9634317821269891,
+       "paired_ratio_min": 0.849303187053044,
+       "paired_ratio_max": 1.0312136755699965,
+       "pairs_B_better": 5,
        "pairs": 6,
-       "verdict": "B worse (+14.1% real_time)",
+       "verdict": "B better (-3.7% real_time)",
        "counters": {
         "items_per_second": {
-         "A": 88260788.58172569,
-         "B": 81836820.76073486
+         "A": 91675205.18587509,
+         "B": 94606842.26223935
         }
        }
       }
      ],
-     "seconds": 6.3
+     "seconds": 6.7
     },
     {
      "target": "stats_bench",
@@ -2995,10 +2995,10 @@
        "bss": 24352
       },
       "B": {
-       "file_bytes": 10820432,
-       "text": 8213119,
+       "file_bytes": 10820496,
+       "text": 8213137,
        "data": 193784,
-       "bss": 27808
+       "bss": 27744
       }
      },
      "rows": [
@@ -3007,18 +3007,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 3.9570040203196473,
-       "B_median": 3.747040135682713,
-       "paired_ratio_median": 0.9370156520002029,
-       "paired_ratio_min": 0.7298242537399818,
-       "paired_ratio_max": 1.0910001215667913,
-       "pairs_B_better": 4,
+       "A_median": 3.905157660942509,
+       "B_median": 3.9225050520445452,
+       "paired_ratio_median": 0.9996328180530777,
+       "paired_ratio_min": 0.9175797336827913,
+       "paired_ratio_max": 1.0869331841549166,
+       "pairs_B_better": 3,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 505511259.32797754,
-         "B": 534302227.53597736
+         "A": 512156217.90193677,
+         "B": 510471980.88213384
         }
        }
       },
@@ -3027,23 +3027,23 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 209.67063748005518,
-       "B_median": 199.29928826629435,
-       "paired_ratio_median": 0.8768786901007004,
-       "paired_ratio_min": 0.6426868978495746,
-       "paired_ratio_max": 1.1861493470621258,
+       "A_median": 186.93025429963322,
+       "B_median": 188.63597067060516,
+       "paired_ratio_median": 0.9761270863617134,
+       "paired_ratio_min": 0.7251787937246181,
+       "paired_ratio_max": 1.3249244063152676,
        "pairs_B_better": 4,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 9539704.980462078,
-         "B": 10054743.87002334
+         "A": 10733088.114126451,
+         "B": 10638724.083027463
         }
        }
       }
      ],
-     "seconds": 9.3
+     "seconds": 9.0
     },
     {
      "target": "meter_bench",
@@ -3058,7 +3058,7 @@
       },
       "B": {
        "file_bytes": 10833336,
-       "text": 8224401,
+       "text": 8224419,
        "data": 193792,
        "bss": 28576
       }
@@ -3069,18 +3069,18 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 408.8363244354988,
-       "B_median": 460.98959342766585,
-       "paired_ratio_median": 1.3023008056537635,
-       "paired_ratio_min": 0.7289335988029015,
-       "paired_ratio_max": 1.4598047107841468,
+       "A_median": 421.00142338736276,
+       "B_median": 428.9026072077014,
+       "paired_ratio_median": 1.078111342536456,
+       "paired_ratio_min": 0.5925518912767527,
+       "paired_ratio_max": 1.2320273657448026,
        "pairs_B_better": 2,
        "pairs": 6,
        "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 4895204.714681346,
-         "B": 4409697.063257861
+         "A": 4757457.399849018,
+         "B": 4674054.939660643
         }
        }
       },
@@ -3089,23 +3089,23 @@
        "metric": "real_time",
        "higher_is_better": false,
        "unit": "ns",
-       "A_median": 31.050525755199438,
-       "B_median": 33.06571365561368,
-       "paired_ratio_median": 1.0787981847609567,
-       "paired_ratio_min": 0.8666801760209855,
-       "paired_ratio_max": 1.4530576759275389,
-       "pairs_B_better": 1,
+       "A_median": 31.090781967840798,
+       "B_median": 31.913090613225783,
+       "paired_ratio_median": 1.0085313550634274,
+       "paired_ratio_min": 0.9321302575105312,
+       "paired_ratio_max": 1.1098499913446973,
+       "pairs_B_better": 3,
        "pairs": 6,
-       "verdict": "B worse (+7.9% real_time)",
+       "verdict": "no clear difference",
        "counters": {
         "items_per_second": {
-         "A": 64418502.89643875,
-         "B": 60548876.07688952
+         "A": 64360380.07614783,
+         "B": 62672173.89589213
         }
        }
       }
      ],
-     "seconds": 8.2
+     "seconds": 7.8
     }
    ]
   }
