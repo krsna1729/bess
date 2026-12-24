@@ -974,6 +974,28 @@ message GetResourceStatusResponse {
   MemoryStatus memory = 10;
 }
 
+// One coherent snapshot of the system: the active pipeline and its placement,
+// the daemon's capabilities, and the current resource and memory status, all
+// read under one control-plane lock. `pipeline.resources` is included only
+// with include_resources; `metadata` only with include_metadata. A response
+// above the message limit is refused with RESOURCE_EXHAUSTED.
+message GetSystemRequest {
+  bool include_resources = 1;
+  bool include_metadata = 2;
+}
+
+message GetSystemResponse {
+  string daemon_version = 1;
+  uint64 daemon_epoch = 2;
+  uint64 generation = 3;
+  uint64 resource_generation = 4;
+  Pipeline pipeline = 5;
+  repeated WorkerPlacement workers = 6;
+  MetadataReport metadata = 7;
+  GetCapabilitiesResponse capabilities = 8;
+  GetResourceStatusResponse status = 9;
+}
+
 service Control {
   rpc GetPipeline(GetPipelineRequest) returns (GetPipelineResponse) {}
   rpc ReadResource(ReadResourceRequest) returns (stream ResourcePage) {}
@@ -991,6 +1013,7 @@ service Control {
   rpc GetTransaction(GetTransactionRequest) returns (GetTransactionResponse) {}
   rpc ListMetrics(ListMetricsRequest) returns (ListMetricsResponse) {}
   rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse) {}
+  rpc GetSystem(GetSystemRequest) returns (GetSystemResponse) {}
   rpc GetSchema(GetSchemaRequest) returns (GetSchemaResponse) {}
   rpc WatchEvents(WatchEventsRequest) returns (stream Event) {}
   rpc ListTransactionResources(ListTransactionResourcesRequest)

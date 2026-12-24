@@ -1974,6 +1974,11 @@ ControlResult<PipelineDiff> ControlPlane::DiffPipeline(
 ControlResult<ControlPlane::Versioned<ControlPlane::PipelineRead>> ControlPlane::ReadPipeline(
     const ResourceQuery &query) const {
   std::lock_guard<std::mutex> lock(mutex_);
+  return ReadPipelineLocked(query);
+}
+
+ControlResult<ControlPlane::Versioned<ControlPlane::PipelineRead>>
+ControlPlane::ReadPipelineLocked(const ResourceQuery &query) const {
   const dataplane::TransactionEngine &engine = runtime::runtime().transactions();
   Versioned<PipelineRead> read;
   read.value.snapshot = SnapshotRuntime(runtime::runtime());

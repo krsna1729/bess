@@ -323,6 +323,8 @@ func (t grpcTransport) pipeline(ctx context.Context, in proto.Message) (proto.Me
 		r, err = t.c.ResetResources(ctx, req, grpc.Trailer(&md))
 	case *pb.GetResourceStatusRequest:
 		r, err = t.c.GetResourceStatus(ctx, req, grpc.Trailer(&md))
+	case *pb.GetSystemRequest:
+		r, err = t.c.GetSystem(ctx, req, grpc.Trailer(&md))
 	default:
 		return nil, nil, fmt.Errorf("bess: not a pipeline request: %T", in)
 	}
@@ -491,6 +493,19 @@ func (c *Client) Capabilities(ctx context.Context) (*pb.GetCapabilitiesResponse,
 	}
 	c.observeEpoch(r.GetDaemonEpoch())
 	return r, nil
+}
+
+// System returns one coherent snapshot of the daemon: its pipeline and
+// placement, capabilities, and current resource and memory status.
+func (c *Client) System(ctx context.Context, includeResources, includeMetadata bool) (*pb.GetSystemResponse, error) {
+	req := &pb.GetSystemRequest{IncludeResources: includeResources, IncludeMetadata: includeMetadata}
+	r, err := c.pipelineCall(ctx, req, false, 0)
+	if err != nil {
+		return nil, err
+	}
+	g := r.(*pb.GetSystemResponse)
+	c.observeEpoch(g.GetDaemonEpoch())
+	return g, nil
 }
 
 // Schema returns the argument types of every module class, port driver and

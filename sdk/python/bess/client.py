@@ -711,6 +711,14 @@ class Client:
     def capabilities(self):
         return self._call("GetCapabilities", v2.GetCapabilitiesRequest())
 
+    def system(self, include_resources=False, include_metadata=False):
+        """One coherent snapshot: pipeline and placement, capabilities, and
+        current resource and memory status."""
+        request = v2.GetSystemRequest()
+        request.include_resources = include_resources
+        request.include_metadata = include_metadata
+        return self._call("GetSystem", request)
+
     def supports(self, rpc):
         """True if the daemon serves the short or full RPC name."""
         rpcs = self.capabilities().rpcs

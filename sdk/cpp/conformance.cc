@@ -231,6 +231,27 @@ class Runner {
       }
       return missing("want_resources", resources);
     }
+    if (what == "system") {
+      auto system = client_.System(true, true);
+      if (!system) {
+        return Expect(&system.error(), want_error, what);
+      }
+      if (system->daemon_version().empty() || system->daemon_epoch() == 0) {
+        return "no daemon version or epoch in system snapshot";
+      }
+      if (!system->has_pipeline() || system->capabilities().daemon_epoch() != system->daemon_epoch() ||
+          system->status().daemon_epoch() != system->daemon_epoch()) {
+        return "system snapshot misses the pipeline or mixes daemon epochs";
+      }
+      if (!system->has_metadata()) {
+        return "system snapshot has no metadata";
+      }
+      if (std::find(system->capabilities().rpcs().begin(), system->capabilities().rpcs().end(),
+                    "bess.pb.v2.Control/GetSystem") == system->capabilities().rpcs().end()) {
+        return "system capabilities do not list GetSystem";
+      }
+      return std::nullopt;
+    }
     if (what == "supports") {
       auto supported = client_.Supports(Str(s, "rpc"));
       if (!supported) {

@@ -155,6 +155,9 @@ class ControlV2Service final : public pb::v2::Control::Service {
   grpc::Status GetCapabilities(grpc::ServerContext *context,
                                const pb::v2::GetCapabilitiesRequest *request,
                                pb::v2::GetCapabilitiesResponse *response) override;
+  grpc::Status GetSystem(grpc::ServerContext *context,
+                         const pb::v2::GetSystemRequest *request,
+                         pb::v2::GetSystemResponse *response) override;
   grpc::Status GetSchema(grpc::ServerContext *context,
                          const pb::v2::GetSchemaRequest *request,
                          pb::v2::GetSchemaResponse *response) override;

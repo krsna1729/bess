@@ -610,6 +610,56 @@ TEST_F(ApiV2ServiceTest, CapabilitiesCarryTheSimdWidth) {
   }
 }
 
+// GetSystem returns the pipeline, placement, capabilities and current status
+// read under one control-plane lock: the generations and epochs agree.
+TEST_F(ApiV2ServiceTest, GetSystemReturnsOneCoherentSnapshot) {
+  const v2::Pipeline desired = SamplePipeline();
+  {
+    grpc::ClientContext ctx;
+    v2::ApplyPipelineRequest req;
+    *req.mutable_pipeline() = desired;
+    req.set_daemon_epoch(Epoch());
+    v2::ApplyPipelineResponse applied;
+    ASSERT_TRUE(stub_->ApplyPipeline(&ctx, req, &applied).ok());
+  }
+
+  grpc::ClientContext ctx;
+  v2::GetSystemRequest req;
+  req.set_include_resources(true);
+  req.set_include_metadata(true);
+  v2::GetSystemResponse resp;
+  ASSERT_TRUE(stub_->GetSystem(&ctx, req, &resp).ok());
+
+  EXPECT_EQ(Epoch(), resp.daemon_epoch());
+  EXPECT_EQ(2, resp.pipeline().modules_size());
+  EXPECT_EQ(1, resp.pipeline().connections_size());
+  ASSERT_EQ(1, resp.workers_size());
+  EXPECT_TRUE(resp.has_metadata());
+  EXPECT_EQ(resp.daemon_epoch(), resp.capabilities().daemon_epoch());
+  EXPECT_EQ(resp.daemon_epoch(), resp.status().daemon_epoch());
+  EXPECT_EQ(resp.resource_generation(), resp.status().generation());
+  EXPECT_NE(std::find(resp.capabilities().rpcs().begin(), resp.capabilities().rpcs().end(),
+                      "bess.pb.v2.Control/GetSystem"),
+            resp.capabilities().rpcs().end());
+
+  grpc::ClientContext pipeline_ctx;
+  v2::GetPipelineRequest pipeline_req;
+  pipeline_req.set_include_resources(true);
+  pipeline_req.set_include_metadata(true);
+  v2::GetPipelineResponse pipeline_resp;
+  ASSERT_TRUE(stub_->GetPipeline(&pipeline_ctx, pipeline_req, &pipeline_resp).ok());
+  EXPECT_EQ(pipeline_resp.generation(), resp.generation());
+  EXPECT_EQ(pipeline_resp.pipeline().SerializeAsString(), resp.pipeline().SerializeAsString());
+  EXPECT_EQ(pipeline_resp.workers_size(), resp.workers_size());
+
+  grpc::ClientContext lean_ctx;
+  v2::GetSystemRequest lean_req;
+  v2::GetSystemResponse lean_resp;
+  ASSERT_TRUE(stub_->GetSystem(&lean_ctx, lean_req, &lean_resp).ok());
+  EXPECT_FALSE(lean_resp.has_metadata());
+  EXPECT_TRUE(lean_resp.pipeline().resources().empty());
+}
+
 // No free CPU for an automatic worker is RESOURCE_EXHAUSTED on the wire --
 // not UNAVAILABLE, which clients retry as a lost answer -- with the detail.
 TEST_F(ApiV2ServiceTest, NoFreeCpuForAnAutomaticWorkerIsResourceExhausted) {

@@ -189,6 +189,24 @@ func (r *runner) step(s spec) error {
 				}
 			}
 		}
+	case "system":
+		system, err := r.client.System(r.ctx, true, true)
+		if err != nil {
+			return expect(err, wantError, what)
+		}
+		if system.GetDaemonVersion() == "" || system.GetDaemonEpoch() == 0 {
+			return errors.New("no daemon version or epoch in system snapshot")
+		}
+		if system.GetPipeline() == nil || system.GetCapabilities().GetDaemonEpoch() != system.GetDaemonEpoch() ||
+			system.GetStatus().GetDaemonEpoch() != system.GetDaemonEpoch() {
+			return errors.New("system snapshot misses the pipeline or mixes daemon epochs")
+		}
+		if system.GetMetadata() == nil {
+			return errors.New("system snapshot has no metadata")
+		}
+		if !slices.Contains(system.GetCapabilities().GetRpcs(), "bess.pb.v2.Control/GetSystem") {
+			return errors.New("system capabilities do not list GetSystem")
+		}
 	case "supports":
 		ok, err := r.client.Supports(r.ctx, s.str("rpc"))
 		if err != nil {

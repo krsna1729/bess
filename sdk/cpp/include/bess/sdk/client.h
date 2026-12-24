@@ -281,6 +281,11 @@ class Client {
   // What the daemon offers (version, RPCs, plugin API, module classes, ...).
   // A daemon too old to serve it answers kInvalidRequest with UNIMPLEMENTED.
   Result<pb::GetCapabilitiesResponse> Capabilities();
+  // One coherent snapshot: pipeline and placement, capabilities, and current
+  // resource and memory status. Resource contents and metadata are included
+  // only when asked for.
+  Result<pb::GetSystemResponse> System(bool include_resources = false,
+                                       bool include_metadata = false);
   // Whether the daemon serves `rpc` ("ApplyTransaction" or a full name). A
   // daemon too old to answer GetCapabilities serves none of the newer RPCs.
   Result<bool> Supports(std::string_view rpc);

@@ -94,6 +94,11 @@ class ControlStub:
                 request_serializer=control__v2__pb2.GetCapabilitiesRequest.SerializeToString,
                 response_deserializer=control__v2__pb2.GetCapabilitiesResponse.FromString,
                 _registered_method=True)
+        self.GetSystem = channel.unary_unary(
+                '/bess.pb.v2.Control/GetSystem',
+                request_serializer=control__v2__pb2.GetSystemRequest.SerializeToString,
+                response_deserializer=control__v2__pb2.GetSystemResponse.FromString,
+                _registered_method=True)
         self.GetSchema = channel.unary_unary(
                 '/bess.pb.v2.Control/GetSchema',
                 request_serializer=control__v2__pb2.GetSchemaRequest.SerializeToString,
@@ -196,6 +201,12 @@ class ControlServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetSystem(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def GetSchema(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -288,6 +299,11 @@ def add_ControlServicer_to_server(servicer, server):
                     servicer.GetCapabilities,
                     request_deserializer=control__v2__pb2.GetCapabilitiesRequest.FromString,
                     response_serializer=control__v2__pb2.GetCapabilitiesResponse.SerializeToString,
+            ),
+            'GetSystem': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetSystem,
+                    request_deserializer=control__v2__pb2.GetSystemRequest.FromString,
+                    response_serializer=control__v2__pb2.GetSystemResponse.SerializeToString,
             ),
             'GetSchema': grpc.unary_unary_rpc_method_handler(
                     servicer.GetSchema,
@@ -639,6 +655,33 @@ class Control:
             '/bess.pb.v2.Control/GetCapabilities',
             control__v2__pb2.GetCapabilitiesRequest.SerializeToString,
             control__v2__pb2.GetCapabilitiesResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetSystem(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/bess.pb.v2.Control/GetSystem',
+            control__v2__pb2.GetSystemRequest.SerializeToString,
+            control__v2__pb2.GetSystemResponse.FromString,
             options,
             channel_credentials,
             insecure,
