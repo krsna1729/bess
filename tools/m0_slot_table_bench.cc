@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Supplemental M0 baseline benchmark (tools/run_m0_baseline.py): f4fdab03 has
-// no SlotTable::Lookup/Publish or StrongId benchmark, so this one source is
-// compiled against both trees' core/dataplane/{slot_table,strong_id}.h, which
-// the script requires to be byte-identical.
+// Supplemental M0 baseline benchmark (tools/run_m0_baseline.py): older
+// revisions have no SlotTable::Lookup/Publish or StrongId benchmark, so this
+// one source is compiled against both trees' core/dataplane/{slot_table,
+// strong_id}.h. SlotTable's API changed from unique_ptr objects to slab-owned
+// objects; the checks below select each tree's API with if constexpr.
 #include <benchmark/benchmark.h>
 
 #include <array>
@@ -33,11 +34,23 @@ using Table = bess::dataplane::SlotTable<Id, Payload>;
 
 constexpr uint32_t kCapacity = 1024;
 
-struct Fixture {
-  Fixture() : table(kCapacity) {
+template <typename TableType>
+void FillTable(TableType &table) {
+  if constexpr (requires { table.Make(Payload{0}); }) {
+    for (uint32_t i = 1; i <= kCapacity; ++i) {
+      table.PrepareSlot(Id{i});
+      table.Publish(Id{i}, table.Make(Payload{i}));
+    }
+  } else {
     for (uint32_t i = 1; i <= kCapacity; ++i) {
       table.Publish(Id{i}, std::make_unique<const Payload>(Payload{i}));
     }
+  }
+}
+
+struct Fixture {
+  Fixture() : table(kCapacity) {
+    FillTable(table);
     for (size_t i = 0; i < ids.size(); ++i) {
       ids[i] = Id{static_cast<uint32_t>(1 + (i * 127) % kCapacity)};
     }
@@ -64,14 +77,28 @@ void BM_SlotTableLookup(benchmark::State &state) {
 BENCHMARK(BM_SlotTableLookup);
 
 // Replaces the object at one live id, taking the old one back (no allocation).
-void BM_SlotTablePublish(benchmark::State &state) {
-  Fixture f;
-  auto next = std::make_unique<const Payload>(Payload{7});
-  for (auto _ : state) {
-    next = f.table.Publish(Id{1}, std::move(next));
-    benchmark::DoNotOptimize(next.get());
+template <typename TableType>
+void RunPublish(TableType &table, benchmark::State &state) {
+  if constexpr (requires { table.Make(Payload{7}); }) {
+    typename TableType::Owned next = table.Make(Payload{7});
+    for (auto _ : state) {
+      next = table.Publish(Id{1}, std::move(next));
+      benchmark::DoNotOptimize(next.get());
+    }
+  } else {
+    std::unique_ptr<const Payload> next =
+        std::make_unique<const Payload>(Payload{7});
+    for (auto _ : state) {
+      next = table.Publish(Id{1}, std::move(next));
+      benchmark::DoNotOptimize(next.get());
+    }
   }
   state.SetItemsProcessed(state.iterations());
+}
+
+void BM_SlotTablePublish(benchmark::State &state) {
+  Fixture f;
+  RunPublish(f.table, state);
 }
 BENCHMARK(BM_SlotTablePublish);
 

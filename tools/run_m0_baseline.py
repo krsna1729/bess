@@ -11,13 +11,14 @@ One command (builds, measures every group under CPU isolation, summarizes):
       flock LOCK python3 tools/run_m0_baseline.py measure --group <g> --outdir DIR
   python3 tools/run_m0_baseline.py summarize DIR/*.json --output OUT.json
 
-Layout: A is the detached worktree ../base at f4fdab03 (override: M0_BASE), B is
+Layout: A is the detached worktree ../base at f4fdab03 (override: M0_BASE,
+M0_REV_A; e.g. M0_REV_A=ff89bae6 for the pair across the DPDK 26.11 pin), B is
 this checkout; both have build/perf-release configured with the same compiler, -O3
 (buildtype=release) and -Dcpu=x86-64-v3, each against the main checkout's DPDK
 install it builds with: A against 25.11.3 (override: M0_DPDK_PKGCONFIG_A), B
 against the pin in deps/dpdk.json (override: M0_DPDK_PKGCONFIG), so B vs A
 includes the DPDK bump (D-218); the lock: M0_LOCK. `measure`
-refuses to start unless A is at f4fdab03, every
+refuses to start unless A is at REV_A, every
 compared benchmark source is byte-identical apart from D-059's logging include
 (route_bench.cc is the one documented API-adapted exception;
 route_domain_bench.cc is rewritten and not compared), the compile flags match
@@ -48,7 +49,7 @@ MAIN = Path(subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=
                             "--git-common-dir"], capture_output=True, text=True,
                            check=True).stdout.strip()).parent
 BASE = Path(os.environ.get("M0_BASE", ROOT.parent / "base"))
-REV_A = "f4fdab03c10f9f0b39147a59230d2a678e6050a8"
+REV_A = os.environ.get("M0_REV_A", "f4fdab03c10f9f0b39147a59230d2a678e6050a8")
 LOCK = os.environ.get("M0_LOCK", str(MAIN / ".scratch/build.lock"))
 # A (f4fdab03) builds only against DPDK 25.11.3; B builds against the pin.
 PKG = {
@@ -86,8 +87,11 @@ IDENTICAL = {
 }
 ADAPTED = {"route_bench": "core/route/route_bench.cc"}
 # The supplemental SlotTable/StrongId benchmark compiles one source against
-# both trees; the headers it measures must be identical too.
-SLOT_HEADERS = ("core/dataplane/slot_table.h", "core/dataplane/strong_id.h")
+# both trees. StrongId's API is unchanged; SlotTable's API changed from
+# unique_ptr objects to slab-owned objects, so the benchmark selects each API
+# with `if constexpr` and the two header blobs are recorded.
+SLOT_IDENTICAL_HEADERS = ("core/dataplane/strong_id.h",)
+SLOT_ADAPTED_HEADERS = ("core/dataplane/slot_table.h",)
 
 # (group, target, filter, metric, higher_is_better). metric is real_time or a
 # user counter for rows whose time is fixed by MinTime.
@@ -219,12 +223,19 @@ def source_proof():
     adapted = {t: {"path": p, "blob_A": blob(BASE, rev_a, p), "blob_B": blob(ROOT, rev_b, p)}
                for t, p in ADAPTED.items()}
     headers = {}
-    for path in SLOT_HEADERS:
+    for path in SLOT_IDENTICAL_HEADERS:
         how = same_source(rev_a, rev_b, path)
         if how is None:
             sys.exit(f"{path} differs; the supplemental benchmark is not comparable")
-        headers[path] = {"blob_A": blob(BASE, rev_a, path), "blob_B": blob(ROOT, rev_b, path),
+        headers[path] = {"blob_A": blob(BASE, rev_a, path),
+                         "blob_B": blob(ROOT, rev_b, path),
                          "comparison": how}
+    for path in SLOT_ADAPTED_HEADERS:
+        how = same_source(rev_a, rev_b, path)
+        headers[path] = {"blob_A": blob(BASE, rev_a, path),
+                         "blob_B": blob(ROOT, rev_b, path),
+                         "comparison": how if how is not None else
+                         "API-adapted by tools/m0_slot_table_bench.cc"}
     flags_a, flags_b = compile_flags(BASE), compile_flags(ROOT)
     if flags_a != flags_b:
         sys.exit(f"compile flags differ:\nA {flags_a}\nB {flags_b}")
@@ -305,18 +316,46 @@ def cmd_build(o):
         print(run(["ninja", "-C", root / BUILD, f"-j{o.jobs}", *[f"core/{t}" for t in TARGETS]])
               .splitlines()[-1])
         libs = run(["pkg-config", "--libs", "benchmark", "libglog"]).split()
-        run(["g++", *flags, f"-I{root / 'core'}", SLOT_SOURCE, *libs, "-o",
-             root / BUILD / SLOT_TARGET])
+        pc_env = ["env", f"PKG_CONFIG_PATH={PKG[root]}", "pkg-config"]
+        dpdk_cflags = run([*pc_env, "--cflags", "libdpdk"]).split()
+        dpdk_libs = run([*pc_env, "--libs", "libdpdk"]).split()
+        bess_args = []
+        eal = root / BUILD / "core" / "libbess_eal.a"
+        if eal.exists():
+            bess_args = ["-Wl,--start-group", eal,
+                         root / BUILD / "core" / "libbess_utils.a",
+                         "-Wl,--end-group", "-lgflags"]
+        run(["g++", *dpdk_cflags, *flags, f"-I{root / 'core'}", SLOT_SOURCE,
+             *bess_args, *libs, *dpdk_libs, "-o", root / BUILD / SLOT_TARGET])
     print("built", len(TARGETS) + 1, "targets in", BASE, "and", ROOT)
+
+
+def build_pkg_config(root):
+    path = root / BUILD / "meson-info" / "intro-buildoptions.json"
+    data = json.loads(path.read_text())
+    for option in data:
+        if option.get("name") == "pkg_config_path":
+            value = option.get("value")
+            return [value] if isinstance(value, str) else value
+    return []
 
 
 def check_built():
     for root in (BASE, ROOT):
+        configured = build_pkg_config(root)
+        expected = [str(PKG[root])]
+        if configured != expected:
+            sys.exit(f"{root / BUILD} was configured with pkg_config_path "
+                     f"{configured}, expected {expected}; rebuild it first")
         out = run(["ninja", "-C", root / BUILD, "-n", *[f"core/{t}" for t in TARGETS]])
         if "no work to do" not in out:
             sys.exit(f"{root / BUILD} is stale; run the build step first")
         slot = root / BUILD / SLOT_TARGET
-        if not slot.exists() or slot.stat().st_mtime < SLOT_SOURCE.stat().st_mtime:
+        inputs = [SLOT_SOURCE]
+        eal = root / BUILD / "core" / "libbess_eal.a"
+        if eal.exists():
+            inputs += [eal, root / BUILD / "core" / "libbess_utils.a"]
+        if not slot.exists() or any(slot.stat().st_mtime < p.stat().st_mtime for p in inputs):
             sys.exit(f"{slot} missing or stale; run the build step first")
 
 
