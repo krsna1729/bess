@@ -48,7 +48,7 @@ be `DynamicMessage`s built from a descriptor set. `WatchEvents` blocks and
 calls back per event; stop it with a `std::stop_token`. A `Transaction` refers
 to the `Client` that made it, which must outlive it. The Go SDK is the one for
 external controllers such as the UPF; the C++ SDK is the one the C++ bessctl
-(G1.7, pending) is to be built on (D-104).
+(G1.7) is built on (D-104).
 
 **Counter watches.** A module that watches its own counters keeps the limits as
 one of its resources (the sample plugin's usage report keeps `<name>/quotas`),
@@ -684,8 +684,9 @@ bessctl pause | resume | shutdown
 `/tmp`; it stops the capture when interrupted, when the stream ends, or when
 its reader goes away.
 
-Not yet: an interactive shell. The Python bessctl and the legacy commands it
-used are gone (D-140): `bessctl` runs manifests and one-shot commands.
+No interactive shell is carried: the Python bessctl and its legacy commands
+are gone (D-140, D-226). `bessctl` runs manifests and one-shot commands; an
+interactive client would be a new feature, not a missing G1.7 command.
 
 ## Transport security (D-214)
 
