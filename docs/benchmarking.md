@@ -74,6 +74,18 @@ tools/ab_bench.py OLD_BINARY NEW_BINARY --filter 'BM_Lookup' \
 - **Reporting:** state the machine (CPU model and core type), the build
   (`-march`, buildtype, compiler, DPDK version), and the command.
 
+### Paired baseline across the DPDK 26.11 pin
+
+`tools/run_m0_baseline.py` defaults to the historical M0 pair (f4fdab03
+against e035e892). `docs/baselines/m0-baseline.json` stays that record. The
+refresh across D-218 runs the same 6-pair ABBA matrix with
+`M0_REV_A=ff89bae6` (the last commit on DPDK 25.11.3) against the tree on
+DPDK 26.11 and writes `docs/baselines/m0-baseline-dpdk2611.json`. That run
+was measured without CPU isolation (`--allow-busy`; the host could not create
+an isolated cgroup), so its metadata marks it provisional; rerun it under
+`omarchy-benchmark --isolate` on a quiet host before treating a ratio as a
+regression decision.
+
 ## Live packet rate under transactions
 
 `live_transaction_bench` (C++ on the SDK, built with the tests as
