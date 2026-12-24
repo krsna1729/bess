@@ -6556,6 +6556,18 @@ throws during Submit sends the rule's MARK to the port's drain quarantine, never
 `RteFlowBackend` records each completion before calling the device, so nothing can throw once the device holds (or
 has removed) a rule: a rule the device took is always tracked.
 
+**Change (2026-12-24).** The capability hints cover the two shapes the UPF steering work needs to choose between
+port-level RSS and a per-pattern `rte_flow` RSS action: `ipv6_match` (fully masked IPv6 destination and UDP port),
+`gtpu_match` (IPv4, an unmatched UDP item and a masked GTP-U TEID; ice, i40e and iavf refuse masks on GTP flags,
+message type or length, mlx5 accepts only flag bits E/S/PN (0x07), and ice refuses port 2152 matched beside GTP-U)
+and `rss_action` (the IPv4/UDP sample with an RSS action, types `RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_NONFRAG_IPV4_UDP`,
+no fixed key: one queue on the masked sample, then a queue-less action on an unmatched ETH/IPV4/UDP pattern because
+ice_hash refuses a queue list and key with a pattern, i40e refuses a queue list with a pattern, and i40e requires a
+pattern without header spec/mask fields for RSS). They remain hints; only `supported` gates installation. The
+fake-backend test checks the new fields pass through unchanged and do not gate an install. Evidence:
+`offload_flow_rule_owner_test` 15/15 in the fast tree; the probe still has not met a hardware PMD with flow
+operations. No driver-name inference.
+
 ## D-071 Portability: one architecture boundary (core/arch), generic fallback for every kernel (M21)
 
 **Status:** accepted (2026-10-04). ARM64 is compiled and tested only by CI's new experimental lanes; nothing was built

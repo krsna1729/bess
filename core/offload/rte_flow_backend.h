@@ -30,13 +30,16 @@ namespace bess::offload {
 // all (rte_flow_validate answers something other than ENOSYS); the owner
 // installs only there. The other fields are hints: the PMD's rte_flow_validate
 // answer for one sample rule of that kind (match an IPv4 destination and a UDP
-// port; then with a MARK, a COUNT, a VXLAN match, the transfer attribute),
-// each ending in QUEUE 0 or else DROP. A PMD that refuses the sample may accept
-// the application's rule, so the owner does not gate on them; the device's
-// answer at install (or Validate beforehand) decides. `mark_bits` is a lower
-// bound: the widest of 32, 24, 16 and 8 bits whose top bit the PMD accepts as a
-// MARK value. A positive answer is kept per port (Reprobe after the port is
-// reconfigured or reset); a negative one is asked again next time.
+// port; then with a MARK, a COUNT, a VXLAN match, the transfer attribute, an
+// RSS action, an IPv6 match and a GTP-U match), each ending in QUEUE 0 or else
+// DROP (an RSS action is its own fate; the RSS probe tries a one-queue action
+// on the masked sample and then a queue-less one on a wildcard pattern). A PMD
+// that refuses the sample may
+// accept the application's rule, so the owner does not gate on them; the
+// device's answer at install (or Validate beforehand) decides. `mark_bits` is
+// a lower bound: the widest of 32, 24, 16 and 8 bits whose top bit the PMD
+// accepts as a MARK value. A positive answer is kept per port (Reprobe after
+// the port is reconfigured or reset); a negative one is asked again next time.
 //
 // Not tested against hardware here (no NIC on the CI runners): the unit tests
 // cover the invalid-port path; a real-hardware certification matrix is
@@ -143,6 +146,17 @@ class RteFlowBackend {
   }
 
  private:
+  // RSS is its own fate: validate the sample with only the RSS action.
+  static bool TryRss(uint16_t port, const rte_flow_attr &attr, const rte_flow_item *pattern,
+                     const rte_flow_action_rss &rss) {
+    const rte_flow_action actions[] = {
+        {RTE_FLOW_ACTION_TYPE_RSS, &rss},
+        {RTE_FLOW_ACTION_TYPE_END, nullptr},
+    };
+    rte_flow_error err{};
+    return rte_flow_validate(port, &attr, pattern, actions, &err) == 0;
+  }
+
   // rte_flow_validate of a sample rule matching `pattern`, with `action` (or
   // none) and a fate, QUEUE 0 or else DROP: 0 if accepted, else the last
   // negative errno.
@@ -189,6 +203,34 @@ class RteFlowBackend {
                                     {RTE_FLOW_ITEM_TYPE_UDP, &vxlan_udp_spec, nullptr, &udp_mask},
                                     {RTE_FLOW_ITEM_TYPE_VXLAN, nullptr, nullptr, nullptr},
                                     {RTE_FLOW_ITEM_TYPE_END, nullptr, nullptr, nullptr}};
+    rte_flow_item_ipv6 ip6_spec{}, ip6_mask{};
+    ip6_spec.hdr.dst_addr.a[0] = 0x20;
+    ip6_spec.hdr.dst_addr.a[1] = 0x01;
+    ip6_spec.hdr.dst_addr.a[15] = 0x01;
+    for (unsigned int i = 0; i < 16; i++) {
+      ip6_mask.hdr.dst_addr.a[i] = 0xff;
+    }
+    const rte_flow_item ipv6_sample[4] = {
+        {RTE_FLOW_ITEM_TYPE_ETH, nullptr, nullptr, nullptr},
+        {RTE_FLOW_ITEM_TYPE_IPV6, &ip6_spec, nullptr, &ip6_mask},
+        {RTE_FLOW_ITEM_TYPE_UDP, &udp_spec, nullptr, &udp_mask},
+        {RTE_FLOW_ITEM_TYPE_END, nullptr, nullptr, nullptr}};
+    const rte_flow_item rss_wildcard[4] = {
+        {RTE_FLOW_ITEM_TYPE_ETH, nullptr, nullptr, nullptr},
+        {RTE_FLOW_ITEM_TYPE_IPV4, nullptr, nullptr, nullptr},
+        {RTE_FLOW_ITEM_TYPE_UDP, nullptr, nullptr, nullptr},
+        {RTE_FLOW_ITEM_TYPE_END, nullptr, nullptr, nullptr}};
+    rte_flow_item_gtp gtp_spec{}, gtp_mask{};
+    gtp_spec.hdr.teid = rte_cpu_to_be_32(0x10000000);
+    gtp_mask.hdr.teid = RTE_BE32(UINT32_MAX);
+    // The GTP-U item implies UDP port 2152; leave the UDP item unmatched so
+    // the sample is valid on drivers that refuse a UDP port beside GTP-U.
+    const rte_flow_item gtpu_sample[5] = {
+        {RTE_FLOW_ITEM_TYPE_ETH, nullptr, nullptr, nullptr},
+        {RTE_FLOW_ITEM_TYPE_IPV4, &ip_spec, nullptr, &ip_mask},
+        {RTE_FLOW_ITEM_TYPE_UDP, nullptr, nullptr, nullptr},
+        {RTE_FLOW_ITEM_TYPE_GTPU, &gtp_spec, nullptr, &gtp_mask},
+        {RTE_FLOW_ITEM_TYPE_END, nullptr, nullptr, nullptr}};
     rte_flow_attr ingress{};
     ingress.ingress = 1;
     const int base = TrySample(port, ingress, sample, nullptr);
@@ -210,6 +252,26 @@ class RteFlowBackend {
     const rte_flow_action count_action{RTE_FLOW_ACTION_TYPE_COUNT, &count};
     c.count_action = TrySample(port, ingress, sample, &count_action) == 0;
     c.tunnel_match = TrySample(port, ingress, vxlan, nullptr) == 0;
+    c.ipv6_match = TrySample(port, ingress, ipv6_sample, nullptr) == 0;
+    c.gtpu_match = TrySample(port, ingress, gtpu_sample, nullptr) == 0;
+    rte_flow_action_rss rss{};
+    rss.func = RTE_ETH_HASH_FUNCTION_DEFAULT;
+    rss.level = 0;
+    rss.types = RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_NONFRAG_IPV4_UDP;
+    rss.key_len = 0;
+    rss.key = nullptr;
+    const uint16_t rss_queue = 0;
+    rss.queue_num = 1;
+    rss.queue = &rss_queue;
+    c.rss_action = TryRss(port, ingress, sample, rss);
+    if (!c.rss_action) {
+      // ice_hash refuses a queue list with a pattern and i40e refuses header
+      // spec/mask fields for RSS; try the queue-less form on a wildcard
+      // ETH/IPV4/UDP pattern.
+      rss.queue_num = 0;
+      rss.queue = nullptr;
+      c.rss_action = TryRss(port, ingress, rss_wildcard, rss);
+    }
     rte_flow_attr transfer{};
     transfer.transfer = 1;
     c.transfer = TrySample(port, transfer, sample, nullptr) == 0;

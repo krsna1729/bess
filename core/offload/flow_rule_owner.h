@@ -84,6 +84,9 @@ struct FlowCapabilities {
   bool async = false;           // installs complete later (else at once)
   bool count_action = false;    // per-rule counters
   bool mark_action = false;     // MARK on matched packets
+  bool rss_action = false;      // per-rule RSS action
+  bool ipv6_match = false;      // matching an IPv6 pattern
+  bool gtpu_match = false;      // matching a GTP-U pattern (UDP 2152 + GTP)
   uint32_t mark_bits = 0;       // usable MARK width
   bool transfer = false;        // switch-domain (transfer) rules
   bool tunnel_match = false;    // matching on tunnel headers

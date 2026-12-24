@@ -32,6 +32,9 @@ FlowCapabilities Nic() {
   c.async = true;
   c.count_action = true;
   c.mark_action = true;
+  c.rss_action = true;
+  c.ipv6_match = true;
+  c.gtpu_match = true;
   c.mark_bits = 32;
   return c;
 }
@@ -237,6 +240,31 @@ TEST(FlowRuleOwnerTest, RteFlowBackendReportsNoPortWithoutADevice) {
   int error = 0;
   EXPECT_FALSE(backend.Validate(0, rule, error));
   EXPECT_NE(0, error);
+}
+
+// The new hints travel through the owner unchanged and remain hints: a port
+// that reports only `supported` still installs, and a port that reports RSS,
+// IPv6 and GTP-U patterns exposes those answers.
+TEST(FlowRuleOwnerTest, RssIpv6AndGtpuCapabilitiesAreHintsNotGates) {
+  FakeFlowBackend backend;
+  FlowCapabilities port0;
+  port0.supported = true;
+  backend.SetCapabilities(0, port0);
+  backend.SetCapabilities(1, Nic());
+  FlowRuleOwner<FakeFlowBackend> owner(backend, {});
+  const FlowCapabilities none = owner.CapabilitiesOf(0);
+  EXPECT_TRUE(none.supported);
+  EXPECT_FALSE(none.rss_action);
+  EXPECT_FALSE(none.ipv6_match);
+  EXPECT_FALSE(none.gtpu_match);
+  const FlowCapabilities all = owner.CapabilitiesOf(1);
+  EXPECT_TRUE(all.rss_action);
+  EXPECT_TRUE(all.ipv6_match);
+  EXPECT_TRUE(all.gtpu_match);
+  EXPECT_EQ(InstallError::kOk, owner.Install(0, 1, 11).status) << "hints do not refuse";
+  backend.Complete(1);
+  owner.Poll([](const Completion &) {});
+  EXPECT_EQ(RuleState::kInstalled, owner.StateOf(FlowRuleHandle{1, 1}));
 }
 
 // Only `supported` gates an install: the other capabilities are hints, and
