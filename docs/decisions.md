@@ -6558,11 +6558,13 @@ has removed) a rule: a rule the device took is always tracked.
 
 **Change (2026-12-24).** The capability hints cover the two shapes the UPF steering work needs to choose between
 port-level RSS and a per-pattern `rte_flow` RSS action: `ipv6_match` (fully masked IPv6 destination and UDP port),
-`gtpu_match` (IPv4/UDP port 2152 and a masked GTP-U TEID) and `rss_action` (the IPv4/UDP sample with an RSS action,
-types `RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_UDP`, one queue, and a key sized to the device's `hash_key_size`). They remain
-hints; only `supported` gates installation. The fake-backend test checks the new fields pass through unchanged and
-do not gate an install. Evidence: `offload_flow_rule_owner_test` 15/15 in the fast tree; the probe still has not met
-a hardware PMD with flow operations. No driver-name inference.
+`gtpu_match` (IPv4, an unmatched UDP item and a masked GTP-U TEID; matching GTP flags, message type or UDP port 2152
+beside GTP-U is refused by mlx5, ice, i40e and iavf) and `rss_action` (the IPv4/UDP sample with an RSS action, types
+`RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_UDP`, no fixed key, one queue first and a queue-less variant second because Intel
+drivers refuse a queue list or key beside a pattern). They remain hints; only `supported` gates installation. The
+fake-backend test checks the new fields pass through unchanged and do not gate an install. Evidence:
+`offload_flow_rule_owner_test` 15/15 in the fast tree; the probe still has not met a hardware PMD with flow
+operations. No driver-name inference.
 
 ## D-071 Portability: one architecture boundary (core/arch), generic fallback for every kernel (M21)
 
