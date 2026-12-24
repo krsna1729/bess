@@ -171,7 +171,7 @@ validates the software against the unix-socket and pcap ports, DPDK's
 | AF_XDP zero-copy | not validated (copy mode only) | C-HW |
 | `MBUF_FAST_FREE`, MT-lockfree Tx, PortOut lock elision | not enabled; needs a PMD that advertises it and a workload | C-HW |
 | Checksum offload on transmit | negotiated per port and reported (`GetCapabilities` `PortInfo`); real-NIC correctness not validated | MODERNIZATION.md K4.4b, D-082 |
-| `rte_flow` offload (`offload/rte_flow_backend.h`) | probed against the null PMD only; lifecycle tested over the fake device | D-070 |
+| `rte_flow` offload (`offload/rte_flow_backend.h`) | probed against the null PMD only; lifecycle tested over the fake device; capability samples include RSS action, IPv6 and GTP-U | D-070 |
 | Hardware meter backend | not implemented | C-HW |
 | Certification matrix (Intel, NVIDIA/Mellanox, virtio, representors) | not run | D-070 |
 
