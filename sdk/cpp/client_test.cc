@@ -12,6 +12,7 @@
 #include <deque>
 #include <format>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <variant>
@@ -455,6 +456,37 @@ TEST(SdkClient, Applied) {
   EXPECT_FALSE(a->replayed);
   EXPECT_FALSE(a->request_id.empty());
   EXPECT_EQ(h.f->sent.size(), 1u);
+}
+
+TEST(SdkClient, GeneratedRequestIdsAreUniqueAcrossThreads) {
+  Harness h(1);
+  constexpr int kThreads = 8;
+  constexpr int kPerThread = 1024;
+  std::vector<std::string> ids;
+  ids.reserve(kThreads * kPerThread);
+  std::mutex mu;
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&] {
+      std::vector<std::string> local;
+      local.reserve(kPerThread);
+      for (int i = 0; i < kPerThread; ++i) {
+        local.push_back(h.c->NewTransaction().request_id());
+      }
+      std::lock_guard lock(mu);
+      ids.insert(ids.end(), local.begin(), local.end());
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  std::set<std::string> unique(ids.begin(), ids.end());
+  EXPECT_EQ(ids.size(), size_t(kThreads * kPerThread));
+  EXPECT_EQ(unique.size(), ids.size());
+  for (const auto &id : ids) {
+    EXPECT_EQ(id.size(), 32u);
+    EXPECT_EQ(id.find_first_not_of("0123456789abcdef"), std::string::npos);
+  }
 }
 
 TEST(SdkClient, ReplaceScopePacksTheScopeAndItsObjects) {

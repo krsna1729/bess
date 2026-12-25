@@ -177,10 +177,15 @@ Result<Applied> Finish(const pb::ApplyTransactionRequest &req,
 }
 
 std::string NewRequestId() {
-  std::random_device rd;
-  std::string id;
-  for (int i = 0; i < 4; i++) {
-    id += std::format("{:08x}", rd());
+  thread_local std::random_device rd;
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string id(32, '0');
+  for (int i = 0; i < 4; ++i) {
+    auto value = rd();
+    for (int digit = 7; digit >= 0; --digit) {
+      id[i * 8 + digit] = kHex[value & 0xf];
+      value >>= 4;
+    }
   }
   return id;
 }
