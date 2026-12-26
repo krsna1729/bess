@@ -10533,25 +10533,23 @@ addresses into the frame (D-153): the addresses had a writer in the resource
 layer and no reader on the packet path, so a frame crossed a routing boundary
 with the addresses it arrived with.
 
-### G1 current status and next work (updated 2026-10-01)
+### G1 status (updated 2026-12-26)
 
-G1.1 pipeline desired state, the G1.2b dependency-safe transaction core and
-providers, and the G1.2c unary typed transaction RPC are implemented. D-032
-adds the generic session slice, now ExactMatch → K5 Meter → Router with the
-classifier writing both ids from its rule result (D-174 removed the action
-table). Do not rebuild those pieces from the older G1.2 design below.
+G1 is complete at the 1.x control contract. G1.1 desired-state pipelines,
+the G1.2b dependency-safe transaction core and providers, and the G1.2c
+unary and persistent-stream transaction RPC are implemented and driven by
+the Go, C++ and Python SDKs. D-032 gives the generic session vertical slice
+(ExactMatch → K5 Meter → Router, with the classifier writing both ids from its
+rule result; D-174 removed the action table). The full-chain live gate
+(`live_transaction_bench --chain session`) covers prepare-failure rollback
+and Mpps under sustained updates, and scope snapshots/replacements are
+public in all three SDKs.
 
-Next, integrate `ScopeCell` into transaction publication so a supported
-`VISIBILITY_ATOMIC` scope switches one complete old/new policy version.
-Then extend the full-chain live gate with prepare-failure injection and Mpps
-measurements under sustained updates. D-027's live benchmark is useful
-evidence, but it measures ExactMatch rule churn, not that complete chain.
-
-Still open after that gate: production streaming/bulk RPC and `ReplaceScope`.
-`GetSystem`/capabilities (G1.3), C++ bessctl (G1.7, D-226) and transaction
-statistics/events (G1.4) are complete. Generic Mode W operation
-rings remain deliberately deferred until two real consumers need them (D-008;
-§31.3 item 2).
+G1.3 `GetSystem`/`GetCapabilities`/`GetSchema`, G1.4 stats/events, G1.5–G1.6
+Go and C++ SDKs, G1.7 C++ `bessctl` (including retiring the legacy commands,
+D-226), G1.8 the v2 Admin service and G1.9 HTTP are done; see section 14
+below for the current status. Generic Mode W operation rings remain
+deliberately deferred until two real consumers need them (D-008; §31.3 item 2).
 
 ### Following stages
 
@@ -11046,8 +11044,8 @@ drive the design.
 | 7 | P1 | **K7.1 route domains** (`RouteDomainId`, `ApplyRouteSet`) | Network Instance workarounds | VRFs, multi-tenant routers | complete (D-039; unified into `Router` by D-046) |
 | 8 | P1 | **G1.4 resource statistics API over K6** (`GetStats`/`WatchStats`) | per-object polling and custom aggregation | every NF | closed as realized (D-211): module actions, `WatchEvents`/`WatchCounters`, D-210 final values; no generic RPC |
 | 9 | P1 | **K9 bounded packet store + G1.4 event channel** | custom buffering and unreliable notifications | NAT/ARP pending queues, punt paths | K9 packet store complete; event channel complete (D-211: `WatchEvents`/`EventHub`) |
-| 10 | P2 | **Worker affinity and cross-worker handoff:** first expose the effective RSS configuration and queue-to-worker mapping, then generic handoff (DRR's ingress ring is the first instance, D-019) | UPF-specific queue plumbing, multi-worker limits | NAT, stateful firewall, DRR | queued |
-| 11 | P2 | **Narrow hardware steering:** a lifecycle-managed `rte_flow` interface for the flow shapes actually needed. Capabilities come from exact feature tests with conservative fallback, never driver-name guesses (the PMD's current GTP checksum inference by driver name is to be replaced) | UPF-maintained PMD code | N0 vif demux | queued |
+| 10 | P2 | **Worker affinity and cross-worker handoff:** first expose the effective RSS configuration and queue-to-worker mapping, then generic handoff (DRR's ingress ring is the first instance, D-019) | UPF-specific queue plumbing, multi-worker limits | NAT, stateful firewall, DRR | core primitives complete: PMD RSS key/hash-fields/RETA configuration and applied readback (#212, #213), `GetSystem` placement snapshot (#216), Queue per-worker handoff counts (#209) and live hold (#214), Split-to-Queue burst test (#210); direct-NIC placement is C-HW |
+| 11 | P2 | **Narrow hardware steering:** a lifecycle-managed `rte_flow` interface for the flow shapes actually needed. Capabilities come from exact feature tests with conservative fallback, never driver-name guesses (the PMD's current GTP checksum inference by driver name is to be replaced) | UPF-maintained PMD code | N0 vif demux | partial: fake-device lifecycle and RSS/IPv6/GTP-U capability probes landed (#215, D-070); real-NIC validation is C-HW, and replacing the PMD's driver-name GTP checksum inference remains open |
 | later | -- | IPv6 routes, fragmentation/reassembly, more NIC features | remaining protocol limits | -- | -- |
 
 **Decided with the user (2026-09-28), next after D-027:**
@@ -11150,7 +11148,7 @@ survey (entry 99, D-016); HashLB and ACL on G, L2Forward on C (entry 100,
 D-017). The accepted trade-off still open: multi-tuple
 WildcardMatch lookups on small tables are +15..+31% (§31.3 item 1).
 
-### 31.3 Remaining work (updated 2026-10-01)
+### 31.3 Remaining work (updated 2026-12-26)
 
 1. **The multi-tuple small-table miss cost** (the D-014 trade-off; not
    blocking). The root cause is known: `rte_hash` misses on small tables
@@ -11223,14 +11221,13 @@ WildcardMatch lookups on small tables are +15..+31% (§31.3 item 1).
      `CONSISTENCY_SCOPE_SNAPSHOT` over the RPC, refused (not downgraded) for
      resources that cannot provide it. The earlier packed `ScopeCell` word was
      deleted.
-   **Pending:**
-   the Python SDK rebuild. Done since
-   2026-10-01: the shipped scope consumer (D-197); production streaming (Go,
-   C++ and Python SDKs over `Control.TransactionChannel`); `GetSystem` and
-   capabilities (G1.3, D-225); G1.4 stats/events on the shipped surfaces
-   (`WatchEvents`/`EventHub`, `WatchCounters`, D-210 final values; D-211); the
-   C++ SDK and bessctl on the public SDK (G1.6, G1.7; legacy commands retired
-   by D-226).
+   Done since 2026-10-01: the Python SDK rebuild (D-146); the shipped scope
+   consumer (D-197); production streaming (Go, C++ and Python SDKs over
+   `Control.TransactionChannel`); `GetSystem` and capabilities (G1.3, D-225);
+   G1.4 stats/events on the shipped surfaces (`WatchEvents`/`EventHub`,
+   `WatchCounters`, D-210 final values; D-211); the C++ SDK and bessctl on the
+   public SDK (G1.6, G1.7; legacy commands retired by D-226). No G1 item is
+   pending.
    Generic Mode W remains intentionally deferred until two consumers need it
    (D-008, item 2 above).
 7. **Graph changes without pauses:** publish connections and tasks via RCU.
