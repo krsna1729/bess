@@ -13,7 +13,7 @@ This is a source-level inventory of explicit dependency declarations in tracked 
 | GitHub Actions cache | `actions/cache@v6` | `.github/workflows/ci.yml`; major tag, not an immutable commit SHA. |
 | GitHub-hosted runner | `ubuntu-24.04` | `.github/workflows/ci.yml`; OS release label, not an image digest. |
 | Compilers in current CI | `gcc-14` / `g++-14` and `clang-19` / `clang++-19` | `.github/workflows/ci.yml`, installed by `env/install-deps.sh build`; major package/tool names, not exact package builds. GCC 14 replaced the distro-default GCC 13 on 2026-09-25 (C++23 deducing `this`). |
-| BESS project metadata | `1.0.0` | `meson.build`; project version, not a dependency. |
+| BESS project metadata | `1.1.0` | `meson.build`; project version, not a dependency. |
 | C++ language level | C++23 | `meson.build`; language-standard requirement, not a compiler version pin. |
 
 ## C/C++ libraries and build tools
