@@ -850,20 +850,22 @@ on it without this one: its descriptors are committed beside the client
 (`sdk/go/controlv2`), and nothing in it needs the C++ tree, a codegen step or a
 running bessd.
 
-A consumer pins it by revision. No tag exists yet, so what can be pinned today is
-a branch, resolved once and recorded as a pseudo-version:
+A consumer pins a released module tag, or between releases a branch or commit
+resolved once and recorded as a pseudo-version:
 
 ```sh
+go get github.com/krsna1729/bess/sdk/go@v1.1.0
+# before a tag:
 go get github.com/krsna1729/bess/sdk/go@develop
 # require github.com/krsna1729/bess/sdk/go v0.0.0-20261016142821-0fb10e55b202
 ```
 
-The plan is a tag, and it must carry the module's directory: a module in a
-subdirectory is released as `git tag sdk/go/vX.Y.Z <commit>`, because that is the
-name the module proxy looks for. Push it on a commit CI has already run -- the
-release workflow triggers on tags -- and remember that a published tag is
-immutable for consumers: the proxy caches it, so moving one is not a fix but a
-different module.
+A release tag carries the module's directory: a module in a subdirectory is
+released as `git tag sdk/go/vX.Y.Z <commit>`, because that is the name the module
+proxy looks for. Push it on a commit CI has already run -- the release workflow
+triggers on tags -- and remember that a published tag is immutable for
+consumers: the proxy caches it, so moving one is not a fix but a different
+module.
 
 Only an *unpinned* query reads the default branch: `go get ....@latest` uses the
 repository's default branch, which is `develop`, where the work lands -- not
