@@ -259,10 +259,9 @@ for the updated G1 status.
 | K — dataplane substrate | K1–K7 complete | K8 is consumer-driven; G1 is next. |
 | L — batch runtime (VPP-derived) | Planned | Parallel performance track (section 27): L1 measurability first. |
 
-Current software sequence: **G1 → D → F**, with H/I
-hardening alongside those stages. K8 is lower priority and should start when a
-consumer requires fragmentation/reassembly. C-HW stays a separate, non-blocking
-hardware gate.
+Current software sequence: **D → F**, with H/I hardening alongside those
+stages. K8 is lower priority and should start when a consumer requires
+fragmentation/reassembly. C-HW stays a separate, non-blocking hardware gate.
 
 **Historical G0 closure evidence:** The counts in the following paragraph record
 G0's original verification checkpoint, not the current full-suite count. Current
@@ -5386,18 +5385,19 @@ Add a regression test or process-level smoke that launches actual daemon mode un
 ## Order of work
 
 The roadmap letters are workstream labels, not an execution sequence. The
-foundations below are complete; the remaining plan starts at G1:
+foundations below are complete; the remaining plan starts at D:
 
 ```text
 COMPLETE
 A / B / C-software / E
 J live-update pilot (subsumed by K1)
 G0 transactional control core
+G1 public API/SDKs (G1.1–G1.9)
 K1 RCU/QSBR -> K2 object/action tables -> K3 classifiers -> K4 packet primitives
   -> K5 metering -> K6 worker-local stats -> K7 routes/next hops
 
 NEXT
-G1 public API/SDKs -> D -> F
+D -> F
 
 K8 fragmentation/reassembly: start when a consumer requires it.
 H/I hardening: proceed incrementally alongside the sequence.
