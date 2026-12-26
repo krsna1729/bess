@@ -8783,7 +8783,7 @@ Lower priority than K1–K3 and K5/K6.
 ---
 
 
-## 14. Phase G1 — desired-state API and thin language SDKs — IN PROGRESS
+## 14. Phase G1 — desired-state API and thin language SDKs — COMPLETE (1.x contract)
 
 After G0 and enough K resources exist to design against real semantics, expose
 the new public API. K1–K7 now provide the resource contracts G1 exposes.
@@ -11620,10 +11620,7 @@ Every hardware acceleration must retain a software fallback with identical BESS 
 10. **Optimize only after correctness and representative measurement.**
 11. **Hardware absence must not stall software architecture.**
 Closed: A, B-software, C-software, E, J (subsumed by K1), G0, K1–K7, K9,
-G1.1, G1.2a single-table updates, G1.2b transaction core, G1.2c unary RPC and
-persistent transaction streams, G1.2d scope snapshots with a shipped consumer
-(D-197), G1.5, G1.6, G1.7, G1.8, G1.9, and M2
-curated plugin package.
+G1 (G1.1–G1.9), and M2 curated plugin package.
 Partial: F, H, and I. Not started: D and K8 (consumer-driven).
 ---
 
@@ -11636,23 +11633,19 @@ The current status below supersedes this baseline; detailed evidence remains
 in the dated entries above.
 
 Closed: A, B-software, C-software, E, J (subsumed by K1), G0, K1–K7, K9,
-G1.1, G1.2a, G1.2b transaction core, G1.2c unary RPC and persistent
-transaction streams, G1.2d scope snapshots with a shipped consumer (D-197),
-G1.5, G1.6, G1.7, G1.8, G1.9, and M2 curated
-plugin package.
+G1 (G1.1–G1.9), and M2 curated plugin package.
 Partial: F, H, and I. Not started: D and K8 (consumer-driven).
 C-HW remains a separate deferred hardware-validation track.
 
-**Start here:** §14 G1 status and §31.3 remaining work, updated 2026-11-25;
+**Start here:** §14 G1 status and §31.3 remaining work, updated 2026-12-26;
 entry 168 lists the November landings. Historical entries below/above record
 what was planned at the time; do not reopen completed transaction
 core/providers or duplicate the D-032 session slice.
 
-**Next software work:** the Python SDK rebuild; continue Phase L (section 27)
-as a parallel performance track. The
-unary control-path ceiling arms parked on 2026-10-17
-(performance-contract.md §4) resume when a consumer's numbers ask for them.
-Do not block software work on real-NIC validation.
+**Next software work:** continue Phase L (section 27) as a parallel
+performance track; G1 has no pending item. The unary control-path ceiling arms
+parked on 2026-10-17 (performance-contract.md §4) resume when a consumer's
+numbers ask for them. Do not block software work on real-NIC validation.
 
 Benchmarks are run through `omarchy-benchmark` (pinned, isolated,
 performance governor); multithreaded gbench rows must self-pin each thread,
