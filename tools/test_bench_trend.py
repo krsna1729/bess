@@ -628,9 +628,9 @@ class RunFileTest(unittest.TestCase):
         with mock.patch("sys.stdout") as stdout:
             bt.targets(None)
         printed = "".join(call.args[0] for call in stdout.write.call_args_list)
-        for binary in ("core/ring_bench", "core/fib_bench",
-                       "core/classifier_bench"):
+        for binary in ("core/fib_bench", "core/classifier_bench"):
             self.assertIn(binary, printed)
+        self.assertNotIn("core/ring_bench", printed.split())
 
 
 @unittest.skipUnless(yaml, "PyYAML is not installed")

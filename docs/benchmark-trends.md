@@ -44,7 +44,6 @@ no wall-clock pacing, no dependency on an idle machine.
 
 | Binary | Instances | Why |
 |---|---|---|
-| `ring_bench` | `BM_RingRteMpsc/1,2` | DPDK ring primitives in caller-owned memory; no EAL. Producer counts above the allowed CPUs minus one skip themselves, and a hosted runner has four CPUs, so 4 and 16 are not in the subset |
 | `fib_bench` | `BM_LookupLpmVec`, `BM_LookupFib` at 1K and 64K routes | routing lookup, the most latency-sensitive dataplane path; table setup is identical per run |
 | `packet_bench` | alloc/free, bulk alloc/free, head data, append/trim, metadata | packet primitives every pipeline touches; plain pool, no hugepages |
 | `packet_checksum_bench` | one contiguous raw-checksum shape and one computed-checksum shape | checksum kernels, fixed packet bytes |
@@ -53,9 +52,13 @@ no wall-clock pacing, no dependency on an idle machine.
 | `classifier_bench` | `BM_DirectExtract`, `BM_TypedTableLookup` at batches 1, 8, 16, 32 | classification/extraction, the first pipeline stage |
 
 Excluded deliberately: anything that starts threads or paces work with sleeps
-(`stats_bench`, `transaction_bench`, `mempool_bench` pipeline families, the
-RCU grace-period family), and any benchmark whose argument product would run
-hundreds of instances (for example `BM_ComputeChecksums`' full product).
+(`ring_bench`, `stats_bench`, `transaction_bench`, `mempool_bench` pipeline
+families, the RCU grace-period family), and any benchmark whose argument
+product would run hundreds of instances (for example `BM_ComputeChecksums`'
+full product). `ring_bench`'s `BM_RingRteMpsc` spawns producer threads and
+times their contention with the consumer; within-run history showed swings of
+up to ~60% at commits that do not touch the ring, so it stays a standalone
+benchmark for an isolated host (`docs/benchmarking.md`).
 
 Every binary runs twice per commit:
 
@@ -153,7 +156,7 @@ One record per run:
 {"schema":1,"date":"...","kind":"nightly","commit":"<tip sha>",
  "hardware":{"model":"...","kernel":"...","runner_image":"...","fingerprint":"..."},
  "commits":[{"sha":"...","date":"...","subject":"..."}],
- "benchmarks":{"BM_RingRteMpsc/2":[{"commit":"...","ratio":1.012,
+ "benchmarks":{"BM_LookupFib/routes:65536":[{"commit":"...","ratio":1.012,
    "median_ns":48.3,"baseline_ns":47.7,"ci":[0.99,1.04],"cv":0.008,
    "eligible":true,"stable":true,"regressed":false}]},
  "flagged":["..."],"clean":["..."],"run_url":"..."}

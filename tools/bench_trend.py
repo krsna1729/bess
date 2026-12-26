@@ -51,7 +51,6 @@ ROOT = Path(__file__).resolve().parents[1]
 # The measured subset.  A small, deterministic set that touches independent
 # subsystems and avoids threads, sleeps and time-based pacing:
 #
-#   ring_bench             DPDK ring primitives, caller-owned memory, no EAL
 #   fib_bench              LPM/FIB lookup; table setup only (same shape each run)
 #   packet_bench           packet alloc/free and header edits on a plain pool
 #   packet_checksum_bench  checksum kernels over contiguous packets
@@ -63,10 +62,12 @@ ROOT = Path(__file__).resolve().parents[1]
 # no benchmark here starts threads or paces work with wall-clock sleeps, the
 # two properties that make the rest of the benchmark tree unsuitable for a
 # shared hosted runner.  `threshold` is the per-benchmark default (5%).
+#
+# `ring_bench` is deliberately absent: its producer threads measure shared-core
+# scheduling as well as ring operations; within-run swings reached ~60% at
+# commits that do not touch the ring.  Run it on an isolated host instead
+# (docs/benchmarking.md).
 SUITE = (
-    # One and two producers: the ring benchmark skips producer counts above
-    # the allowed CPUs minus one, and a hosted runner has four.
-    {"binary": "core/ring_bench", "filter": r"^BM_RingRteMpsc/(1|2)$"},
     {"binary": "core/fib_bench",
      "filter": r"^BM_Lookup(LpmVec|Fib)/routes:(1024|65536)$"},
     {"binary": "core/packet_bench",
