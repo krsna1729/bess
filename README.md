@@ -8,8 +8,8 @@ BESS was created by Sangjin Han and is developed at the University of California
 
 ## Quickstart on Ubuntu 24.04
 
-Choose a tag on [GitHub Releases](https://github.com/krsna1729/bess/releases).
-If there is no tagged release yet, [build from source](#build-with-meson).
+Choose a release tag on [GitHub Releases](https://github.com/krsna1729/bess/releases),
+or [build from source](#build-with-meson) instead.
 The daemon needs x86-64-v3 (including AVX2) on amd64 or Armv8.2-A on arm64.
 For this example, use a machine with at least two available CPUs on one
 NUMA node and no other BESS daemon on port 10514. No NIC binding, hugepage

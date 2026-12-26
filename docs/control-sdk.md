@@ -844,7 +844,7 @@ state before deciding.
 
 ## Shipping the Go SDK (D-145)
 
-`sdk/go` is a module of its own (`github.com/krsna1729/bess/sdk/go`, go 1.24, with
+`sdk/go` is a module of its own (`github.com/krsna1729/bess/sdk/go`, Go 1.27.2, with
 grpc and protobuf the only direct requirements), so another repository can depend
 on it without this one: its descriptors are committed beside the client
 (`sdk/go/controlv2`), and nothing in it needs the C++ tree, a codegen step or a
@@ -855,24 +855,23 @@ resolved once and recorded as a pseudo-version:
 
 ```sh
 go get github.com/krsna1729/bess/sdk/go@v1.1.0
-# before a tag:
+# between releases, a branch or commit; go.mod records the resolved pseudo-version:
 go get github.com/krsna1729/bess/sdk/go@develop
-# require github.com/krsna1729/bess/sdk/go v0.0.0-20261016142821-0fb10e55b202
 ```
 
-A release tag carries the module's directory: a module in a subdirectory is
-released as `git tag sdk/go/vX.Y.Z <commit>`, because that is the name the module
-proxy looks for. Push it on a commit CI has already run -- the release workflow
-triggers on tags -- and remember that a published tag is immutable for
-consumers: the proxy caches it, so moving one is not a fix but a different
+A release pushes two tags on the same commit CI has already run: `vX.Y.Z`, which
+matches `[project].version` in `sdk/python/pyproject.toml` and starts the release
+workflow, and `sdk/go/vX.Y.Z`, the module tag the Go proxy looks up. The module
+tag carries the module's directory because a module in a subdirectory is released
+as `git tag sdk/go/vX.Y.Z <commit>`. Remember that a published tag is immutable
+for consumers: the proxy caches it, so moving one is not a fix but a different
 module.
 
-Only an *unpinned* query reads the default branch: `go get ....@latest` uses the
-repository's default branch, which is `develop`, where the work lands -- not
-`master`, the archival mirror of upstream, which no release path names. A query
-that names a revision -- `@develop`, `@0fb10e5`, `@v0.1.0` -- uses it and needs no
-default branch at all. (Before the flip, `@latest` answered "no matching versions
-for query latest", because the default branch had no `sdk/` in it.)
+An unpinned `go get ....@latest` selects the highest `sdk/go/vX.Y.Z` release
+tag; it uses the default branch only when no matching version exists. The
+default branch is `develop`, where the work lands -- not `master`, the archival
+mirror of upstream, which no release path names. A query that names a revision
+-- `@v1.1.0`, `@v1.0.0`, `@develop`, `@0fb10e5` -- uses it directly.
 
 Working in two checkouts at once is what a `go.work` is for: it is machine-local
 and untracked here, it points the module path at a local directory, and it
