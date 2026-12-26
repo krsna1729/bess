@@ -56,9 +56,9 @@ Excluded deliberately: anything that starts threads or paces work with sleeps
 families, the RCU grace-period family), and any benchmark whose argument
 product would run hundreds of instances (for example `BM_ComputeChecksums`'
 full product). `ring_bench`'s `BM_RingRteMpsc` spawns producer threads and
-times their contention with the consumer; hosted-runner history showed
-20-200% jumps at unchanged commits, so it stays a standalone benchmark for an
-isolated host (`docs/benchmarking.md`).
+times their contention with the consumer; within-run history showed swings of
+up to ~60% at commits that do not touch the ring, so it stays a standalone
+benchmark for an isolated host (`docs/benchmarking.md`).
 
 Every binary runs twice per commit:
 

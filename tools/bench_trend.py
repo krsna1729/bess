@@ -64,8 +64,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # shared hosted runner.  `threshold` is the per-benchmark default (5%).
 #
 # `ring_bench` is deliberately absent: its producer threads measure shared-core
-# scheduling as well as ring operations, and hosted-runner runs showed
-# 20-200% jumps at unchanged commits.  Run it on an isolated host instead
+# scheduling as well as ring operations; within-run swings reached ~60% at
+# commits that do not touch the ring.  Run it on an isolated host instead
 # (docs/benchmarking.md).
 SUITE = (
     {"binary": "core/fib_bench",
