@@ -168,11 +168,82 @@ file is the reasoning.
 | D-146 | C++, Python and Go are all first-class control_v2 SDKs, and the Python one is rebuilt clean-room: a fresh client taking `pybess.sdk`'s place - the same transaction discipline (one request id per logical transaction, recovery through `GetTransaction`, the daemon epoch, typed resources and typed outcomes) over the same wire, with no legacy service and no place in the runtime package (D-135). It amends D-104's count of two supported SDKs | accepted |
 | D-147 | The firewall table: a masked 5-tuple policy where a port range costs no tuple (the ports are checked after the group's masked key, so a range adds no group, no mask and no entry - what WildcardMatch cannot do without spending 2n-2 prefixes per field of its budget, D-102), IPv4 and IPv6 in one table (the family is part of a group's identity, so a v4 rule never sees a v6 packet and a rule with no prefix sees both), the first match in rule order wins, and a packet the table cannot judge is dropped rather than passed by a catch-all; the module publishes the whole policy as one `<name>/rules` singleton (D-129). Amended 2026-10-18: the same policy can be **scanned** (`FirewallScan`) rather than indexed, sharing the index's predicate, validation and normalization so the two cannot drift | accepted; the module's singleton superseded by D-179 |
 | D-148 | The desired-state clear is bounded in the daemon, not in the client: a listed resource owns its contents, so an empty list clears a map, and today that is one transaction with one op per entry - refused whole by the engine's retire budget (`retire_high_water()/2`, "split it"). `TransactionEngine::ApplyBatched` applies what fits and halves on the budget refusal, and `ApplyResourcesLocked` calls it; convergence rather than atomicity, and the busy retry moves inside it because a caller looping over the whole request would re-apply batches that already applied, an erase of an already-erased key being refused ("not found"), not ignored | accepted |
+| D-149 | A status surface for controllers: one call, facts not predictions | accepted (2026-10-18) |
+| D-150 | Periodic control-side work for modules: the framework owns the clock, the module owns the work | accepted (2026-10-18) |
+| D-151 | Armed counter limits are a library a module's tick uses | accepted (2026-10-18) |
+| D-152 | Worker-side crossing events: an opt-in, exact only for a key pinned to one worker | accepted (2026-10-18) |
+| D-153 | The Router writes a resolved next hop's addresses into the frame | accepted (2026-10-18) |
+| D-154 | Per-worker keyed counters: one plane per worker, sized to the workers that exist | accepted (2026-10-18) |
+| D-155 | The Router routes: a destination and a domain in, the FIB's hop out | accepted (2026-10-18) |
+| D-156 | The Router module exposes next-hop groups | accepted (2026-10-19) |
+| D-157 | The forwarding chain is one library function: the appliance and the Router module call the same two | accepted (2026-10-19) |
+| D-158 | A route domain exists from the first route written into it | accepted (2026-10-19) |
+| D-159 | What the eventing plan dropped: no framework sweep, no watch RPC, no built-in fill watch | accepted (2026-10-19) |
+| D-160 | A hop that forwards nowhere is a blackhole route, and the module counts it | accepted (2026-10-19) |
+| D-161 | IPLookup is retired | accepted (2026-10-19) |
+| D-162 | A miss and an unresolved neighbor can punt to a gate, beside drop and count | accepted (2026-10-19) |
+| D-163 | A group route's flow hash reads the fields the graph names | accepted (2026-10-19) |
+| D-164 | A connected route is the subnet of an interface's own address | accepted (2026-10-19) |
+| D-165 | The daemon watches every resource's fill against its stated capacity | accepted (2026-10-19); superseded by D-193 |
+| D-166 | A resource states its own fill level, and the daemon's default is a fraction of the capacity | accepted (2026-10-19) |
+| D-167 | The module's destination path resolves a burst in one lookup per domain run | accepted (2026-10-19) |
+| D-168 | A module's metadata names are configuration, defaulting to the names a graph already uses | accepted (2026-10-19) |
+| D-169 | The result plan is the key plan mirrored: both destinations, masks, packed copy ops | accepted (2026-10-20) |
+| D-170 | A large resource is read as bounded pages, not one message | accepted (2026-10-20) |
+| D-171 | ResetResources empties a named table without a key round trip | accepted (2026-10-20) |
+| D-172 | A classifier rule carries a result record, not an action reference | accepted |
+| D-173 | No wire-compatibility promise before 1.0 | superseded by D-215 |
+| D-174 | ActionTable is deleted; a classifier rule names its meter and next hop itself | accepted |
+| D-175 | IPv4 neighbor resolution: ARP resolver over the neighbor table and the expiry wheel | accepted (2026-10-21) |
+| D-176 | IPv6 neighbor discovery on the same resolver and neighbor table | accepted (2026-10-21) |
+| D-177 | A metadata reader declares its contract: best-effort, required, or optional with a default | accepted (2026-10-21; best-effort default superseded by D-195) |
+| D-178 | Connected and local route derivation, and local delivery as its own hop kind | accepted (2026-10-21) |
+| D-179 | Firewall rules are keyed and priority-ordered; a transaction rebuilds the policy once | accepted (2026-10-22) |
+| D-180 | Module capability descriptors: state ownership, flow affinity, update model, consistency | accepted (2026-10-23) |
+| D-181 | A classifier result field nothing downstream reads is compiled out, not a failure | accepted (2026-10-23) |
+| D-182 | ConnTrack can mark each packet with its connection status | accepted (2026-10-23) |
+| D-183 | The Router routes IPv6 by destination and resolves its own neighbors | accepted (2026-10-22) |
+| D-184 | Path health: next-hop availability and active/standby groups in the Router | accepted (2026-10-23) |
+| D-185 | The NIC's rte_flow MARK reaches modules as a metadata attribute | accepted (2026-10-23) |
+| D-186 | WildcardMatch takes an inclusive range per field | accepted (2026-10-23) |
+| D-187 | A referenced resource may declare a key holder | accepted (2026-10-24) |
+| D-188 | One checked packet parse for Firewall, ConnTrack, Router and HashLB | accepted (2026-10-24) |
+| D-189 | Table plumbing as installed helpers; WildcardMatch and ExactMatch are adapters over them | accepted (2026-10-23) |
+| D-190 | Owner kernel files: low-level code stays with its owner | accepted (2026-10-24) |
+| D-191 | Table resources for plugins: the in-place rule adapters installed, a rebuild adapter in the library | accepted (2026-10-24) |
+| D-192 | Reduce check cost locally; cross-module shortcuts require independent proof | accepted (2026-10-26) |
 | D-193 | Shared module-drop and resource-occupancy metrics; lifetime drop counters use KeyedCounters, and bounded resource-fill sweeps resume by name | accepted |
 | D-194 | Shared owner-counter reporting with module/observation labels; preserve drop, punt and task-run meanings without packet-path changes | accepted |
 | D-195 | Metadata reads and updates require graph bindings by default; distinguish missing producers from packet-metadata exhaustion | accepted |
 | D-196 | Exercise classifier records in UPF, broadband and firewall policy graphs; reuse the shipped generic quota/event consumer | accepted |
 | D-197 | Ship a vSwitch scope-snapshot consumer: bind compound policy and cache revision together; wire-control whole tenant roots | accepted |
+| D-198 | Dataplane memory: hugepage-first, a declared fallback, a limit, one way to ask | accepted (2026-11-20) |
+| D-199 | The meter set as an installed transactional resource; Meter is its adapter | proposed (2026-10-25); implemented |
+| D-200 | An owner applies transactions to its own resources: `ResourceRegistry::ApplyOwned` | proposed (2026-10-25); implemented |
+| D-201 | The packet store as an installed library; PacketStore is its adapter | proposed (2026-10-25); implemented |
+| D-202 | A Router's resource names can be set by its owner | proposed (2026-10-25); implemented |
+| D-203 | Caller-owned meter state storage | proposed (2026-10-25); implemented |
+| D-206 | The framework places memory: hugepages first, normal pages past them, glibc admitted exactly | proposed (2026-10-30); implemented |
+| D-207 | A strict memory budget: every byte admitted, refused, or reported | proposed (2026-10-31); implemented |
+| D-208 | Exact tables hold their deleted key slots: no `rte_hash` defer queue | accepted (2026-11-03) |
+| D-209 | bessd takes no transparent hugepages: 4 KiB pages or reserved hugepages only | accepted (2026-11-05) |
+| D-210 | an applied operation may return bytes, and the record keeps them | accepted (2026-11-23) |
+| D-211 | G1.4 closes on the shipped stats and event surfaces | accepted (2026-11-25) |
+| D-212 | IPv6 connected and local routes derive by the same rules | accepted (2026-11-25) |
+| D-213 | A scope replacement is part of one transaction | accepted (2026-11-27) |
+| D-214 | The control listener: plaintext only on this machine, mutual TLS 1.3 beyond it | accepted (2026-12-03) |
+| D-215 | The BESS 1.x wire contract: a frozen 1.0 image and a blocking schema gate | accepted (2026-12-10) |
+| D-216 | Releases: exact-ref signatures, a tag-only publish job, a signed wheel | accepted (2026-12-11) |
+| D-217 | A plugin of a static bessd links none of what bessd contains | accepted (2026-12-11) |
+| D-218 | DPDK 26.11 LTS; a pool's normal-page part is mapped for DMA as heap memory | accepted (2026-12-11) |
+| D-219 | Filtered event reads skip other types in the hub and wake only matching readers | accepted (2026-12-16) |
+| D-220 | A resume refuses a module placed on more workers than it allows | accepted (2026-12-20) |
+| D-221 | Meter's `worker_exclusive`: lock-free meters where the graph steers each meter to one worker | accepted (2026-12-21) |
+| D-222 | Queue exports accepted handoffs by producing worker | accepted (2026-12-21) |
+| D-223 | PMDPort accepts an explicit RSS key, hash fields and RETA | accepted (2026-12-23) |
+| D-224 | Explicit RSS pins Toeplitz and reports the applied settings | accepted (2026-12-24) |
+| D-225 | GetSystem returns one coherent system snapshot | accepted (2026-12-24) |
+| D-226 | Legacy bessctl commands retired; G1.7 closed | accepted (2026-12-24) |
 
 
 ---
@@ -14105,7 +14176,8 @@ simulated-hugepage tests are not valid under that setting: they fill a fixed nor
 
 ## D-199 The meter set as an installed transactional resource; Meter is its adapter
 
-**Status:** proposed (2026-10-25; the incremental index 2026-10-30). Follows D-191's promotion pattern; keeps
+**Status:** proposed (2026-10-25); implemented (`dcdf19b0`, 2026-10-29;
+incremental index 2026-10-30). Follows D-191's promotion pattern; keeps
 D-021, D-032 and D-129's semantics and D-198's admission; does D-021's deferred trimming of `Clone()`'s
 O(capacity) copy.
 **Code:** `core/meter/meter_resource.{h,cc}` (new), `core/meter/meter_resource_codec.h` (new),
@@ -14219,7 +14291,8 @@ the resource.
 
 ## D-200 An owner applies transactions to its own resources: `ResourceRegistry::ApplyOwned`
 
-**Status:** proposed (2026-10-25). Narrows D-074's "applying transactions stays with the control plane" to "applying
+**Status:** proposed (2026-10-25); implemented (`c620deca`, 2026-10-29).
+Narrows D-074's "applying transactions stays with the control plane" to "applying
 to *another owner's* resources"; ends D-183's `check_includes.py` exemption for `core/modules/router.cc`.
 **Code:** `core/dataplane/resource_registry.h` (`OwnedApplyResult`, `ApplyOwned`),
 `core/dataplane/transaction_engine.{h,cc}` (`ApplyOwned`, the ownership check in `ApplyImpl`, `Counted`),
@@ -14295,7 +14368,8 @@ be delegated (one module applying to resources another registered).
 
 ## D-201 The packet store as an installed library; PacketStore is its adapter
 
-**Status:** proposed (2026-10-25). Amends D-129's amendment (the store's container) and applies D-198 to it.
+**Status:** proposed (2026-10-25); implemented (`6ee4110e`, 2026-10-29).
+Amends D-129's amendment (the store's container) and applies D-198 to it.
 **Code:** `core/dataplane/packet_store.{h,cc}` (new), `core/framework/packet_store_codec.h` (new),
 `core/dataplane/packet_store_test.cc` (new), `core/modules/packet_store.{h,cc}`, `core/meson.build`,
 `tools/api_classes.json`, `docs/plugin-api.md`, `docs/dataplane-tables.md`.
@@ -14394,7 +14468,8 @@ owner thread (the store is single-owner by design; the module's rings are the ha
 
 ## D-202 A Router's resource names can be set by its owner
 
-**Status:** proposed (2026-10-25). Amends D-183 (the Router as an installed library).
+**Status:** proposed (2026-10-25); implemented (`a8e58eb1`, 2026-10-29).
+Amends D-183 (the Router as an installed library).
 **Code:** `core/route/router.{h,cc}` (`RouterResourceNames`), `core/route/router_transaction_test.cc`.
 
 **Problem.** `route::Router` named its five resources `<name>/next_hops`, `/neighbors`, `/next_hop_state`, `/routes`
@@ -14415,7 +14490,8 @@ one module prefix and distinct names register separately; a route written to one
 
 ## D-203 Caller-owned meter state storage
 
-**Status:** proposed (2026-10-25). Extends the experimental meter library.
+**Status:** proposed (2026-10-25); implemented (`9725167f`, 2026-10-29).
+Extends the experimental meter library.
 **Code:** `core/meter/meter.h`, `core/meter/meter_test.cc`.
 
 **Problem.** Appliance builders cannot co-locate token buckets with their session
@@ -14438,7 +14514,8 @@ the same caller-owned storage.
 
 ## D-206 The framework places memory: hugepages first, normal pages past them, glibc admitted exactly
 
-**Status:** proposed (2026-10-30). Amends D-198 (`--mem_fallback` now defaults on).
+**Status:** proposed (2026-10-30); implemented (`29d9d3cd`, 2026-10-31).
+Amends D-198 (`--mem_fallback` now defaults on).
 **Code:** `core/utils/dpdk_memory.{h,cc}`, `core/framework/memory_scope.{h,cc}`, `core/packet_pool.{h,cc}`,
 `core/runtime/{opts.cc,startup.h,runtime_state.cc}`, `core/control/{api_v2.cc,dataplane_transactions.{h,cc}}`, `protobuf/control_v2.proto` (and the
 generated SDKs), `core/classifier/{concurrent_masked.{h,cc},concurrent_exact.cc,rte_hash_exact.h}`,
@@ -14573,7 +14650,8 @@ for the `malloc_heap_alloc` populate patch (then `UnfaultedHeapBytes` goes).
 
 ## D-207 A strict memory budget: every byte admitted, refused, or reported
 
-**Status:** proposed (2026-10-31). Builds on D-198 and D-206; carries RT-1 (`fix/bp1-glibc-arenas`, glibc arena
+**Status:** proposed (2026-10-31); implemented (D-207 commits, 2026-10-31).
+Builds on D-198 and D-206; carries RT-1 (`fix/bp1-glibc-arenas`, glibc arena
 cap) as its first commit.
 **Code:** `core/utils/dpdk_memory.{h,cc}`, `core/dataplane/{resource.h,transaction_engine.{h,cc}}`,
 `core/control/{dataplane_transactions.{h,cc},api_v2.{h,cc}}`, `core/api_server.cc`,

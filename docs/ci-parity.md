@@ -65,8 +65,9 @@ for it (`CPU_FLOOR`). `--arch` only shows another architecture's commands
   ships libxdp/libbpf for arm64). `gcc-generic` is x86 with
   `-Darch_generic=true`: `core/arch/` and the owner kernel files take their portable paths, the ones a
   third architecture runs, and everything (benchmarks too) builds and tests
-  against them. All three are experimental (cannot block a merge) until they
-  have been green; `check-pins` already holds them to the gating pins.
+  against them. The arm64 lanes gate on pull requests; `gcc-generic` remains
+  experimental (cannot block a merge). `check-pins` already holds them to the
+  gating pins.
 - **Release semantics.** `gcc-release` (`--release-semantics`) builds and
   tests with `-Dbuildtype=release`, as a release ships: `-O3`, NDEBUG (no
   `assert()`, no `_GLIBCXX_ASSERTIONS`, `BESS_FLOW_OWNER_CHECKS=0`). The
@@ -198,7 +199,15 @@ same script (`env/install-deps.sh`). The container is limited to 8 CPUs and
   resolve from bessd, the libraries it loads or the plugin's own (plugin-api.md,
   D-217).
 
-## First release and Python index publishing
+## Release and Python index publishing
+
+**Current state (2026-12-26):** v1.0.0 and v1.1.0 are published GitHub
+Releases. Each has its `bess_sdk-<version>-py3-none-any.whl` wheel and
+Sigstore bundle attached. On 2026-12-24, three dispatches for v1.0.0 ran:
+`index: verify` passed, and `testpypi` and `pypi` failed with
+`invalid-publisher` because the Trusted Publishers described in step 3 are not
+yet configured. v1.1.0 has not been dispatched. The procedure below is the
+release and remaining index setup.
 
 1. Merge the release changes to the default branch. The branch CI run is
    the rehearsal: download both `bess-<commit>-linux-*` Actions artifacts,
@@ -212,7 +221,7 @@ same script (`env/install-deps.sh`). The container is limited to 8 CPUs and
    with the repository `GITHUB_TOKEN` (`contents: write`). No PAT, stored
    signing key or registry credential is needed. Restrict `v*` tag creation
    to release maintainers and block tag updates and deletion.
-3. To use a Python index, create separate GitHub environments called
+3. **Python index (pending).** Create separate GitHub environments called
    `testpypi` and `pypi`, restrict them to deployments from the default
    branch, and require reviewers (disable self-approval for production).
    In each index, a maintainer account configures a

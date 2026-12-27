@@ -27,6 +27,8 @@ package ships generated code for the control protocol only.
 Download and verify `bess_sdk-<version>-py3-none-any.whl` from
 [GitHub Releases](https://github.com/krsna1729/bess/releases) using the
 [quickstart's verification command](https://github.com/krsna1729/bess/blob/develop/README.md#quickstart-on-ubuntu-2404).
+PyPI index publishing is pending trusted-publisher setup
+([docs/ci-parity.md](../../docs/ci-parity.md)); use the release wheel.
 Then install it in a virtual environment (Python 3.10+):
 
 ```sh

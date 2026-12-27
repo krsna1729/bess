@@ -30,11 +30,16 @@ propose it unprompted.
   with `tools/bootstrap_dpdk.py`.  It reads the single pinned source record
   in `deps/dpdk.json`, verifies the SHA256 before extraction, and installs the
   pkg-config file under `deps/dpdk-<ver>/install/lib/pkgconfig/`.
-- **Python is not part of the runtime or the clients.** `bessd`, `bessctl`, the
-  C++ SDK and the tools are C++; the Go SDK is Go. pybess, the Python bessctl,
-  `requirements.txt` and the installer's `python` mode left with D-140
-  (2026-10-16). The build and the checks do use `python3` from the standard
-  library (Meson, `tools/*.py`); no third-party Python package is needed.
+- **Python is not part of the runtime.** `bessd`, `bessctl`, the C++ SDK and
+  the tools are C++; the Go SDK is Go, and the standalone Python SDK (D-146)
+  is a client package. pybess, the Python bessctl, `requirements.txt` and the
+  installer's `python` mode left with D-140 (2026-10-16). The build and its
+  C++/Go checks use `python3` from the standard library (Meson, `tools/*.py`)
+  plus `python3-pyelftools` for DPDK's `pmdinfogen.py`; no pip package or
+  virtual environment is needed there. `PyYAML` is optional for one
+  benchmark-trend test and is not installed by the builder. The Python SDK CI
+  job uses a virtual environment with pinned `grpcio-tools`, `grpcio` and
+  `protobuf` to regenerate and test the wheel.
 - **Commit author identity**: the WSL sandbox auto-set a wrong identity
   (`root@PARAM.localdomain`). Environment-specific -- on the Arch machine this
   session moved to, commits are authored correctly (`Saikrishna Edupuganti
@@ -85,9 +90,12 @@ export PKG_CONFIG_PATH="$(tools/bootstrap_dpdk.py --print-pkg-config-path):${PKG
 meson setup build/gcc -Dcpu=x86-64-v3 -Daf_xdp=auto
 meson compile -C build/gcc -j8
 meson test -C build/gcc --no-rebuild --print-errorlogs
-meson test -C build/gcc --no-rebuild --suite python --print-errorlogs
-meson test -C build/gcc --no-rebuild --suite integration --print-errorlogs
-meson test -C build/gcc --no-rebuild --suite benchmarks --print-errorlogs
+meson test -C build/gcc --no-rebuild --suite architecture --print-errorlogs
+meson test -C build/gcc --no-rebuild --suite bessctl --print-errorlogs
+meson test -C build/gcc --no-rebuild --suite live --print-errorlogs
+meson test -C build/gcc --no-rebuild --suite plugin --print-errorlogs
+meson test -C build/gcc --no-rebuild --suite sdk --print-errorlogs
+# -Dbuild_benchmarks=true adds --suite benchmarks; -Dbuild_fuzzers=true adds --suite fuzz.
 ```
 
 CI configures `-Daf_xdp=required` and runs the same Meson graph with both GCC
@@ -204,9 +212,28 @@ control-plane CLI remains source-tree tooling while its redesign is pending
 (see §14.4 in the roadmap); Phase E verifies the installed Python API
 separately.
 
+**Superseded (D-037, D-041, D-120, D-135, D-140):** the installed tree ships
+`bin/bessctl` as the `bessd` multicall and the external `bess-dev` plugin
+package; the Python runtime and legacy client are gone. The paragraphs above
+record the Phase E closure state.
+
 ## Status snapshot
 
-### Roadmap end-state status (2026-10-05)
+**Current status (2026-12-26).** The latest signed release is **v1.1.0**
+(`6176dd10`, 2026-12-26), with Linux x86_64/aarch64 packages, `.deb`, image,
+standalone `bessctl`, the C++ SDK (`bess-sdk` .deb) and a Python SDK wheel on
+GitHub Releases; the Go SDK is the `sdk/go/v1.1.0` module tag.
+The G1 public API/SDK program and the transactional dataplane, statistics,
+events and steering primitives are landed; the C++, Go and Python SDKs cover
+the same control operations. Remaining software work is tracked in §31.3,
+§31.4 and sections 27-29: small-table miss cost, Mode W rings when a consumer
+exists, pause-bound BPF/URLFilter commands, DRR's same-worker ring skip, RCU
+publication for graph changes, Phase L batching, Phase N functions and
+consumer-driven K8 fragmentation. Hardware validation (C-HW) is a separate
+gate. Python index publishing awaits Trusted Publisher configuration
+([docs/ci-parity.md](docs/ci-parity.md)).
+
+### Roadmap end-state status (updated 2026-12-26)
 
 Against `BESS_Modernization_End_State_Roadmap.md` (milestones M0-M27, Appendix J). Each milestone's record is its
 decision (docs/decisions.md) and log entry; the performance matrices are in `docs/performance-contract.md` sections 4
@@ -221,27 +248,28 @@ and 5; hardware status in `docs/compatibility.md`.
 | M9 flow, M10 expiry, M11 handoff, M12 decision cache, M13 edit plan | done (M13 experimental, not adopted) | D-052, D-056, D-053, D-054, D-062, D-063 |
 | M14 L2, M15 L3, M16 selection, M17 conntrack, M18 NAT, M19 tunnel | done | D-064, D-073, D-065, D-066, D-067, D-080, D-081, D-068, D-078, D-079, D-083, D-069, D-085 |
 | M20 offload | software done; hardware lab not run | D-070 |
-| M21 portability | done; arm64 lanes experimental | D-071 |
-| M22 hardening | done; sanitizer lanes experimental; fuzz corpora replayed in CI | D-072, entry 160 |
+| M21 portability | done; arm64 CI lanes run on `ubuntu-24.04-arm` | D-071 |
+| M22 hardening | done; ASan/TSan lanes run in CI; fuzz corpora replayed in CI | D-072, entry 160 |
 | M23 ergonomics | done (persona samples, installed `examples/sdk_samples`, compile-time negative tests) | entry 162; docs/plugin-api.md |
 | M24 reference appliances | done: R1-R5 installed-tree (R4 driven over the control API); R1 also links without bessd. R4 is a reduced session datapath (downlink, `PdrLikeRule{ue_ip, action}`, linear scan): the session-compiler appliance for real is the roadmap's P1 row 7, the UPF slice in the upf repo, and it is **not** covered by this row | D-086, D-094, D-095 |
 | M25 observability | done: metrics, events, pressure, DPDK tracing; histograms wait for a consumer | D-076, D-084, D-089 |
-| M26 release | done: metadata, SBOM, tarball, .deb, image; signing blocked on keys | D-075, D-087 |
-| M27 control SDK | C++, Go and Python; Python has a standalone CI wheel with live recovery coverage, scope builders and persistent transaction streams | D-082, D-088, D-146, D-210 |
+| M26 release | done: keyless signed v1.0.0/v1.1.0 releases, metadata, SBOM, tarball, .deb, image, arm64 and wheel; PyPI index pending | D-075, D-087, D-216 |
+| M27 control SDK | C++, Go and Python; Python has a standalone CI wheel (attached to releases) with live recovery coverage, scope builders and persistent transaction streams | D-082, D-088, D-146, D-210 |
 | Plugin unload (roadmap 28.4) | done | D-090 |
 
 Appendix J, audited item by item (2026-10-05): the one gap (plugin unload lifetime) is closed by D-090; the
 meter/stats row by D-091; the fuzz row by CI replaying the corpora; the hardware row by `docs/compatibility.md`;
 R4 on the installed tree by D-094; "direct appliance build does not require framework" by D-095.
-Still partial, each with its record: the update-under-load and memory-at-scale matrices have named gaps
-(performance-contract.md); no checked-in assembly-shape artifact (binary inspection is outside this program's
-tooling); arm64 and sanitizer lanes are not yet gating; "no BESS action language" is a review rule without a mechanical check (the
-runtime's side has one: `check_includes.py` forbids `core/runtime/` every networking battery). Hardware certification (C-HW) is tracked separately and not run.
+The assembly-shape review is checked in ([assembly-shape.md](docs/assembly-shape.md), probe
+`core/arch/asm_shape.cc`). Still partial, each with its record: the update-under-load and memory-at-scale
+matrices have named gaps (performance-contract.md); "no BESS action language" is a review rule without a
+mechanical check (the runtime's side has one: `check_includes.py` forbids `core/runtime/` every networking
+battery). Hardware certification (C-HW) is tracked separately and not run.
 
-### Roadmap phase audit (2026-09-24)
+### Roadmap phase audit (2026-09-24; statuses updated 2026-12-26)
 
-This dated table is a snapshot, not the current handoff; see §14 and §31.3
-for the updated G1 status.
+This table began as the 2026-09-24 audit. Rows updated to the current
+handoff cite their evidence; see §14 and §31.3 for details.
 
 | Workstream | Status | Boundary / next step |
 |---|---|---|
@@ -249,19 +277,20 @@ for the updated G1 status.
 | B — packet/mbuf | Software complete | Hardware-only validation remains in C-HW. |
 | C — Linux I/O | Software complete | Physical-NIC validation/acceleration remains in C-HW. |
 | C-HW — hardware | Deferred | Separate NIC/lab program; does not block software work. |
-| D — portability/ARM | Not started | D1–D4 remain, including the D3 `rte_bpf` evaluation. |
+| D — portability/ARM | Partial | D2 done (D-126); arm64 CI gates (D4 software part); D1, D3 `rte_bpf` and real-ARM validation remain. |
 | E — Meson | Complete | Meson is the BESS build/test/install graph. |
-| F — operations | Partial | Packaging, releases, SBOM, observability, and tooling lanes remain. |
+| F — operations | Partial | Releases, SBOM and packaging landed; PyPI index publishing remains pending; hardware validation is C-HW. |
 | G0 — transactional core | Complete | Internal C++ desired-state/transaction engine is landed. |
-| G1 — public API/SDKs | In progress | G1.1 pipeline API done; G1.2 dataplane resource transactions next. |
+| G1 — public API/SDKs | Complete | G1.7 closed (#217, #223); see the status above and §31.3. |
 | H / I — language and type safety | Partial | Continue incrementally; K6 added a typed `WorkerId`. |
 | J — live table updates | Complete, subsumed | Pilot succeeded; current lifetime mechanism is K1 `RcuDomain`/`RcuPtr`. |
-| K — dataplane substrate | K1–K7 complete | K8 is consumer-driven; G1 is next. |
+| K — dataplane substrate | K1–K7 complete | K8 is consumer-driven; G1 is closed (D-211, D-226). |
 | L — batch runtime (VPP-derived) | Planned | Parallel performance track (section 27): L1 measurability first. |
 
-Current software sequence: **D → F**, with H/I hardening alongside those
-stages. K8 is lower priority and should start when a consumer requires
-fragmentation/reassembly. C-HW stays a separate, non-blocking hardware gate.
+Current software sequence: the remaining items in §31.3; K8 is lower priority and
+should start when a consumer requires fragmentation/reassembly; D1, D3 and
+real-ARM validation remain future tracks, as do Phases L/N. C-HW stays a
+separate, non-blocking hardware gate.
 
 **Historical G0 closure evidence:** The counts in the following paragraph record
 G0's original verification checkpoint, not the current full-suite count. Current
@@ -5248,7 +5277,7 @@ against it -- `daemon reset` goes over gRPC, so no sudo is involved. That is
 the real CI path (the sugar runner that rewrites `->`), which is how the
 pre-fix/post-fix module-test evidence for `a0688fcf` was produced.
 
-## Known issues / explicit follow-ups (not yet fixed)
+## Known issues / explicit follow-ups
 
 - [x] **Daemon mode (`bessd` without `-f`) recursed in logging on glog >= 0.7** —
       fixed by `05413f53` (entry 54): the `fopencookie()` feedback path is gone,
@@ -5341,11 +5370,8 @@ Add a regression test or process-level smoke that launches actual daemon mode un
       `rte_eth_xstats_get()` approach sketched in the old note is still
       the right shape for it. (Old upstream PR #1007 is still relevant
       prior art if that need arises.)
-- [ ] `DPDK_VER` is duplicated (`build.py` and `core/Makefile` each hardcode
-      it) and must be bumped in both places by hand — documented with a
-      comment, not structurally fixed (see `9e8c4af1` commit message for why
-      the obvious fix — `core/extra.mk` — doesn't work: it's `-include`d too
-      late relative to where `DPDK_INSTALL_DIR` is first used).
+- [x] `DPDK_VER` duplication — superseded by Meson and the single pin in
+      `deps/dpdk.json`; `build.py` and `core/Makefile` were removed.
 - [x] `core/kmod` (legacy out-of-tree VPort kernel module) — resolved by
       full removal rather than the originally-proposed "make it optional"
       (see the completed-work log entry for this, and Phase C below).
@@ -7853,10 +7879,11 @@ TSO bits, and binds the checksum operation only when its independent checksum
 capability is also effective. Specific tunnel TSO support does not imply
 generic tunnel support.
 
-The relevant pinned DPDK contracts are in
-[`rte_mbuf_core.h`](deps/dpdk-25.11.3/lib/mbuf/rte_mbuf_core.h#L198-L274),
-[`rte_ethdev.c`](deps/dpdk-25.11.3/lib/ethdev/rte_ethdev.c#L2680-L2716), and
-[`rte_ethdev.h`](deps/dpdk-25.11.3/lib/ethdev/rte_ethdev.h#L6751-L6777).
+The relevant pinned DPDK contracts (DPDK 25.11.3, the pin at the time; the
+current pin is in `deps/dpdk.json`) are in
+`deps/dpdk-25.11.3/lib/mbuf/rte_mbuf_core.h` (lines 198-274),
+`deps/dpdk-25.11.3/lib/ethdev/rte_ethdev.c` (lines 2680-2716), and
+`deps/dpdk-25.11.3/lib/ethdev/rte_ethdev.h` (lines 6751-6777).
 
 ##### Mbuf flags and header-length mapping
 
@@ -7886,8 +7913,8 @@ rule. DPDK has no separate outer L4-length field. The actual
 `RTE_MBUF_F_TX_TUNNEL_*` encoding is set when inner checksum offload or outer
 UDP checksum offload needs it; outer IPv4-header checksum alone does not imply
 an inner/tunnel request. BESS derives these fields from caller-supplied offsets,
-not packet parsing. See pinned [`rte_mbuf_core.h`](deps/dpdk-25.11.3/lib/mbuf/rte_mbuf_core.h#L297-L373)
-and [`BuildMetadata`](core/packet_tx_checksum.cc#L388-L528).
+not packet parsing. See pinned `deps/dpdk-25.11.3/lib/mbuf/rte_mbuf_core.h`
+(lines 297-373) and [`BuildMetadata`](core/packet_tx_checksum.cc#L388-L528).
 
 ##### Source-verified PMD boundaries
 
@@ -7920,7 +7947,7 @@ only to their matching generic BESS encodings and have separate ethdev
 configuration prerequisites described above. DPDK's specific GTP flag does not
 grant checksum capability or imply that the PMD updates GTP-specific payload
 fields. The protobuf value `3` is appended without changing existing enum
-numbers. See [`rte_mbuf_core.h`](deps/dpdk-25.11.3/lib/mbuf/rte_mbuf_core.h#L230-L272).
+numbers. See `deps/dpdk-25.11.3/lib/mbuf/rte_mbuf_core.h` (lines 230-272).
 
 ##### Finalization, ordering, and ownership
 
@@ -9459,11 +9486,11 @@ Do not fold the CLI into the privileged daemon merely because both are C++.
 ---
 
 
-## 16. Phase D — ARM64 + portable architecture — NOT STARTED
+## 16. Phase D — ARM64 + portable architecture — PARTIAL
 
 Phase D remains important but no longer blocks completed G0/K1–K7 or the next
-K stages. D1–D4 are not started; real ARM performance remains a separate
-hardware gate.
+K stages. D2 is done (D-126); the arm64 lanes gate the D4 software validation.
+D1, D3 (`rte_bpf`) and real ARM performance remain open.
 
 ### D1 — architecture layer
 
@@ -9544,16 +9571,14 @@ Real ARM performance remains a later hardware gate and must not block software a
 
 Some Phase F prerequisites are now complete because Meson landed.
 
+Done since this list was written (D-072, D-075, D-087, D-216): signed amd64
+and arm64 OCI images, `.deb` packages, SBOM, reproducible release metadata,
+sanitizer lanes, and the clang-tidy gate.
+
 Remaining work:
 
-- signed amd64 OCI image;
-- signed arm64 OCI image;
-- `.deb`;
-- SBOM;
 - dependency update automation;
-- reproducible release metadata;
-- sanitizer lanes;
-- static-analysis/format tooling;
+- clang-format enforcement;
 - metrics exporter built on K6;
 - explicit supported dependency/toolchain matrix.
 
@@ -11129,11 +11154,11 @@ res, err := tx.Commit(ctx) // Applied | Rejected{per-op errors} | Conflict; GetT
   and are superseded where re-measured.
 - **Release builds** work since the protobuf
   `-Wno-error=(maybe-)uninitialized` fix for generated code.
-- **Live-daemon module tests:** `bessctl/run_module_tests.py` needs a
-  daemon it can start (root). Point it at the build tree:
-  - `BESSD_BINARY` at the built `core/bessd`;
-  - `PYTHONPATH` and `BESS_PROTOBUF_ROOT` at
-    `build-*/protobuf/generated/python`.
+- **Live-daemon tests:** run `meson test -C <build> --suite live`; each test
+  binary starts its own unprivileged `bessd` (`--mem_backing=normal
+  -skip_root_check`). See [docs/testing.md](docs/testing.md). The old
+  `bessctl/run_module_tests.py` harness was removed with the Python runtime
+  (D-135, D-140).
 - **Concurrency guarantees are deterministic tests** (D-007). Mutation-check
   each new one once, by removing the protection and watching it fail. Put
   the result in the commit message, not in a patch file.

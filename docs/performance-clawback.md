@@ -170,36 +170,55 @@ The apparent throughput drop in `s2s` ($576 \to 409\text{ Mpps}$) and simple for
 
 ---
 
-## Dataplane clawback roadmap (future work)
+## Dataplane clawback roadmap (2026-09-30; status 2026-12-26)
 
-To claw back performance lost to structural overhead and library updates, the following six targeted optimizations are planned:
+The 2026-09-30 characterization listed six targeted optimizations. Current
+status is noted per item; the measurements above are unchanged.
 
-### 1. `Sink::ProcessBatch` raw mbuf bulk free
+### 1. `Sink::ProcessBatch` raw mbuf bulk free — landed
+
+`Sink::ProcessBatch` calls `PacketFreeBatch`, which selects the raw-free path
+for eligible bursts (`core/packet.h`; D-034).
 - **Problem**: Current's `Sink` calls `rte_pktmbuf_free_bulk`, which iterates through every mbuf checking refcounts, indirect pools, and chained segments. In simple forwarding benchmarks, all mbufs are direct, single-segment packets from a single default pool.
 - **Fix**: Port D-034's `PacketFreeBulk` raw-free path directly into `Sink::ProcessBatch`. When all packets in a burst satisfy the raw-free preconditions (direct mbufs, single segment, single pool, refcount 1), invoke `rte_mbuf_raw_free_bulk`.
 - **Expected Gain**: Reduces per-packet freeing overhead in `Sink` by $25\text{--}35\%$, directly boosting `s2s` and simple forwarding pipeline throughput closer to hardware limits.
 
-### 2. Small-table Cuckoo lookup dispatch bypass
+### 2. Small-table Cuckoo lookup dispatch bypass — landed
+
+`CuckooMap::FindSlot` keeps tables with fewer than 1024 buckets on the scalar
+loop and dispatches to SIMD from 1024 buckets onward (`core/utils/cuckoo_map.h`;
+D-034).
 - **Problem**: For tiny tables ($\le 16$ entries), `CuckooMap::Find` suffers a $+14\text{--}18\%$ latency penalty due to the runtime AVX2 CPU-check trampoline and vector setup overhead.
 - **Fix**: Introduce a compile-time branch in `CuckooMap::Find`: for maps with capacity $\le 16$ entries, jump directly to the scalar comparison loop, bypassing the vector dispatcher entirely.
 - **Expected Gain**: Eliminates the $+14\text{--}18\%$ latency tax for small embedded hash tables without sacrificing the $46\text{--}63\%$ speedup on tables $\ge 4\text{K}$ entries.
 
-### 3. Replacement of DPDK IPv4 checksum fallback
+### 3. Replacement of DPDK IPv4 checksum fallback — landed in packet paths
+
+Production callers use `bess::utils::CalculateIpv4NoOptChecksum`; the DPDK
+macros remain only in benchmarks and tests as the comparison oracle.
 - **Problem**: `BmIpv4NoOptChecksumDpdk` regressed $+260\%$ due to upstream DPDK 25.11 macro changes in `rte_ipv4_udptcp_cksum`.
 - **Fix**: Replace references to the unoptimized DPDK scalar fallback with BESS's internal `bess::utils::Ipv4NoOptChecksum`, which runs consistently across all toolchains and architectures.
 - **Expected Gain**: Recovers the $+260\%$ regression on non-offloaded IPv4 checksum paths.
 
-### 4. Vectorized classification in ExactMatch and WildcardMatch
+### 4. Vectorized classification in ExactMatch and WildcardMatch — not adopted
+
+The current hot path uses fused single-field kernels and result records
+(D-121, D-172), not an AVX2 gather loop. This remains a candidate only if a
+measured workload justifies it.
 - **Problem**: Modularization of `ExactMatch` and `WildcardMatch` separated batch loops into `Classify` and `ClassifyBatch` helper functions. While maintainable, scalar rule iteration adds per-packet dispatch cost.
 - **Fix**: Implement an AVX2 vectorized rule gather and comparison loop for 4-tuple and 5-tuple keys, analogous to the SIMD match helper in CuckooMap.
 - **Expected Gain**: Recovers $20\text{--}30\%$ throughput in `acl`, `exactmatch`, and `iplookup` multi-rule pipelines.
 
-### 5. Coalesced atomic statistics updates in Sink
+### 5. Coalesced atomic statistics updates in Sink — moot
+
+`Sink::ProcessBatch` now only frees packets; interface statistics are not
+updated there (`core/modules/sink.cc`).
 - **Problem**: `Sink::ProcessBatch` currently issues multiple memory stores and counter updates per batch.
 - **Fix**: Accumulate packet count and byte count in registers across the batch and perform a single write to module interface statistics per burst.
 - **Expected Gain**: Eliminates store-forwarding stalls and cache line contention on termination modules.
 
-### 6. Automatic SPSC/MPSC queue mode selection (implemented in D-036)
+### 6. Automatic SPSC/MPSC queue mode selection — landed (D-036)
+
 - **Problem**: `Queue` previously hardcoded `rte_ring_mp_enqueue_burst` on all paths, incurring atomic CAS loop contention on ring head/tail pointers even when only one upstream worker thread fed the queue.
 - **Fix**: Decision D-036 implemented dynamic SPSC/MPSC binding using BESS's active worker graph. At `PreResume`, if `num_active_workers() <= 1`, the queue binds `rte_ring_sp_enqueue_burst`; otherwise it binds `rte_ring_mp_enqueue_burst`.
 - **Measured Gain**: Verified in microbenchmarks and live pipelines: SPSC reduces per-packet latency by $24.5\%$ at 32-burst ($0.42\text{ vs }0.56\text{ ns}$) and $62\text{--}71\%$ at smaller bursts ($0.74\text{ vs }2.60\text{ ns}$ at burst 8). Live pipelines processed 47.5M packets across multiple workers and 1.5M packets in single-worker SPSC mode with zero regressions.

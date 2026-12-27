@@ -8,7 +8,9 @@ controller writes it again.
 
 Go (`github.com/krsna1729/bess/sdk/go/bess`), C++ (`sdk/cpp`) and Python
 (`sdk/python`, D-146) are first-class clients over the same wire. The
-[Python SDK](../sdk/python/README.md) ships as a standalone wheel in CI.
+[Python SDK](../sdk/python/README.md) ships as a standalone wheel in CI and is
+attached to GitHub Releases; PyPI index publishing is pending trusted-publisher
+configuration ([ci-parity.md](ci-parity.md)).
 Go
 (`*ConflictError`, `*RejectedError`, `*BusyError`, `*TransportError`,
 `*DaemonRestartedError`, `*StaleResourceError`, `*InvalidRequestError`):
