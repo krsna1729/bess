@@ -12,8 +12,10 @@ sudo bash env/install-deps.sh build
 
 The `runtime` mode installs the libraries bessd (and bessctl, which is bessd)
 loads, and tcpdump; no Python (D-135). The `build` mode adds the compiler,
-Meson/Ninja, and native development dependencies (the build itself runs
-Python: Meson, `tools/`). The `vm` mode installs QEMU/KVM, NUMA, and
+Meson/Ninja, native development dependencies, system Python 3 (stdlib) and
+`python3-pyelftools` for DPDK's `pmdinfogen.py`; no pip packages or virtual
+environment are needed. `PyYAML` is optional for one benchmark-trend test and
+is not installed by default. The `vm` mode installs QEMU/KVM, NUMA, and
 cloud-image tools for the vhost VM helper:
 
 ```sh

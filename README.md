@@ -77,6 +77,12 @@ The supported developer build uses Meson and Ninja.  DPDK is pinned in
 or building it, then applies the local patches in `deps/dpdk-patches/`, if any
 (D-131; see the README there).
 
+The source build uses system Python 3 for Meson and the `tools/` helpers, and
+`python3-pyelftools` for DPDK's `pmdinfogen.py`; `env/install-deps.sh build`
+installs both. No pip packages or virtual environment are needed. `PyYAML` is
+optional (one benchmark-trend test, skipped when absent). The optional Python
+SDK declares its own pip dependencies in `sdk/python/pyproject.toml`.
+
 ```bash
 sudo bash env/install-deps.sh runtime
 sudo bash env/install-deps.sh build

@@ -45,10 +45,16 @@ Meson discovers these through `pkg-config` or executable names. Except for the D
 
 - The Python client (pybess, the Python bessctl, its generated protobuf packages) is gone (D-140): no
   `requirements.txt` is tracked, the host installer has no `python` mode, and no build step generates Python code.
-  The build itself still needs `python3` from the standard library (Meson, `tools/write_version.py`,
-  `tools/build_info.py`, `tools/generate_protobuf.py` and the checks in `tools/`); `dpdk-devbind.py` (the
-  `bess-tools` package) is the only Python a package carries.
-- The runtime (the `runtime` installer mode, the release packages and the runtime image) has no Python (D-135).
+  The source build needs system `python3` from the standard library (Meson, `tools/write_version.py`,
+  `tools/build_info.py`, `tools/generate_protobuf.py` and the checks in `tools/`) plus
+  `python3-pyelftools`, which DPDK's `buildtools/meson.build`/`pmdinfogen.py` require. No pip packages or
+  virtual environment are needed for the core build.
+- `PyYAML` is optional: only the workflow-structure test in `tools/test_bench_trend.py` imports it and skips
+  when absent. It is not in `env/install-deps.sh build`.
+- The optional Python SDK declares its own dependencies in `sdk/python/pyproject.toml`: Python 3.10+,
+  `grpcio>=1.83.1` and `protobuf>=7.36.1`; `grpcio-tools` is only for regenerating generated stubs.
+- The runtime (the `runtime` installer mode, the release packages and the runtime image) has no Python (D-135);
+  `dpdk-devbind.py` (the `bess-tools` package) is the only Python a package carries.
 - The root `README.md` binary quick-install needs no Python.
 
 ## OS packages explicitly named
@@ -88,8 +94,10 @@ These explicit version mentions in repository documentation or compatibility cod
 ## Reproducibility summary
 
 1. DPDK is the only major native dependency with an exact source archive and SHA-256 pin.
-2. No Python package list is tracked (D-140): the build uses the system `python3` standard library only, and the
-   packages install `dpdk-devbind.py` alone.
+2. No Python requirements/pip lock is tracked for the core build (D-140): the source build uses the system
+   `python3` standard library plus `python3-pyelftools` (for DPDK's `pmdinfogen.py`), while the runtime and
+   packages need no Python (`bess-tools` carries `dpdk-devbind.py`). Optional Python SDK dependencies are
+   declared in `sdk/python/pyproject.toml`.
 3. Most C++ libraries and all APT packages are resolved from OS repositories without version constraints.
 4. The build-container base and Ubuntu VM cloud image use mutable tags/URLs rather than image digests.
 5. Current CI action references use major tags rather than immutable commit SHAs.
