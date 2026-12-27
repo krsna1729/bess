@@ -173,7 +173,8 @@ also uploads `run.json` and `verdicts.json` as an artifact of every run.
 
 ## Running it locally
 
-The tool has no third-party dependencies.
+The tool has no third-party dependencies. Its workflow-structure test uses PyYAML when available and skips
+otherwise.
 
 ```sh
 # unit tests (no GitHub, no compiler, no network)

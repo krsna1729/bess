@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-try:  # PyYAML is in the repo's dependency set; the tool itself needs only stdlib.
+try:  # PyYAML is optional; only the workflow-structure test needs it.
     import yaml
 except ImportError:  # pragma: no cover
     yaml = None

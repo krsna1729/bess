@@ -36,9 +36,12 @@ runtime_packages=(
   tcpdump
 )
 
+# Python 3 runs Meson and the build/check tools; python3-pyelftools is
+# required by DPDK's pmdinfogen.py. PyYAML is optional (one benchmark-trend
+# test) and is not installed here.
 build_packages=(
   build-essential gcc-14 g++-14 clang-19 libclang-rt-19-dev clang-tidy-19 llvm-19 ccache mold meson ninja-build pkg-config
-  python3 python3-pyelftools python3-yaml xz-utils
+  python3 python3-pyelftools xz-utils
   libnuma-dev libpcap-dev zlib1g-dev libunwind-dev libbpf-dev libxdp-dev
   libgoogle-glog-dev libgflags-dev libgtest-dev libbenchmark-dev
   libgrpc++-dev protobuf-compiler-grpc libprotobuf-dev protobuf-compiler
