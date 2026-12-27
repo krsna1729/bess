@@ -30,13 +30,16 @@ propose it unprompted.
   with `tools/bootstrap_dpdk.py`.  It reads the single pinned source record
   in `deps/dpdk.json`, verifies the SHA256 before extraction, and installs the
   pkg-config file under `deps/dpdk-<ver>/install/lib/pkgconfig/`.
-- **Python is not part of the runtime or the clients.** `bessd`, `bessctl`, the
-  C++ SDK and the tools are C++; the Go SDK is Go. pybess, the Python bessctl,
-  `requirements.txt` and the installer's `python` mode left with D-140
-  (2026-10-16). The build and checks use `python3` from the standard library
-  (Meson, `tools/*.py`) plus `python3-pyelftools` for DPDK's `pmdinfogen.py`;
-  no pip package or virtual environment is needed. `PyYAML` is optional for
-  one benchmark-trend test and is not installed by the builder.
+- **Python is not part of the runtime.** `bessd`, `bessctl`, the C++ SDK and
+  the tools are C++; the Go SDK is Go, and the standalone Python SDK (D-146)
+  is a client package. pybess, the Python bessctl, `requirements.txt` and the
+  installer's `python` mode left with D-140 (2026-10-16). The build and its
+  C++/Go checks use `python3` from the standard library (Meson, `tools/*.py`)
+  plus `python3-pyelftools` for DPDK's `pmdinfogen.py`; no pip package or
+  virtual environment is needed there. `PyYAML` is optional for one
+  benchmark-trend test and is not installed by the builder. The Python SDK CI
+  job uses a virtual environment with pinned `grpcio-tools`, `grpcio` and
+  `protobuf` to regenerate and test the wheel.
 - **Commit author identity**: the WSL sandbox auto-set a wrong identity
   (`root@PARAM.localdomain`). Environment-specific -- on the Arch machine this
   session moved to, commits are authored correctly (`Saikrishna Edupuganti
@@ -209,15 +212,17 @@ control-plane CLI remains source-tree tooling while its redesign is pending
 (see §14.4 in the roadmap); Phase E verifies the installed Python API
 separately.
 
-**Superseded (D-120, D-135, D-140):** the installed tree now ships `bin/bessctl`
-as the `bessd` multicall, and the Python runtime and legacy client are gone.
-The paragraph above records the Phase E closure state.
+**Superseded (D-037, D-041, D-120, D-135, D-140):** the installed tree ships
+`bin/bessctl` as the `bessd` multicall and the external `bess-dev` plugin
+package; the Python runtime and legacy client are gone. The paragraphs above
+record the Phase E closure state.
 
 ## Status snapshot
 
 **Current status (2026-12-26).** The latest signed release is **v1.1.0**
 (`6176dd10`, 2026-12-26), with Linux x86_64/aarch64 packages, `.deb`, image,
-standalone `bessctl`, C++/Go SDKs and a Python SDK wheel on GitHub Releases.
+standalone `bessctl`, the C++ SDK (`bess-sdk` .deb) and a Python SDK wheel on
+GitHub Releases; the Go SDK is the `sdk/go/v1.1.0` module tag.
 The G1 public API/SDK program and the transactional dataplane, statistics,
 events and steering primitives are landed; the C++, Go and Python SDKs cover
 the same control operations. Remaining software work is tracked in §31.3,
@@ -255,10 +260,11 @@ and 5; hardware status in `docs/compatibility.md`.
 Appendix J, audited item by item (2026-10-05): the one gap (plugin unload lifetime) is closed by D-090; the
 meter/stats row by D-091; the fuzz row by CI replaying the corpora; the hardware row by `docs/compatibility.md`;
 R4 on the installed tree by D-094; "direct appliance build does not require framework" by D-095.
-Still partial, each with its record: the update-under-load and memory-at-scale matrices have named gaps
-(performance-contract.md); no checked-in assembly-shape artifact (binary inspection is outside this program's
-tooling); "no BESS action language" is a review rule without a mechanical check (the
-runtime's side has one: `check_includes.py` forbids `core/runtime/` every networking battery). Hardware certification (C-HW) is tracked separately and not run.
+The assembly-shape review is checked in ([assembly-shape.md](docs/assembly-shape.md), probe
+`core/arch/asm_shape.cc`). Still partial, each with its record: the update-under-load and memory-at-scale
+matrices have named gaps (performance-contract.md); "no BESS action language" is a review rule without a
+mechanical check (the runtime's side has one: `check_includes.py` forbids `core/runtime/` every networking
+battery). Hardware certification (C-HW) is tracked separately and not run.
 
 ### Roadmap phase audit (2026-09-24; statuses updated 2026-12-26)
 
@@ -271,7 +277,7 @@ handoff cite their evidence; see §14 and §31.3 for details.
 | B — packet/mbuf | Software complete | Hardware-only validation remains in C-HW. |
 | C — Linux I/O | Software complete | Physical-NIC validation/acceleration remains in C-HW. |
 | C-HW — hardware | Deferred | Separate NIC/lab program; does not block software work. |
-| D — portability/ARM | Not started | D1–D4 remain, including the D3 `rte_bpf` evaluation. |
+| D — portability/ARM | Partial | D2 done (D-126); arm64 CI gates (D4 software part); D1, D3 `rte_bpf` and real-ARM validation remain. |
 | E — Meson | Complete | Meson is the BESS build/test/install graph. |
 | F — operations | Partial | Releases, SBOM and packaging landed; PyPI index publishing remains pending; hardware validation is C-HW. |
 | G0 — transactional core | Complete | Internal C++ desired-state/transaction engine is landed. |
@@ -282,8 +288,9 @@ handoff cite their evidence; see §14 and §31.3 for details.
 | L — batch runtime (VPP-derived) | Planned | Parallel performance track (section 27): L1 measurability first. |
 
 Current software sequence: the remaining items in §31.3; K8 is lower priority and
-should start when a consumer requires fragmentation/reassembly; D1–D4 and Phases
-L/N are future tracks. C-HW stays a separate, non-blocking hardware gate.
+should start when a consumer requires fragmentation/reassembly; D1, D3 and
+real-ARM validation remain future tracks, as do Phases L/N. C-HW stays a
+separate, non-blocking hardware gate.
 
 **Historical G0 closure evidence:** The counts in the following paragraph record
 G0's original verification checkpoint, not the current full-suite count. Current
@@ -9479,11 +9486,11 @@ Do not fold the CLI into the privileged daemon merely because both are C++.
 ---
 
 
-## 16. Phase D — ARM64 + portable architecture — NOT STARTED
+## 16. Phase D — ARM64 + portable architecture — PARTIAL
 
 Phase D remains important but no longer blocks completed G0/K1–K7 or the next
-K stages. D1–D4 are not started; real ARM performance remains a separate
-hardware gate.
+K stages. D2 is done (D-126); the arm64 lanes gate the D4 software validation.
+D1, D3 (`rte_bpf`) and real ARM performance remain open.
 
 ### D1 — architecture layer
 
@@ -9564,16 +9571,14 @@ Real ARM performance remains a later hardware gate and must not block software a
 
 Some Phase F prerequisites are now complete because Meson landed.
 
+Done since this list was written (D-072, D-075, D-087, D-216): signed amd64
+and arm64 OCI images, `.deb` packages, SBOM, reproducible release metadata,
+sanitizer lanes, and the clang-tidy gate.
+
 Remaining work:
 
-- signed amd64 OCI image;
-- signed arm64 OCI image;
-- `.deb`;
-- SBOM;
 - dependency update automation;
-- reproducible release metadata;
-- sanitizer lanes;
-- static-analysis/format tooling;
+- clang-format enforcement;
 - metrics exporter built on K6;
 - explicit supported dependency/toolchain matrix.
 

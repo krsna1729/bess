@@ -65,8 +65,9 @@ for it (`CPU_FLOOR`). `--arch` only shows another architecture's commands
   ships libxdp/libbpf for arm64). `gcc-generic` is x86 with
   `-Darch_generic=true`: `core/arch/` and the owner kernel files take their portable paths, the ones a
   third architecture runs, and everything (benchmarks too) builds and tests
-  against them. All three are experimental (cannot block a merge) until they
-  have been green; `check-pins` already holds them to the gating pins.
+  against them. The arm64 lanes gate on pull requests; `gcc-generic` remains
+  experimental (cannot block a merge). `check-pins` already holds them to the
+  gating pins.
 - **Release semantics.** `gcc-release` (`--release-semantics`) builds and
   tests with `-Dbuildtype=release`, as a release ships: `-O3`, NDEBUG (no
   `assert()`, no `_GLIBCXX_ASSERTIONS`, `BESS_FLOW_OWNER_CHECKS=0`). The
@@ -202,10 +203,11 @@ same script (`env/install-deps.sh`). The container is limited to 8 CPUs and
 
 **Current state (2026-12-26):** v1.0.0 and v1.1.0 are published GitHub
 Releases. Each has its `bess_sdk-<version>-py3-none-any.whl` wheel and
-Sigstore bundle attached. The dispatch with `index: verify` passed; the
-`testpypi` and `pypi` dispatches failed with `invalid-publisher` because the
-Trusted Publishers described in step 3 are not yet configured. The procedure
-below is the release and remaining index setup.
+Sigstore bundle attached. On 2026-12-24, three dispatches for v1.0.0 ran:
+`index: verify` passed, and `testpypi` and `pypi` failed with
+`invalid-publisher` because the Trusted Publishers described in step 3 are not
+yet configured. v1.1.0 has not been dispatched. The procedure below is the
+release and remaining index setup.
 
 1. Merge the release changes to the default branch. The branch CI run is
    the rehearsal: download both `bess-<commit>-linux-*` Actions artifacts,

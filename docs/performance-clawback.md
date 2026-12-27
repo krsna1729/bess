@@ -186,7 +186,8 @@ for eligible bursts (`core/packet.h`; D-034).
 ### 2. Small-table Cuckoo lookup dispatch bypass — landed
 
 `CuckooMap::FindSlot` keeps tables with fewer than 1024 buckets on the scalar
-loop and dispatches to SIMD only above that (`core/utils/cuckoo_map.h`; D-034).
+loop and dispatches to SIMD from 1024 buckets onward (`core/utils/cuckoo_map.h`;
+D-034).
 - **Problem**: For tiny tables ($\le 16$ entries), `CuckooMap::Find` suffers a $+14\text{--}18\%$ latency penalty due to the runtime AVX2 CPU-check trampoline and vector setup overhead.
 - **Fix**: Introduce a compile-time branch in `CuckooMap::Find`: for maps with capacity $\le 16$ entries, jump directly to the scalar comparison loop, bypassing the vector dispatcher entirely.
 - **Expected Gain**: Eliminates the $+14\text{--}18\%$ latency tax for small embedded hash tables without sacrificing the $46\text{--}63\%$ speedup on tables $\ge 4\text{K}$ entries.

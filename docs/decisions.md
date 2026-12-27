@@ -196,7 +196,7 @@ file is the reasoning.
 | D-174 | ActionTable is deleted; a classifier rule names its meter and next hop itself | accepted |
 | D-175 | IPv4 neighbor resolution: ARP resolver over the neighbor table and the expiry wheel | accepted (2026-10-21) |
 | D-176 | IPv6 neighbor discovery on the same resolver and neighbor table | accepted (2026-10-21) |
-| D-177 | A metadata reader declares its contract: best-effort, required, or optional with a default | accepted (2026-10-21) |
+| D-177 | A metadata reader declares its contract: best-effort, required, or optional with a default | accepted (2026-10-21; best-effort default superseded by D-195) |
 | D-178 | Connected and local route derivation, and local delivery as its own hop kind | accepted (2026-10-21) |
 | D-179 | Firewall rules are keyed and priority-ordered; a transaction rebuilds the policy once | accepted (2026-10-22) |
 | D-180 | Module capability descriptors: state ownership, flow affinity, update model, consistency | accepted (2026-10-23) |
@@ -218,13 +218,13 @@ file is the reasoning.
 | D-196 | Exercise classifier records in UPF, broadband and firewall policy graphs; reuse the shipped generic quota/event consumer | accepted |
 | D-197 | Ship a vSwitch scope-snapshot consumer: bind compound policy and cache revision together; wire-control whole tenant roots | accepted |
 | D-198 | Dataplane memory: hugepage-first, a declared fallback, a limit, one way to ask | accepted (2026-11-20) |
-| D-199 | The meter set as an installed transactional resource; Meter is its adapter | proposed (2026-10-25) |
-| D-200 | An owner applies transactions to its own resources: `ResourceRegistry::ApplyOwned` | proposed (2026-10-25) |
-| D-201 | The packet store as an installed library; PacketStore is its adapter | proposed (2026-10-25) |
-| D-202 | A Router's resource names can be set by its owner | proposed (2026-10-25) |
-| D-203 | Caller-owned meter state storage | proposed (2026-10-25) |
-| D-206 | The framework places memory: hugepages first, normal pages past them, glibc admitted exactly | proposed (2026-10-30) |
-| D-207 | A strict memory budget: every byte admitted, refused, or reported | proposed (2026-10-31) |
+| D-199 | The meter set as an installed transactional resource; Meter is its adapter | proposed (2026-10-25); implemented |
+| D-200 | An owner applies transactions to its own resources: `ResourceRegistry::ApplyOwned` | proposed (2026-10-25); implemented |
+| D-201 | The packet store as an installed library; PacketStore is its adapter | proposed (2026-10-25); implemented |
+| D-202 | A Router's resource names can be set by its owner | proposed (2026-10-25); implemented |
+| D-203 | Caller-owned meter state storage | proposed (2026-10-25); implemented |
+| D-206 | The framework places memory: hugepages first, normal pages past them, glibc admitted exactly | proposed (2026-10-30); implemented |
+| D-207 | A strict memory budget: every byte admitted, refused, or reported | proposed (2026-10-31); implemented |
 | D-208 | Exact tables hold their deleted key slots: no `rte_hash` defer queue | accepted (2026-11-03) |
 | D-209 | bessd takes no transparent hugepages: 4 KiB pages or reserved hugepages only | accepted (2026-11-05) |
 | D-210 | an applied operation may return bytes, and the record keeps them | accepted (2026-11-23) |
@@ -14176,7 +14176,8 @@ simulated-hugepage tests are not valid under that setting: they fill a fixed nor
 
 ## D-199 The meter set as an installed transactional resource; Meter is its adapter
 
-**Status:** proposed (2026-10-25; the incremental index 2026-10-30). Follows D-191's promotion pattern; keeps
+**Status:** proposed (2026-10-25); implemented (`dcdf19b0`, 2026-10-29;
+incremental index 2026-10-30). Follows D-191's promotion pattern; keeps
 D-021, D-032 and D-129's semantics and D-198's admission; does D-021's deferred trimming of `Clone()`'s
 O(capacity) copy.
 **Code:** `core/meter/meter_resource.{h,cc}` (new), `core/meter/meter_resource_codec.h` (new),
@@ -14290,7 +14291,8 @@ the resource.
 
 ## D-200 An owner applies transactions to its own resources: `ResourceRegistry::ApplyOwned`
 
-**Status:** proposed (2026-10-25). Narrows D-074's "applying transactions stays with the control plane" to "applying
+**Status:** proposed (2026-10-25); implemented (`c620deca`, 2026-10-29).
+Narrows D-074's "applying transactions stays with the control plane" to "applying
 to *another owner's* resources"; ends D-183's `check_includes.py` exemption for `core/modules/router.cc`.
 **Code:** `core/dataplane/resource_registry.h` (`OwnedApplyResult`, `ApplyOwned`),
 `core/dataplane/transaction_engine.{h,cc}` (`ApplyOwned`, the ownership check in `ApplyImpl`, `Counted`),
@@ -14366,7 +14368,8 @@ be delegated (one module applying to resources another registered).
 
 ## D-201 The packet store as an installed library; PacketStore is its adapter
 
-**Status:** proposed (2026-10-25). Amends D-129's amendment (the store's container) and applies D-198 to it.
+**Status:** proposed (2026-10-25); implemented (`6ee4110e`, 2026-10-29).
+Amends D-129's amendment (the store's container) and applies D-198 to it.
 **Code:** `core/dataplane/packet_store.{h,cc}` (new), `core/framework/packet_store_codec.h` (new),
 `core/dataplane/packet_store_test.cc` (new), `core/modules/packet_store.{h,cc}`, `core/meson.build`,
 `tools/api_classes.json`, `docs/plugin-api.md`, `docs/dataplane-tables.md`.
@@ -14465,7 +14468,8 @@ owner thread (the store is single-owner by design; the module's rings are the ha
 
 ## D-202 A Router's resource names can be set by its owner
 
-**Status:** proposed (2026-10-25). Amends D-183 (the Router as an installed library).
+**Status:** proposed (2026-10-25); implemented (`a8e58eb1`, 2026-10-29).
+Amends D-183 (the Router as an installed library).
 **Code:** `core/route/router.{h,cc}` (`RouterResourceNames`), `core/route/router_transaction_test.cc`.
 
 **Problem.** `route::Router` named its five resources `<name>/next_hops`, `/neighbors`, `/next_hop_state`, `/routes`
@@ -14486,7 +14490,8 @@ one module prefix and distinct names register separately; a route written to one
 
 ## D-203 Caller-owned meter state storage
 
-**Status:** proposed (2026-10-25). Extends the experimental meter library.
+**Status:** proposed (2026-10-25); implemented (`9725167f`, 2026-10-29).
+Extends the experimental meter library.
 **Code:** `core/meter/meter.h`, `core/meter/meter_test.cc`.
 
 **Problem.** Appliance builders cannot co-locate token buckets with their session
@@ -14509,7 +14514,8 @@ the same caller-owned storage.
 
 ## D-206 The framework places memory: hugepages first, normal pages past them, glibc admitted exactly
 
-**Status:** proposed (2026-10-30). Amends D-198 (`--mem_fallback` now defaults on).
+**Status:** proposed (2026-10-30); implemented (`29d9d3cd`, 2026-10-31).
+Amends D-198 (`--mem_fallback` now defaults on).
 **Code:** `core/utils/dpdk_memory.{h,cc}`, `core/framework/memory_scope.{h,cc}`, `core/packet_pool.{h,cc}`,
 `core/runtime/{opts.cc,startup.h,runtime_state.cc}`, `core/control/{api_v2.cc,dataplane_transactions.{h,cc}}`, `protobuf/control_v2.proto` (and the
 generated SDKs), `core/classifier/{concurrent_masked.{h,cc},concurrent_exact.cc,rte_hash_exact.h}`,
@@ -14644,7 +14650,8 @@ for the `malloc_heap_alloc` populate patch (then `UnfaultedHeapBytes` goes).
 
 ## D-207 A strict memory budget: every byte admitted, refused, or reported
 
-**Status:** proposed (2026-10-31). Builds on D-198 and D-206; carries RT-1 (`fix/bp1-glibc-arenas`, glibc arena
+**Status:** proposed (2026-10-31); implemented (D-207 commits, 2026-10-31).
+Builds on D-198 and D-206; carries RT-1 (`fix/bp1-glibc-arenas`, glibc arena
 cap) as its first commit.
 **Code:** `core/utils/dpdk_memory.{h,cc}`, `core/dataplane/{resource.h,transaction_engine.{h,cc}}`,
 `core/control/{dataplane_transactions.{h,cc},api_v2.{h,cc}}`, `core/api_server.cc`,

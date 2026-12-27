@@ -3,8 +3,9 @@
 > **Status (2026-12-26):** historical implementation roadmap and architecture
 > contract, kept for the design rationale. For current status see
 > [MODERNIZATION.md](MODERNIZATION.md) (status snapshot and §31.3), current
-> contracts in [docs/architecture.md](docs/architecture.md), and release/hardware
-> status in [docs/compatibility.md](docs/compatibility.md).
+> contracts in [docs/architecture.md](docs/architecture.md), release status in
+> [docs/ci-parity.md](docs/ci-parity.md), and hardware status in
+> [docs/compatibility.md](docs/compatibility.md).
 
 **Repository:** `krsna1729/bess`  
 **Branch:** `develop`  

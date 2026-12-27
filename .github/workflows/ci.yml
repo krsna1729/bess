@@ -176,7 +176,7 @@ jobs:
     # A failed schema check must fail these required checks, not skip them.
     if: ${{ !cancelled() && needs.lanes.result == 'success' && needs.python-sdk.result == 'success' }}
     runs-on: ${{ matrix.os }}
-    # Only the gating lanes (ubuntu-24.04 x86 gcc and clang) may block a merge.
+    # Only lanes not marked experimental in tools/ci_profile.py may block a merge.
     continue-on-error: ${{ matrix.experimental }}
     env:
       LANE: --cc ${{ matrix.cc }} --cxx ${{ matrix.cxx }} --name ${{ matrix.name }} ${{ matrix.lane_args }}
