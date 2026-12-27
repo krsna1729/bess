@@ -166,7 +166,7 @@ validates the software against the unix-socket and pcap ports, DPDK's
 | Area | Status | Where |
 |---|---|---|
 | Physical NIC over VFIO, MTU/jumbo, scatter RX | not validated (no NIC) | MODERNIZATION.md section 5 (C-HW) |
-| Multi-queue RSS; symmetric RSS key and RETA pinning | configuration code not exercised (CI's ports have one receive queue; only the symmetric-inputs check ran) | D-080 |
+| Multi-queue RSS; explicit key, hash fields, RETA; symmetric RSS | software verified: parsing, start-up apply, applied-config report and rollback are unit-tested in `core/drivers/pmd_test.cc` (`PMDPortRssConfigTest`, `PMDPortUpdateConfTest`); no physical NIC validated | D-080, D-223, D-224 |
 | Real-NIC throughput baseline | not measured | C-HW |
 | AF_XDP zero-copy | not validated (copy mode only) | C-HW |
 | `MBUF_FAST_FREE`, MT-lockfree Tx, PortOut lock elision | not enabled; needs a PMD that advertises it and a workload | C-HW |

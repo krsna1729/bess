@@ -198,7 +198,14 @@ same script (`env/install-deps.sh`). The container is limited to 8 CPUs and
   resolve from bessd, the libraries it loads or the plugin's own (plugin-api.md,
   D-217).
 
-## First release and Python index publishing
+## Release and Python index publishing
+
+**Current state (2026-12-26):** v1.0.0 and v1.1.0 are published GitHub
+Releases. Each has its `bess_sdk-<version>-py3-none-any.whl` wheel and
+Sigstore bundle attached. The dispatch with `index: verify` passed; the
+`testpypi` and `pypi` dispatches failed with `invalid-publisher` because the
+Trusted Publishers described in step 3 are not yet configured. The procedure
+below is the release and remaining index setup.
 
 1. Merge the release changes to the default branch. The branch CI run is
    the rehearsal: download both `bess-<commit>-linux-*` Actions artifacts,
@@ -212,7 +219,7 @@ same script (`env/install-deps.sh`). The container is limited to 8 CPUs and
    with the repository `GITHUB_TOKEN` (`contents: write`). No PAT, stored
    signing key or registry credential is needed. Restrict `v*` tag creation
    to release maintainers and block tag updates and deletion.
-3. To use a Python index, create separate GitHub environments called
+3. **Python index (pending).** Create separate GitHub environments called
    `testpypi` and `pypi`, restrict them to deployments from the default
    branch, and require reviewers (disable self-approval for production).
    In each index, a maintainer account configures a
