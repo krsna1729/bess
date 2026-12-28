@@ -1,11 +1,13 @@
 # BESS Modernization End-State Roadmap
 
 > **Status (2026-12-26):** historical implementation roadmap and architecture
-> contract, kept for the design rationale. For current status see
-> [MODERNIZATION.md](MODERNIZATION.md) (status snapshot and §31.3), current
-> contracts in [docs/architecture.md](docs/architecture.md), release status in
-> [docs/ci-parity.md](docs/ci-parity.md), and hardware status in
-> [docs/compatibility.md](docs/compatibility.md).
+> contract, kept for the design rationale. Originally
+> `BESS_Modernization_End_State_Roadmap.md`; moved to `docs/history/`.
+> For current status see [MODERNIZATION.md](../../MODERNIZATION.md) (status
+> snapshot and §31.3), current contracts in
+> [docs/architecture.md](../architecture.md), release status in
+> [docs/ci-parity.md](../ci-parity.md), and hardware status in
+> [docs/compatibility.md](../compatibility.md).
 
 **Repository:** `krsna1729/bess`  
 **Branch:** `develop`  

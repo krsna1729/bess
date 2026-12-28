@@ -160,4 +160,4 @@ sample plugin is enabled by default and is built as
 - [Control SDKs](docs/control-sdk.md), [plugin API](docs/plugin-api.md) and [dataplane tables](docs/dataplane-tables.md)
 - [Compatibility](docs/compatibility.md), [limits](docs/limits.md), [placement](docs/placement.md) and [routing](docs/routing.md)
 - [Testing](docs/testing.md), [benchmarking](docs/benchmarking.md) and [CI parity/release process](docs/ci-parity.md)
-- [Modernization status and remaining software work](MODERNIZATION.md); [historical end-state roadmap](BESS_Modernization_End_State_Roadmap.md)
+- [Modernization status and remaining software work](MODERNIZATION.md); [historical end-state roadmap](docs/history/end-state-roadmap.md) and [historical log](docs/history/modernization-log.md)
