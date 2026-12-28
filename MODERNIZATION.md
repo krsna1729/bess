@@ -685,6 +685,13 @@ two shapes above it takes.
 
 ## 31. Work queue and open ideas — for any agent (2026-09-26)
 
+Everything discussed and not yet finished, so nothing slips. Each item has a
+status, where the reasoning lives, the next step and what "done" means. The
+decisions it cites are in [docs/decisions.md](docs/decisions.md); the table
+guide is [docs/dataplane-tables.md](docs/dataplane-tables.md). Pick any item
+whose prerequisites are met; update its status here when you start and
+finish.
+
 ### 31.1 How to work in this repo (read first)
 
 - **Benchmarking:** follow [docs/benchmarking.md](docs/benchmarking.md).
@@ -796,6 +803,9 @@ two shapes above it takes.
 7. **Graph changes without pauses:** publish connections and tasks via RCU.
    Destroying a module then waits for a grace period, never a pause
    (D-013).
+8. **Hardware steering (partial; #215, D-070):** replace the PMD's driver-name
+   GTP checksum inference (`core/drivers/pmd.cc`) with exact capability tests
+   and a conservative fallback. Real-NIC `rte_flow` validation is C-HW.
 
 ### 31.4 Performance and ISA (per the user: compiler features first, hand-rolled last)
 
@@ -1037,8 +1047,8 @@ The full Phase N catalogue (section 29) is in the
 - **Section 27 (Phase L):** L1 measurability (per-module counters; it also
   explains the entry 89 multi-worker penalty), bulk output partitioning,
   cross-worker handoff and the batch-size study.
-- **K8 fragmentation/reassembly:** consumer-driven; see the status snapshot
-  and §31.3.
+- **K8 fragmentation/reassembly:** consumer-driven; requirements are in the
+  [archived K8 section](docs/history/modernization-log.md#k8--generic-ipv4-fragmentationreassembly--pending-consumer-driven).
 - **Phases D, F, H, I and C-HW:** sections 16, 17, 18, 19 and 5.
 - **Historical UPF consumer program (section 28) and Phase N plan (section 29):**
   in the [history log](docs/history/modernization-log.md).

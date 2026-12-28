@@ -44,6 +44,148 @@ record the Phase E closure state.
 
 ---
 
+**Historical G0 closure evidence:** The counts in the following paragraph record
+G0's original verification checkpoint, not the current full-suite count. Current
+roadmap status and the later GCC/Clang suite checkpoint are summarized here and
+in the current handoff below.
+
+Phase E is closed, and **Phase G0 is complete** (seven commits, entries 41-49):
+the control plane is a real C++ subsystem -- `RuntimeState` owns every mutable
+instance, `PipelineSpec`/`PipelineSnapshot` describe desired and active state,
+validation is side-effect-free, diff and planner are deterministic, and
+`ApplyPipeline()` runs multi-object transactions with rollback, a generation
+counter, optimistic concurrency and engine-decided quiescence. Verified on GCC
+and Clang: 41 native test binaries, 22/22 module integration files against a
+foreground daemon, and the wire-parity script.
+
+**Earlier K1–K3.3 completion checkpoint (entries 54–64; later K3 and K4 work
+follows below):** The modern-glog daemon-mode recursion was fixed, **K1
+completed** (entries 55-57), and **K2, K2.6, K3.1, K3.2, and K3.3 completed**:
+`RuntimeState` owns one dataplane `RcuDomain`, workers register/online/offline/
+unregister around the pause boundary, the scheduler reports quiescence at a safe
+task boundary, and `RcuPtr<T>` publishes and retires immutable state with an
+acquire-load read path. K2 adds `StrongId<Tag, Rep>`/`ActionId`, the immutable
+`ObjectTable<Id, T>` with a mutable builder, and a benchmarked flat
+inline generation-owned representation. K2.6 constrains the id/hash substrate,
+makes batch-size mismatch a caller precondition, corrects the benchmark's exact
+object sizes and hot-field layout, and measures sparse high-water occupancy
+against a flat validity bitmap and indirect storage. K3.1 adds the reusable
+`bess::classifier` substrate without touching `ExactMatch`, `WildcardMatch`, or
+`ACL`: resolved runtime schemas compile into exact-width extraction and result
+placement plans, typed users get a metadata-free constrained API, runtime
+backend selection is generation-level type erasure, and one immutable generation
+owns extraction, backend, and placement state.
+Generation ownership remains flat; `optional<T>` is kept for its general
+move-only semantics, while sparse bitmap/indirect policies remain benchmark
+candidates rather than public types. K3.2 delivers the exact-backend laboratory
+and result-transport pressure fixes (`RuntimeExactBackend<Result>`, hit masks,
+`PackedValueStore`, `CuckooExactBackend`, `RteHashPositionBackend`,
+`RteHashDataBackend`, `SmallExactBackend`, `DirectExactBackend`, and normalization
+ masks), benchmarked across multiple batch sizes and rule counts, while leaving
+`ExactMatch` untouched until K3.3. K3.3 migrates `ExactMatch` onto the runtime
+classifier (forced Cuckoo backend, dense packed keys, per-packet extraction
+validity, `PreResume` metadata-offset refresh with fail-closed generations),
+proven by a legacy-vs-new differential test and before/after benchmarks.
+K3.3.1 and K3.3.2 are committed fast-path follow-ups recorded in entries
+65-66. K3.4 adds the typed-author surface for the same exact-match family: the
+typed backends accept an author's own `Key`/`Hash`/`Equal` without a
+`KeyTraits` registration or `ByteKey`, `ExactTable` is decoupled from the key
+concept, `BatchExactBackend` names the result type explicitly, and a
+three-rung benchmark (author loop / `ExactTable` / runtime-generic) records the
+comparison without declaring a winner.
+K3.5 adds the generic masked/tuple-space substrate
+(`classifier/masked_exact.h`) as a library. K3.6 migrates `WildcardMatch`
+onto it: immutable RCU generations, dense `ExtractPlan` extraction under
+`kCheck`, last-write rule canonicalization, the module's own field/tuple
+ceilings, and all seven documented legacy defects plus the missing
+`MAX_FIELDS` check fixed by the new ownership model. K3.6.1 and K3.7
+attribution pin the benchmark source/priority oracle, and K3.7.1 now validates
+wide default gates before narrowing in both migrated modules, removes the
+masked-backend result scratch from the packet stack, and records the candidate
+ID storage contract. K4.1 now adds the read-only packet-chain cursor described
+below; K4.1.1 hardened its 32-bit length boundary, typed-read fast path, and
+benchmark attribution; K4.2/K4.2.1 now add checked in-place mutation,
+payload-ownership, and descriptor-ownership primitives. K4.3a, K4.3a.1,
+K4.3b, and K4.3b.1 are CLOSED; K4.3c adds allocation-free cross-segment
+prefix/suffix removal and completes K4 packet topology/ownership mechanics.
+K4.4a/b software checksum semantics and TX finalization are complete. PMD
+reconfiguration now prevalidates rejectable MTU/scatter changes before stopping,
+updates administrative state on both up and down transitions, and restores the
+previous RX configuration and admin state after a post-stop failure. If rollback
+itself fails, PMD state is marked degraded and further updates are rejected
+until reinitialization rather than claiming the old hardware state was restored.
+K4.5 records a benchmark-only comparison of runtime-generic and compile-time-
+specialized batch bodies; no production executor, loop migration, or prefetch
+policy is adopted. Its lookup study separates the fixed-batch hot-loop floor
+from a pre-generated working-set run: tables are populated to 50% load, lookup
+modes are hot-hit, uniform-hit, miss, and 50/50 mixed, and the working set
+cycles through 32 deterministic batches (up to 1,024 packets). Isolated GCC
+and Clang JSON matrices are retained under the two build directories; the
+working-set matrix contains 384 cases per compiler. The separate real-PMD/NIC
+interoperability matrix remains pending because no suitable device is
+available; it does not block K4 software closure.
+**K5 generic metering is complete (2026-09-25, entry 78).** `core/meter/`
+wraps DPDK `rte_meter` (srTCM, trTCM, RFC 4115 trTCM) in a BESS resource
+layer: typed specs with per-rule validation, interned immutable profiles,
+one-cache-line states bound to their profile, explicit worker-exclusive vs
+shared (spinlocked) placement, a monotonic clock clamp, and `MeterSet`
+generations whose states are shared across generations and carved from
+per-socket slabs whose slots return only when the last referencing generation
+is destroyed. Differential tests prove colour-for-colour agreement with raw
+`rte_meter`; GCC and Clang full Meson suites pass 83/83.
+
+**K6 worker-local statistics is complete (2026-09-25, entry 79).**
+`core/stats/` adds `WorkerLocal<T>`, a seqlock-grouped single-writer
+`WorkerSlots` store, `CounterSet` and `WorkerHistogram` with generation- and
+epoch-stamped snapshots, controller-side baseline resets and checked deltas,
+plus a typed `dataplane::WorkerId`. The `Track` gate hook is migrated onto it
+(its reset no longer pauses workers). GCC and Clang full Meson suites pass
+85/85.
+
+**K7 routes and next hops is complete (2026-09-25, entry 80).** `core/route/`
+adds `LpmRouteTable`/`RouteTable<Value>` (a live `rte_lpm` updated in place
+by one serialized writer, lock-free readers, tbl8 reclamation through the
+runtime's own QSBR), `Router` (routes -> `NextHopId` -> `NextHop` with
+egress, neighbor state and L2 addresses, publication ordering enforced), and
+`RewriteL2`. `IPLookup` is migrated: a route change is one in-place update
+(0.5-33 us) instead of a full rebuild (9-341 ms).
+
+**K4.6 (entry 81) revisited K4.5:** its "no generic prefetch policy" stands,
+but its evidence never reached dependent-miss tables. Stage-major batch
+execution (`dataplane::RunStages`) now drives ExactMatch's cuckoo lookup
+(-26% at 16K entries, up to -48% at 1M with 32-byte keys) and `MeterSet`;
+`rte_lpm` measured no gain and stays plain. **K4.6b (entry 82)** extended the
+sweep to NAT, L2Forward and WildcardMatch, replaced the hand-chosen body with a
+cache-geometry-aware selector (`ResolveLookupBody`), and fixed two L2Forward
+table bugs (a 2017 slot-stride bug left 75% of entries in full 4-way tables
+unreachable). GCC and Clang full Meson suites pass 91/91.
+
+The active software scope K1-K7 is closed. Meson/Ninja remains the build graph,
+with pinned DPDK 25.11.3. The registered Meson suite has 80 targets. At the
+2026-09-24 local verification checkpoint, the full GCC and Clang test suites
+both passed all 80 targets on CPUs 0–3. After the final benchmark-registration
+portability change, `utils_copy_bench` was rebuilt in both build trees; the
+`utils_copy_bench` and `packet_tx_checksum_bench` smoke tests then passed 2/2
+under each compiler before the full no-rebuild suites. The full suite command
+was `taskset -c 0-3 meson test --no-rebuild --print-errorlogs -j4`. GitHub
+Actions run `36040126078` then passed both GCC and Clang builds, full Meson
+suites, AF_XDP artifact checks, install-tree checks, and the installed
+Python-client check on code revision `61a6bb43`. Its only annotation was the
+non-blocking Node.js 20 deprecation notice on the existing cache/checkout
+actions.
+K3.4-K3.7's own targets (the typed-, masked-backend, extract-plan, and
+migration unit binaries, the WildcardMatch module test, `classifier_typed_bench`,
+`classifier_masked_bench`, and `modules_wildcard_match_bench`) pass under GCC
+and Clang, with the sanitizer coverage noted below.
+The classifier extract-plan and masked-backend tests pass under ASan+UBSan.
+The new `packet_cursor_test` is sanitizer-compiled but cannot execute here:
+DPDK EAL fails its VA/legacy-memory initialization under ASan with an IOVA
+DMA-mask allocation error. `modules_exact_match_migration_test` retains the
+pre-existing generated-protobuf `CommandResponse`/`Any` null-descriptor SEGV;
+the same environment issue remains in `modules_wildcard_match_test`.
+`-Daf_xdp=required` configuration, install staging, generated build-tree
+protobuf imports, and source-tree hygiene checks also pass.
+
 ## Completed work (chronological, with commit hashes on `develop`)
 
 1. **`a077810d`** — CI baseline: GitHub Actions replacing Travis (Bionic/DPDK
