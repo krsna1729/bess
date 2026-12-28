@@ -10696,7 +10696,3 @@ the rejected list for what's already been decided either way.
     latency, low-rate CPU consumption, and full-load throughput -- not
     packet rate. Not evaluable in this sandbox (no real NIC/power
     control). Track as a scheduler-redesign item first.
-
-
-
-
