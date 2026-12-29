@@ -15826,15 +15826,21 @@ the same code again.
   daemon checks resolver capacity in staging order and references on the
   final state, so each transaction of the second phase stands alone and
   stages unbinds, then binds, then upserts. Every route moving off one id
-  travels with the unbind that releases it, and units that release go
-  first, so a full resolver moves any number of gateways; a gateway with
-  more routes than one transaction needs one spare binding while it moves.
-  Ids are allocated as transactions release them: when the range runs out,
-  the call commits what it planned and continues with the ids its unbinds
-  freed. A route that changes gateway never falls back. At most 256
-  operations per transaction, fewer within a daemon's lower retire budget
-  (half its reported RCU high water); confirmed batches stay confirmed, and
-  a definite refusal rereads the tables before the next write.
+  travels with the unbind that releases it. Such units are scheduled
+  against the resolver's room (its capacity less the bindings the router
+  holds, owned or not): those that release come first, fewest new bindings
+  first, and one waits until the room for its new bindings, counting its
+  own release, exists. A gateway with more routes than one transaction
+  needs its new bindings spare while it moves. Ids are allocated as units
+  are scheduled; what the range cannot serve waits for the next round,
+  after the round's unbinds release ids, and a round that releases nothing
+  rereads the tables and reports the shortage. Size the range above the
+  gateway count: with one spare id, N gateway moves take N rounds. A route
+  that changes gateway never falls back. A transaction holds at most 256
+  operations and the retirements of the daemon's budget (half its reported
+  RCU high water; an erase, an unbind or a replaced route each count one);
+  confirmed batches stay confirmed, and a definite refusal rereads the
+  tables before the next write. A send confirmed late is planned again.
 - **Unknown outcomes are resolved, not guessed.** Commits do not resend
   after an unanswered send. The next call asks for the outcome; a journal
   miss quarantines every id the send named (a late upsert through a rebound
@@ -15850,8 +15856,10 @@ the same code again.
   unmapped interfaces, source-specific routes, gateways of another family
   and encapsulations; a dead next hop Linux keeps is skipped, as Linux
   skips it. A dump's answer is told from notifications by its sequence and
-  this socket's port. It dumps again, on a fresh socket, after an
-  interrupted dump, dropped notifications, a link change, a failed write
+  this socket's port, and a multipath route is identified by its next hops
+  too. It dumps again, on a fresh socket, after an
+  interrupted dump, dropped notifications, a link change (also one during
+  a dump, which can change a next hop's liveness), a failed write
   (Linux may since have freed what it lacked), and a notification it
   cannot place exactly: a replace among equal-metric aliases, a deletion of
   a route it does not hold, or a change beside a multipath route.
