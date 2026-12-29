@@ -15831,7 +15831,11 @@ the same code again.
   holds, owned or not): those that release come first, fewest new bindings
   first, and one waits until the room for its new bindings, counting its
   own release, exists; when none fits alone, the shortest run that fits
-  together shares one transaction. A gateway with more routes than one transaction
+  together shares one transaction. When no order of whole units is found
+  and nothing in the round releases room or an id, the smallest unit that
+  releases is withdrawn with its unbind and reinstalled by the next round
+  (its routes follow the covering route in between), provided the desired
+  neighbors fit the resolver and the range at all. A gateway with more routes than one transaction
   needs its new bindings spare while it moves. Ids are allocated as units
   are scheduled; what the range cannot serve waits for the next round,
   after the round's unbinds release ids, and a round that releases nothing
@@ -15843,7 +15847,8 @@ the same code again.
   operations and the retirements of the daemon's budget (half its reported
   RCU high water; an erase, an unbind or a replaced route each count one);
   confirmed batches stay confirmed, and a definite refusal rereads the
-  tables before the next write. A send confirmed late is planned again.
+  tables before the next write, whether it is answered at once or learned
+  from the journal. A send confirmed late is planned again.
 - **Unknown outcomes are resolved, not guessed.** Commits do not resend
   after an unanswered send. The next call asks for the outcome; a journal
   miss quarantines every id the send named (a late upsert through a rebound
@@ -15859,8 +15864,9 @@ the same code again.
   unmapped interfaces, source-specific routes, gateways of another family
   and encapsulations; a dead next hop Linux keeps is skipped, as Linux
   skips it. A dump's answer is told from notifications by its sequence and
-  this socket's port, and a multipath route is identified by its next hops
-  too. It dumps again, on a fresh socket, after an
+  this socket's port. Linux appends a route of one metric that differs in
+  anything of its fib_info, so a route's identity also holds its tos,
+  protocol, scope, type, preferred source, metrics and next hops. It dumps again, on a fresh socket, after an
   interrupted dump, dropped notifications, a link change (also one during
   a dump, which can change a next hop's liveness), a failed write
   (Linux may since have freed what it lacked), and a notification it
