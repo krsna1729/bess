@@ -15830,8 +15830,8 @@ the same code again.
   against the resolver's room (its capacity less the bindings the router
   holds, owned or not): those that release come first, fewest new bindings
   first, and one waits until the room for its new bindings, counting its
-  own release, exists; when none fits alone, the shortest run that fits
-  together shares one transaction. When no order of whole units is found
+  own release, exists; when none fits alone, the shortest run from the
+  front of the waiting list that fits together shares one transaction. When no order of whole units is found
   and nothing in the round releases room or an id, the smallest unit that
   releases is withdrawn with its unbind and reinstalled by the next round
   (its routes follow the covering route in between), provided the desired
