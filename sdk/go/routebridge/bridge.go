@@ -237,64 +237,9 @@ func (b *Bridge) fail(err error) {
 // full replaces the mirror with a fresh dump. scale: O(table); only at start,
 // after dropped notifications and after a link change.
 func (b *Bridge) full(ctx context.Context, s *socket) error {
-	links, err := b.resolveLinks()
+	rib, links, err := b.snapshot(ctx, s)
 	if err != nil {
 		return err
-	}
-	seq, err := s.requestDump()
-	if err != nil {
-		return fmt.Errorf("%w: %v", errSocket, err)
-	}
-	rib := &table{routes: map[netip.Prefix]map[identity]linuxRoute{}}
-	var pending []event
-	for done := false; !done; {
-		data, rerr := s.read()
-		if errors.Is(rerr, errNoBuffers) {
-			return errIncomplete
-		}
-		if rerr != nil {
-			return fmt.Errorf("%w: %v", errSocket, rerr)
-		}
-		if data == nil {
-			if cerr := ctx.Err(); cerr != nil {
-				return cerr
-			}
-			if werr := s.wait(100); werr != nil {
-				return fmt.Errorf("%w: %v", errSocket, werr)
-			}
-			continue
-		}
-		events, linked, d, perr := parse(data, seq)
-		if perr != nil {
-			return perr
-		}
-		if linked {
-			// A carrier or interface change during the dump can change what
-			// earlier answers said (a next hop's liveness): read it again.
-			return errIncomplete
-		}
-		done = d
-		for _, ev := range events {
-			// A notification may carry the sequence of the request that
-			// caused it: only one addressed to this socket is the dump's.
-			switch {
-			case ev.seq == seq && ev.pid == s.port:
-				b.insert(rib, ev.route)
-			case ev.delete:
-				// Linux resumes a dump at an ordinal into a prefix's routes:
-				// a deletion meanwhile can make it skip a survivor.
-				return errIncomplete
-			default:
-				if pending = append(pending, ev); len(pending) > MaxPending {
-					return errIncomplete
-				}
-			}
-		}
-	}
-	for _, ev := range pending {
-		if _, ambiguous := b.fold(rib, ev); ambiguous {
-			return errIncomplete
-		}
 	}
 	b.rib, b.links, b.carry = rib, links, nil
 	b.wanted = map[netip.Prefix]router.Neighbor{}
@@ -308,6 +253,75 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 	b.setLinux()
 	_, err = b.ctl.Replace(ctx, routes)
 	return err
+}
+
+// snapshot reads one complete dump, with the notifications that arrived
+// meanwhile folded in. A dump answers in datagrams and resumes each at an
+// ordinal into the routes of the address it stopped at: a deletion at that
+// address can make it skip a survivor, so only such a deletion reads it
+// again. scale: O(table); a restart needs a deletion at the one address in
+// progress when a datagram ends.
+func (b *Bridge) snapshot(ctx context.Context, s *socket) (*table, map[int]uint32, error) {
+	links, err := b.resolveLinks()
+	if err != nil {
+		return nil, nil, err
+	}
+	seq, err := s.requestDump()
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", errSocket, err)
+	}
+	rib := &table{routes: map[netip.Prefix]map[identity]linuxRoute{}}
+	var pending []event
+	var last netip.Addr // the address the latest dump datagram ended at
+	for done := false; !done; {
+		data, rerr := s.read()
+		if errors.Is(rerr, errNoBuffers) {
+			return nil, nil, errIncomplete
+		}
+		if rerr != nil {
+			return nil, nil, fmt.Errorf("%w: %v", errSocket, rerr)
+		}
+		if data == nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, nil, cerr
+			}
+			if werr := s.wait(100); werr != nil {
+				return nil, nil, fmt.Errorf("%w: %v", errSocket, werr)
+			}
+			continue
+		}
+		events, linked, d, perr := parse(data, seq)
+		if perr != nil {
+			return nil, nil, perr
+		}
+		if linked {
+			// A carrier or interface change during the dump can change what
+			// earlier answers said (a next hop's liveness): read it again.
+			return nil, nil, errIncomplete
+		}
+		done = d
+		for _, ev := range events {
+			// A notification may carry the sequence of the request that
+			// caused it: only one addressed to this socket is the dump's.
+			switch {
+			case ev.seq == seq && ev.pid == s.port:
+				b.insert(rib, ev.route)
+				last = ev.route.Prefix.Addr()
+			case ev.delete && ev.route.Prefix.Addr() == last:
+				return nil, nil, errIncomplete
+			default:
+				if pending = append(pending, ev); len(pending) > MaxPending {
+					return nil, nil, errIncomplete
+				}
+			}
+		}
+	}
+	for _, ev := range pending {
+		if _, ambiguous := b.fold(rib, ev); ambiguous {
+			return nil, nil, errIncomplete
+		}
+	}
+	return rib, links, nil
 }
 
 // drain folds waiting notifications into the mirror and sends the prefixes

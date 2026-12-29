@@ -13,9 +13,12 @@ package routebridge
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -205,4 +208,66 @@ func TestLiveBridgeMirrorsTheKernel(t *testing.T) {
 	ip(t, "link", "set", "d0", "up")
 	ip(t, "route", "add", "198.51.100.0/24", "via", "192.0.2.5", "dev", "d0")
 	eventually("a link back up", func(r map[string]string) bool { return r["198.51.100.0/24"] == "192.0.2.5" })
+}
+
+// Dumps complete under steady deletion churn: only a deletion at the address
+// a dump datagram ended at restarts one. 20,000 mirrored routes, and one
+// route added and deleted every 10 ms in another table and in the mirrored
+// one; 20 dumps each are counted.
+func TestLiveDumpsCompleteUnderChurn(t *testing.T) {
+	if os.Getenv("ROUTEBRIDGE_NETNS") != "1" {
+		t.Skip("needs a disposable network namespace (ROUTEBRIDGE_NETNS=1)")
+	}
+	ip(t, "link", "add", "c0", "type", "dummy")
+	ip(t, "link", "set", "c0", "up")
+	ip(t, "addr", "add", "192.0.2.1/24", "dev", "c0")
+	var batch strings.Builder
+	for i := range 20000 {
+		fmt.Fprintf(&batch, "route add 10.%d.%d.0/24 via 192.0.2.5 dev c0\n", i>>8, i&0xff)
+	}
+	f := filepath.Join(t.TempDir(), "routes")
+	if err := os.WriteFile(f, []byte(batch.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ip(t, "-batch", f)
+	b := &Bridge{cfg: Config{Table: 254, Domain: 1, Interfaces: map[string]uint32{"c0": 1}},
+		check: func(router.Route) error { return nil }}
+	for _, table := range []string{"100", "254"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		churned := make(chan int)
+		go func() {
+			n := 0
+			for ctx.Err() == nil {
+				_ = exec.Command("ip", "route", "add", "203.0.113.0/24", "via", "192.0.2.6", "dev", "c0", "table", table).Run()
+				time.Sleep(5 * time.Millisecond)
+				_ = exec.Command("ip", "route", "del", "203.0.113.0/24", "table", table).Run()
+				n++
+				time.Sleep(5 * time.Millisecond)
+			}
+			churned <- n
+		}()
+		completed, restarted := 0, 0
+		for range 20 {
+			s, err := openSocket()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rib, _, err := b.snapshot(ctx, s)
+			s.close()
+			switch {
+			case err == nil && rib.n >= 20000:
+				completed++
+			case errors.Is(err, errIncomplete):
+				restarted++
+			default:
+				t.Fatalf("table %s: %v (held %d)", table, err, rib.n)
+			}
+		}
+		cancel()
+		deletions := <-churned
+		t.Logf("table %s: %d of 20 dumps completed, %d restarted, %d deletions meanwhile", table, completed, restarted, deletions)
+		if completed < 18 {
+			t.Fatalf("table %s: only %d of 20 dumps completed", table, completed)
+		}
+	}
 }
