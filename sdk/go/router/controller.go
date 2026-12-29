@@ -596,6 +596,9 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 			delta[id]--
 		}
 	}
+	// Key order puts a covering prefix before every prefix inside it, so a
+	// destination keeps its route until that is withdrawn and then takes
+	// the one it ends on.
 	ops = c.unbinds(ops, neighbors, delta)
 	// Every erase and unbind may retire an object.
 	if err = c.commit(ctx, slices.Collect(slices.Chunk(ops, min(MaxOps, c.budget))), &res); err != nil {
@@ -641,16 +644,18 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 		}
 		remaining = deferred
 	}
+	// Sized before the prune shrinks them.
+	nk, nh := len(c.dirty), len(c.dirtyHops)
 	c.prune()
-	c.dirty, c.dirtyHops = reset(c.dirty), reset(c.dirtyHops)
+	c.dirty, c.dirtyHops = reset(c.dirty, nk), reset(c.dirtyHops, nh)
 	return res, nil
 }
 
 // reset empties m. A map keeps the buckets of its largest size, and a clear
 // or a range walks them all, so one that grew for a full replacement is
 // replaced: an update after it costs what it changed. scale: O(1) when small.
-func reset[K comparable, V any](m map[K]V) map[K]V {
-	if len(m) > 64 {
+func reset[K comparable, V any](m map[K]V, grew int) map[K]V {
+	if grew > 64 {
 		return map[K]V{}
 	}
 	clear(m)
@@ -751,6 +756,7 @@ func (c *Controller) schedule(moves []move, unbinds []op) (batches [][]op, defer
 	for _, u := range pre {
 		add(u, 1)
 	}
+	released := len(pre)
 	room := int(c.target.MaxNeighbors) - c.bound + len(pre)
 	ids := map[Neighbor]uint32{} // allocated this round
 	// try schedules a group of units in one transaction, or one unit larger
@@ -832,6 +838,7 @@ func (c *Controller) schedule(moves []move, unbinds []op) (batches [][]op, defer
 			}
 		}
 		room += release - len(fresh)
+		released += release
 		return true
 	}
 	for pending := units; len(pending) != 0; {
@@ -851,6 +858,30 @@ func (c *Controller) schedule(moves []move, unbinds []op) (batches [][]op, defer
 					joined = n
 				}
 			}
+			if joined == 0 && released == 0 && c.feasible() {
+				// Nothing this round releases room or an id, and no order of
+				// whole units fits: the smallest unit that releases is
+				// withdrawn with its unbind and reinstalled by the next round.
+				// Its routes follow the covering route in between.
+				best := -1
+				for i, u := range next {
+					if u.unbind != nil && (best < 0 || len(u.moves) < len(next[best].moves)) {
+						best = i
+					}
+				}
+				if best >= 0 {
+					u := next[best]
+					for _, m := range u.moves {
+						add(op{kind: opErase, k: m.k}, 1)
+						deferred = append(deferred, m.k)
+					}
+					add(*u.unbind, 1)
+					room++
+					released++
+					pending = slices.Delete(next, best, best+1)
+					continue
+				}
+			}
 			if joined == 0 {
 				for _, u := range next {
 					for _, m := range u.moves {
@@ -868,6 +899,19 @@ func (c *Controller) schedule(moves []move, unbinds []op) (batches [][]op, defer
 	}
 	cut()
 	return batches, deferred, err
+}
+
+// feasible reports whether the desired neighbors fit the resolver room and
+// the range at all, so withdrawing to make room can succeed.
+func (c *Controller) feasible() bool {
+	n := 0
+	for _, h := range c.hops {
+		if h.want > 0 {
+			n++
+		}
+	}
+	foreign := c.bound - len(c.ids)
+	return n <= int(c.target.MaxNeighbors)-foreign && n <= int(c.own.LastID-c.own.FirstID+1)-len(c.quarantine)
 }
 
 func boolRank(b bool) int {
@@ -1059,7 +1103,9 @@ func (c *Controller) resolve(ctx context.Context) error {
 				delete(c.reserved, o.id)
 			}
 		}
-		return nil
+		// A refusal means the view is wrong, as for one answered at once.
+		c.reload = true
+		return c.load(ctx)
 	}
 	for _, o := range p.ops {
 		if o.kind != opErase {

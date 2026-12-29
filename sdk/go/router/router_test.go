@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -593,6 +594,43 @@ func TestSchedulingFollowsResolverRoom(t *testing.T) {
 			t.Fatalf("%+v %v", res, err)
 		}
 	})
+	// Each case: the gateways of the installed routes, then the desired ones
+	// (index into gw), at a resolver of the given size and an owned range
+	// of the given size. Every one has a schedule; some need a withdrawal.
+	for _, tc := range []struct {
+		name          string
+		before, after []int
+		resolver, ids uint32
+	}{
+		{"a feasible pair behind the first unit", append(append(slices.Repeat([]int{0}, 247), 1, 1), 2, 2),
+			append(append(slices.Repeat([]int{10, 11}, 123), 10), 11, 12, 11, 12), 3, 6},
+		{"a first move that fits strands the rest", []int{0, 0, 1, 1, 2, 2}, []int{10, 11, 12, 13, 12, 13}, 4, 5},
+		{"three gateways onto three", []int{0, 0, 1, 1, 2, 2}, []int{10, 11, 11, 12, 11, 12}, 3, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFake(t, 64, tc.resolver, 512, 0)
+			ctl := attach(t, f, c, Ownership{1, tc.ids, []uint32{1}})
+			routes := make([]Route, len(tc.before))
+			for i, g := range tc.before {
+				routes[i] = v4(1, fmt.Sprintf("10.%d.%d.0/24", i/256, i%256), gw(g))
+			}
+			if _, err := ctl.Replace(t.Context(), routes); err != nil {
+				t.Fatal(err)
+			}
+			for i, g := range tc.after {
+				routes[i].Via = gw(g)
+			}
+			if _, err := ctl.Replace(t.Context(), routes); err != nil {
+				t.Fatal(err)
+			}
+			for i, g := range tc.after {
+				k := key{1, routes[i].Prefix}
+				if f.bound[f.routes[k]] != gw(g) {
+					t.Fatalf("%s is on %v, want %v", routes[i].Prefix, f.bound[f.routes[k]], gw(g))
+				}
+			}
+		})
+	}
 	t.Run("a new route waits for the id a move releases", func(t *testing.T) {
 		f, c := newFake(t, 64, 2, 8, 0)
 		ctl := attach(t, f, c, Ownership{1, 2, []uint32{1}})
@@ -647,5 +685,32 @@ func TestTheRetireBudgetCountsRetirements(t *testing.T) {
 	}
 	if res, err := ctl.Replace(t.Context(), routes); err != nil || res.Transactions != 1 || res.Upserted != 31 {
 		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// A refusal learned from the journal rereads the router, as one answered at
+// once does: a graph apply removed what the late send named.
+func TestALateRefusalRereads(t *testing.T) {
+	f, c := newFake(t, 64, 2, 8, 0)
+	ctl := attach(t, f, c, Ownership{1, 2, []uint32{1}})
+	p := v4(1, "198.51.100.0/24", gw(1))
+	if _, err := ctl.Update(t.Context(), Change{Route: p}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	clear(f.routes)
+	clear(f.bound)
+	f.mu.Unlock()
+	f.late = 1
+	if _, err := ctl.Update(t.Context(), Change{Route: p, Withdraw: true}); err == nil {
+		t.Fatal("a held send was answered")
+	}
+	f.release()
+	q := v4(1, "203.0.113.0/24", gw(2))
+	if _, err := ctl.Replace(t.Context(), []Route{p, q}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.routes) != 2 || len(f.bound) != 2 {
+		t.Fatalf("routes %v bound %v", f.routes, f.bound)
 	}
 }
