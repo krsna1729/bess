@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+package router
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strings"
+	"testing"
+
+	"github.com/krsna1729/bess/sdk/go/bess"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+func gw(i int) Neighbor {
+	return Neighbor{1, netip.AddrFrom4([4]byte{192, 0, 2, byte(10 + i)})}
+}
+
+func v4(domain uint32, s string, via Neighbor) Route {
+	return Route{domain, netip.MustParsePrefix(s), via}
+}
+
+func attach(t *testing.T, f *fakeRouter, c *bess.Client, own Ownership) *Controller {
+	t.Helper()
+	target, err := Discover(t.Context(), c, "rt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl, err := Attach(t.Context(), c, target, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctl
+}
+
+func TestDiscoverDescribesTheNativeRouter(t *testing.T) {
+	_, c := newFake(t, 64, 16, 8, 8)
+	target, err := Discover(t.Context(), c, "rt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []netip.Prefix{netip.MustParsePrefix("192.0.2.1/24"), netip.MustParsePrefix("2001:db8::1/64")}
+	if target.Mode != Destination || target.MaxNextHops != 64 || target.MaxNeighbors != 16 || target.MaxDomains != 2 ||
+		target.MaxIPv4Routes != 8 || target.Epoch != 7 || target.Generation != 3 || fmt.Sprint(target.Interfaces[1]) != fmt.Sprint(want) {
+		t.Fatalf("target %+v", target)
+	}
+	if _, err := Discover(t.Context(), c, "absent", nil); err == nil {
+		t.Fatal("found a module that is not there")
+	}
+	if _, err := Discover(t.Context(), c, "rt", func(string, protoreflect.Message) (Capabilities, error) {
+		return Capabilities{Mode: Destination}, nil
+	}); err == nil {
+		t.Fatal("accepted an adapter's invalid capacities")
+	}
+}
+
+func TestAttachRefusesWhatItDoesNotOwn(t *testing.T) {
+	for name, seed := range map[string]func(*fakeRouter){
+		"static hop in range": func(f *fakeRouter) { f.seed([]uint32{10}, nil, nil) },
+		"owned id named from an unowned domain": func(f *fakeRouter) {
+			f.seed(nil, map[uint32]string{10: "192.0.2.9"}, map[string]uint32{"0:198.51.100.0/24": 10})
+		},
+		"route names an unbound owned id": func(f *fakeRouter) {
+			f.routes[key{1, netip.MustParsePrefix("198.51.100.0/24")}] = 11
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, c := newFake(t, 64, 16, 8, 8)
+			seed(f)
+			target, err := Discover(t.Context(), c, "rt", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Attach(t.Context(), c, target, Ownership{10, 20, []uint32{1}}); err == nil {
+				t.Fatal("attached")
+			}
+		})
+	}
+}
+
+// A restarted controller keeps what is still desired, withdraws what is not,
+// keeps the graph's default and reports, never overwrites, a collision.
+func TestRestartConvergesWithoutTouchingForeignRoutes(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	f.seed([]uint32{1}, map[uint32]string{11: "192.0.2.11", 12: "192.0.2.12", 13: "192.0.2.13"}, map[string]uint32{
+		"1:0.0.0.0/0": 1, "1:203.0.113.0/24": 0, "1:198.51.100.0/24": 11, "1:192.0.2.128/25": 12,
+	})
+	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}})
+	before, _ := f.counts()
+	res, err := ctl.Replace(t.Context(), []Route{
+		v4(1, "198.51.100.0/24", gw(1)), v4(1, "0.0.0.0/0", gw(2)), v4(1, "203.0.113.0/24", gw(2)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Collisions != 2 || res.Erased != 1 || res.Upserted != 0 || res.Unbound != 2 || res.Bound != 0 {
+		t.Fatalf("result %+v", res)
+	}
+	if after, _ := f.counts(); after-before != 1 {
+		t.Fatalf("%d transactions, want one removal", after-before)
+	}
+	if f.routes[key{1, netip.MustParsePrefix("0.0.0.0/0")}] != 1 || !f.groups[key{1, netip.MustParsePrefix("203.0.113.0/24")}] ||
+		f.routes[key{1, netip.MustParsePrefix("198.51.100.0/24")}] != 11 || len(f.bound) != 1 {
+		t.Fatalf("routes %v bound %v", f.routes, f.bound)
+	}
+	if s := ctl.Status(); len(s.Collisions) != 2 || s.Collisions[0].Prefix.Bits() != 0 {
+		t.Fatalf("status %+v", s)
+	}
+}
+
+// Gateway churn reuses only unbound ids of a three-id range; the cursor
+// reaches a just-retired id and waits it out.
+func TestGatewayChurnStaysInTheRange(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 12, []uint32{1}})
+	for i := range 100 {
+		if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(i))}); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if len(f.bound) != 1 || f.routes[key{1, netip.MustParsePrefix("198.51.100.0/24")}] < 10 {
+		t.Fatalf("bound %v routes %v", f.bound, f.routes)
+	}
+}
+
+// At resolver capacity a gateway moves in one transaction: the unbind is
+// staged before the bind that takes its place.
+func TestFullResolverMovesAGatewayAtomically(t *testing.T) {
+	f, c := newFake(t, 64, 2, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}})
+	if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "203.0.113.0/24", gw(2))}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.counts()
+	res, err := ctl.Update(t.Context(), Change{Route: v4(1, "203.0.113.0/24", gw(3))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := f.counts(); after-before != 1 || res.Bound != 1 || res.Unbound != 1 || res.Upserted != 1 {
+		t.Fatalf("%d transactions, %+v", after-before, res)
+	}
+}
+
+// A full IPv4 table exchanges a prefix: the withdrawal lands first.
+func TestFullTableExchangesAPrefix(t *testing.T) {
+	f, c := newFake(t, 64, 16, 2, 2)
+	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}})
+	if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "203.0.113.0/24", gw(1))}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "192.0.2.128/25", gw(1))})
+	if err != nil || res.Transactions != 2 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// Many entries are many bounded batches, and an update costs what it
+// changed: one route at 64 and at 1000 installed.
+func TestCostFollowsWhatChanged(t *testing.T) {
+	for _, n := range []int{64, 1000} {
+		f, c := newFake(t, 4096, 2048, 4096, 16)
+		f.budget = MaxOps
+		ctl := attach(t, f, c, Ownership{1, 4096, []uint32{1}})
+		routes := make([]Route, n)
+		for i := range n {
+			routes[i] = Route{1, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 0}), 24),
+				Neighbor{1, netip.AddrFrom4([4]byte{192, 0, 2, byte(i%50 + 2)})}}
+		}
+		if _, err := ctl.Replace(t.Context(), routes); err != nil {
+			t.Fatal(n, err)
+		}
+		txs, ops := f.counts()
+		if _, err := ctl.Update(t.Context(), Change{Route: routes[0], Withdraw: true}); err != nil {
+			t.Fatal(err)
+		}
+		if t2, o2 := f.counts(); t2-txs != 1 || o2-ops != 1 {
+			t.Fatalf("at %d installed one withdrawal took %d transactions, %d operations", n, t2-txs, o2-ops)
+		}
+		res, err := ctl.Replace(t.Context(), nil)
+		if err != nil || res.Erased != n-1 || res.Unbound != 50 {
+			t.Fatalf("at %d: %+v %v", n, res, err)
+		}
+		if len(f.routes) != 0 || len(f.bound) != 0 || len(ctl.hops) != 0 || len(ctl.ids) != 0 {
+			t.Fatal("an erase-only run left state behind")
+		}
+	}
+}
+
+// A lost answer resolves through the journal; a send that has not arrived
+// quarantines its ids and rereads; its late arrival is repaired.
+func TestUncertainOutcomes(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}})
+	f.lose = 1
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err != nil {
+		t.Fatal("a lost answer the journal holds:", err)
+	}
+	f.late = 1
+	_, err := ctl.Update(t.Context(), Change{Route: v4(1, "203.0.113.0/24", gw(2))})
+	var uncertain *UncertainError
+	if !errors.As(err, &uncertain) || ctl.Status().Uncertain == "" {
+		t.Fatalf("want an uncertain outcome, got %v", err)
+	}
+	f.fails = 1
+	if _, err := ctl.Update(t.Context()); !errors.As(err, &uncertain) {
+		t.Fatalf("an unanswered question resolved: %v", err)
+	}
+	if _, err := ctl.Update(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s := ctl.Status()
+	if s.Uncertain != "" || s.Quarantined != 1 || s.Routes != 2 {
+		t.Fatalf("status %+v", s)
+	}
+	quarantined := 0
+	for id := range ctl.quarantine {
+		quarantined = int(id)
+	}
+	if _, ok := f.bound[uint32(quarantined)]; ok {
+		t.Fatal("reused a quarantined id")
+	}
+	f.release() // the original send arrives
+	if _, err := ctl.Resync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// The late send bound the quarantined id and pointed its route there;
+	// the id is adopted and the duplicate binding released.
+	via := f.bound[f.routes[key{1, netip.MustParsePrefix("203.0.113.0/24")}]]
+	if len(f.bound) != 2 || via != gw(2) || ctl.Status().Neighbors != 2 {
+		t.Fatalf("not repaired: bound %v routes %v", f.bound, f.routes)
+	}
+}
+
+func TestGraphChangeNeedsDiscovery(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}})
+	f.generation++
+	if _, err := ctl.Resync(t.Context()); !errors.Is(err, ErrStaleTarget) {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckRefusesWhatTheTargetCannotRoute(t *testing.T) {
+	_, c := newFake(t, 64, 16, 8, 0)
+	target, err := Discover(t.Context(), c, "rt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.Interfaces[2] = []netip.Prefix{netip.MustParsePrefix("192.0.2.1/24")}
+	ctl, err := Attach(t.Context(), c, target, Ownership{10, 20, []uint32{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	six := Neighbor{1, netip.MustParseAddr("2001:db8::2")}
+	for _, r := range []Route{
+		v4(0, "198.51.100.0/24", gw(1)),                      // unowned domain
+		v4(1, "198.51.100.1/24", gw(1)),                      // not masked
+		{1, netip.MustParsePrefix("2001:db8:1::/48"), six},   // family disabled
+		v4(1, "198.51.100.0/24", six),                        // gateway of another family
+		v4(1, "198.51.100.0/24", Neighbor{3, gw(1).Address}), // no such interface
+	} {
+		if err := ctl.Check(r); err == nil {
+			t.Errorf("accepted %+v", r)
+		}
+	}
+	if _, err := ctl.Replace(context.Background(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "198.51.100.0/24", gw(2))}); err == nil ||
+		!strings.Contains(err.Error(), "repeated") {
+		t.Fatal(err)
+	}
+}
