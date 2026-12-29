@@ -399,3 +399,21 @@ func TestClonedRoutesAndOnlinkAliases(t *testing.T) {
 		t.Fatal("onlink aliases share an identity")
 	}
 }
+
+// Linux flushes IPv4 routes through a removed address or nexthop object
+// without a route message for each: those messages, and a nexthop replace,
+// ask for a dump. Adding an address or a nexthop does not.
+func TestSilentFlushesAskForADump(t *testing.T) {
+	for _, tc := range []struct {
+		typ, flags uint16
+		dump       bool
+	}{
+		{unix.RTM_DELADDR, 0, true}, {unix.RTM_DELNEXTHOP, 0, true},
+		{unix.RTM_NEWNEXTHOP, unix.NLM_F_REPLACE, true},
+		{unix.RTM_NEWNEXTHOP, unix.NLM_F_CREATE, false}, {unix.RTM_NEWADDR, 0, false},
+	} {
+		if _, linked, _, err := parse(nlmsg(tc.typ, tc.flags, 0, make([]byte, 16)), 0); err != nil || linked != tc.dump {
+			t.Errorf("type %d flags %#x: dump %v, want %v (%v)", tc.typ, tc.flags, linked, tc.dump, err)
+		}
+	}
+}

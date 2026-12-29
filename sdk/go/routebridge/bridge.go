@@ -140,7 +140,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 		defer t.Stop()
 		tick = t.C
 	}
-	dump, backoff := true, time.Duration(0)
+	dump, backoff, restarts := true, time.Duration(0), 0
 	drainFirst := false // after a readback, notifications before the next one
 	var retry time.Time
 	for ctx.Err() == nil {
@@ -164,8 +164,15 @@ func (b *Bridge) Run(ctx context.Context) error {
 				return fmt.Errorf("%w: %v", errSocket, err)
 			}
 			if err = b.full(ctx, s); errors.Is(err, errIncomplete) {
-				continue // the kernel dropped or interrupted it: read it again
+				// Read it again: at once the first time, then backing off to
+				// a second, so a table changing during every dump does not spin.
+				if restarts > 0 {
+					retry = time.Now().Add(min(5*time.Millisecond<<min(restarts, 8), time.Second))
+				}
+				restarts++
+				continue
 			}
+			restarts = 0
 			dump = err != nil
 		} else {
 			fired := false
@@ -256,11 +263,12 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 }
 
 // snapshot reads one complete dump, with the notifications that arrived
-// meanwhile folded in. A dump answers in datagrams and resumes each at an
-// ordinal into the routes of the address it stopped at: a deletion at that
-// address can make it skip a survivor, so only such a deletion reads it
-// again. scale: O(table); a restart needs a deletion at the one address in
-// progress when a datagram ends.
+// meanwhile folded in. A dump answers in datagrams and can skip a survivor
+// after a deletion behind it: IPv4 resumes at an ordinal into the routes of
+// the address it stopped at, IPv6 walks its tree again from the root past as
+// many routes as it sent. So an IPv4 deletion at that address, or an IPv6
+// deletion of a mirrored route already sent, reads it again; other deletions
+// are folded in. scale: O(table) per dump; Run backs off between restarts.
 func (b *Bridge) snapshot(ctx context.Context, s *socket) (*table, map[int]uint32, error) {
 	links, err := b.resolveLinks()
 	if err != nil {
@@ -308,6 +316,8 @@ func (b *Bridge) snapshot(ctx context.Context, s *socket) (*table, map[int]uint3
 				b.insert(rib, ev.route)
 				last = ev.route.Prefix.Addr()
 			case ev.delete && ev.route.Prefix.Addr() == last:
+				return nil, nil, errIncomplete
+			case ev.delete && ev.route.Prefix.Addr().Is6() && ev.route.Table == b.cfg.Table && rib.routes[ev.route.Prefix] != nil:
 				return nil, nil, errIncomplete
 			default:
 				if pending = append(pending, ev); len(pending) > MaxPending {

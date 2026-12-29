@@ -97,8 +97,12 @@ func parse(b []byte, seq uint32) (events []event, links, done bool, err error) {
 			if errno := int32(binary.NativeEndian.Uint32(payload)); errno < 0 {
 				return nil, false, false, fmt.Errorf("routebridge: netlink: %w", unix.Errno(-errno))
 			}
-		case unix.RTM_NEWLINK, unix.RTM_DELLINK:
+		case unix.RTM_NEWLINK, unix.RTM_DELLINK, unix.RTM_DELADDR, unix.RTM_DELNEXTHOP:
+			// Linux flushes the IPv4 routes through a removed address or
+			// nexthop object without a route message for each.
 			links = true
+		case unix.RTM_NEWNEXTHOP:
+			links = links || flags&unix.NLM_F_REPLACE != 0 // its routes change gateway silently
 		case unix.RTM_NEWROUTE, unix.RTM_DELROUTE:
 			r, ok, perr := parseRoute(payload)
 			if perr != nil {
@@ -207,11 +211,13 @@ func openSocket() (*socket, error) {
 	if err != nil {
 		return nil, fmt.Errorf("routebridge: netlink socket: %w", err)
 	}
-	groups := uint32(unix.RTMGRP_IPV4_ROUTE | unix.RTMGRP_IPV6_ROUTE | unix.RTMGRP_LINK)
+	groups := uint32(unix.RTMGRP_IPV4_ROUTE | unix.RTMGRP_IPV6_ROUTE | unix.RTMGRP_LINK | unix.RTMGRP_IPV4_IFADDR)
 	if err = unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: groups}); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("routebridge: netlink bind: %w", err)
 	}
+	// A kernel without nexthop objects has no such group, and nothing to flush.
+	_ = unix.SetsockoptInt(fd, unix.SOL_NETLINK, unix.NETLINK_ADD_MEMBERSHIP, unix.RTNLGRP_NEXTHOP)
 	sa, err := unix.Getsockname(fd)
 	nl, ok := sa.(*unix.SockaddrNetlink)
 	if err != nil || !ok {
