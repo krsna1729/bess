@@ -211,9 +211,10 @@ func TestLiveBridgeMirrorsTheKernel(t *testing.T) {
 }
 
 // Dumps complete under steady deletion churn: only a deletion at the address
-// a dump datagram ended at restarts one. 20,000 mirrored routes, and one
-// route added and deleted every 10 ms in another table and in the mirrored
-// one; 20 dumps each are counted.
+// a dump datagram ended at restarts one, and a nexthop object no mirrored
+// route names restarts none. 20,000 mirrored routes, and every 10 ms one
+// route added and deleted in another table, in the mirrored one, or one
+// unused nexthop replaced and deleted; 20 dumps each are counted.
 func TestLiveDumpsCompleteUnderChurn(t *testing.T) {
 	if os.Getenv("ROUTEBRIDGE_NETNS") != "1" {
 		t.Skip("needs a disposable network namespace (ROUTEBRIDGE_NETNS=1)")
@@ -233,15 +234,22 @@ func TestLiveDumpsCompleteUnderChurn(t *testing.T) {
 	ip(t, "-batch", f)
 	b := &Bridge{cfg: Config{Table: 254, Domain: 1, Interfaces: map[string]uint32{"c0": 1}},
 		check: func(router.Route) error { return nil }}
-	for _, table := range []string{"100", "254"} {
+	for _, table := range []string{"100", "254", "nexthop"} {
 		ctx, cancel := context.WithCancel(t.Context())
 		churned := make(chan int)
 		go func() {
 			n := 0
 			for ctx.Err() == nil {
-				_ = exec.Command("ip", "route", "add", "203.0.113.0/24", "via", "192.0.2.6", "dev", "c0", "table", table).Run()
+				add := []string{"route", "add", "203.0.113.0/24", "via", "192.0.2.6", "dev", "c0", "table", table}
+				del := []string{"route", "del", "203.0.113.0/24", "table", table}
+				if table == "nexthop" {
+					id := fmt.Sprint(1000 + n)
+					add = []string{"nexthop", "replace", "id", id, "via", "192.0.2.6", "dev", "c0"}
+					del = []string{"nexthop", "del", "id", id}
+				}
+				_ = exec.Command("ip", add...).Run()
 				time.Sleep(5 * time.Millisecond)
-				_ = exec.Command("ip", "route", "del", "203.0.113.0/24", "table", table).Run()
+				_ = exec.Command("ip", del...).Run()
 				n++
 				time.Sleep(5 * time.Millisecond)
 			}
@@ -337,7 +345,7 @@ func TestLiveIPv6DumpsMissNoSurvivor(t *testing.T) {
 				t.Fatal(err)
 			}
 			accepted++
-			for i := round + 1; i < n; i++ { // never touched
+			for i := 40; i < n; i++ { // never touched: the 254 case withdraws 2400:1:: to 2400:28::
 				if p := netip.MustParsePrefix(fmt.Sprintf("2400:%x::/32", i+1)); rib.routes[p] == nil {
 					t.Fatalf("table %s round %d: the dump missed untouched %s", table, round, p)
 				}
@@ -348,4 +356,64 @@ func TestLiveIPv6DumpsMissNoSurvivor(t *testing.T) {
 			t.Fatalf("churn in another table restarted %d of 40 dumps", restarted)
 		}
 	}
+}
+
+// A route added behind an IPv6 dump's position and withdrawn before it ends,
+// then another change, skips a survivor just the same: Linux counted it.
+// 20,000 mirrored /48s; 30 dumps, each with 2001:db7::/48 added, withdrawn
+// 3 ms later, and 2001:dba::/48 added.
+func TestLiveIPv6TransientRoutesAreCounted(t *testing.T) {
+	if os.Getenv("ROUTEBRIDGE_NETNS") != "1" {
+		t.Skip("needs a disposable network namespace (ROUTEBRIDGE_NETNS=1)")
+	}
+	const n = 20000
+	ip(t, "link", "add", "t0", "type", "dummy")
+	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", "t0").Run() })
+	ip(t, "link", "set", "t0", "up")
+	ip(t, "addr", "add", "2001:db8:1::1/64", "dev", "t0", "nodad")
+	var batch strings.Builder
+	for i := range n {
+		fmt.Fprintf(&batch, "route add 2001:db9:%x::/48 via 2001:db8:1::5 dev t0\n", i+1)
+	}
+	f := filepath.Join(t.TempDir(), "routes")
+	if err := os.WriteFile(f, []byte(batch.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ip(t, "-6", "-batch", f)
+	b := &Bridge{cfg: Config{Table: 254, Domain: 1, Interfaces: map[string]uint32{"t0": 1}},
+		check: func(router.Route) error { return nil }}
+	accepted, restarted := 0, 0
+	for range 30 {
+		s, err := openSocket()
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			time.Sleep(3 * time.Millisecond)
+			_ = exec.Command("ip", "-6", "route", "add", "2001:db7::/48", "via", "2001:db8:1::5", "dev", "t0").Run()
+			time.Sleep(3 * time.Millisecond)
+			_ = exec.Command("ip", "-6", "route", "del", "2001:db7::/48").Run()
+			_ = exec.Command("ip", "-6", "route", "add", "2001:dba::/48", "via", "2001:db8:1::5", "dev", "t0").Run()
+		}()
+		rib, _, err := b.snapshot(t.Context(), s)
+		<-done
+		_ = s.close()
+		_ = exec.Command("ip", "-6", "route", "del", "2001:dba::/48").Run()
+		if errors.Is(err, errIncomplete) {
+			restarted++
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted++
+		for i := range n {
+			if p := netip.MustParsePrefix(fmt.Sprintf("2001:db9:%x::/48", i+1)); rib.routes[p] == nil {
+				t.Fatalf("the dump missed untouched %s", p)
+			}
+		}
+	}
+	t.Logf("%d of 30 dumps accepted, %d restarted", accepted, restarted)
 }

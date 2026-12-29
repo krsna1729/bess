@@ -401,19 +401,55 @@ func TestClonedRoutesAndOnlinkAliases(t *testing.T) {
 }
 
 // Linux flushes IPv4 routes through a removed address or nexthop object
-// without a route message for each: those messages, and a nexthop replace,
-// ask for a dump. Adding an address or a nexthop does not.
+// without a route message for each. A removed address asks for a dump; a
+// removed nexthop object does only when a mirrored route names it. Adding
+// either, or replacing a nexthop (Linux sends route messages), does not.
 func TestSilentFlushesAskForADump(t *testing.T) {
 	for _, tc := range []struct {
 		typ, flags uint16
 		dump       bool
 	}{
-		{unix.RTM_DELADDR, 0, true}, {unix.RTM_DELNEXTHOP, 0, true},
-		{unix.RTM_NEWNEXTHOP, unix.NLM_F_REPLACE, true},
-		{unix.RTM_NEWNEXTHOP, unix.NLM_F_CREATE, false}, {unix.RTM_NEWADDR, 0, false},
+		{unix.RTM_DELADDR, 0, true}, {unix.RTM_NEWADDR, 0, false},
+		{unix.RTM_NEWNEXTHOP, unix.NLM_F_CREATE | unix.NLM_F_REPLACE, false},
 	} {
 		if _, linked, _, err := parse(nlmsg(tc.typ, tc.flags, 0, make([]byte, 16)), 0); err != nil || linked != tc.dump {
 			t.Errorf("type %d flags %#x: dump %v, want %v (%v)", tc.typ, tc.flags, linked, tc.dump, err)
 		}
 	}
+	nhDel := func(id uint32) []event {
+		evs, linked, _, err := parse(nlmsg(unix.RTM_DELNEXTHOP, 0, 0, append(make([]byte, 8), attr(unix.NHA_ID, u32(id))...)), 0)
+		if err != nil || linked || len(evs) != 1 || evs[0].nhDeleted != id {
+			t.Fatalf("nexthop deletion: %+v %v %v", evs, linked, err)
+		}
+		return evs
+	}
+	b := testBridge()
+	r := rtmsg(spec{prefix: "198.51.100.0/24", gateway: "192.0.2.5", oif: 2})
+	r = append(r, attr(rtaNHID, u32(7))...)
+	for _, ev := range parsedDump(t, r) {
+		b.insert(b.rib, ev.route)
+	}
+	if _, ambiguous := b.changes(nhDel(8)); ambiguous {
+		t.Fatal("an unused nexthop's deletion asked for a dump")
+	}
+	if _, ambiguous := b.changes(nhDel(7)); !ambiguous {
+		t.Fatal("a used nexthop's deletion did not ask for a dump")
+	}
+	del, _, _, err := parse(nlmsg(unix.RTM_DELROUTE, 0, 0, r), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.must(t, del)
+	if b.rib.n != 0 || len(b.rib.nhs) != 0 {
+		t.Fatalf("held %d, nexthops %v", b.rib.n, b.rib.nhs)
+	}
+}
+
+func parsedDump(t *testing.T, m []byte) []event {
+	t.Helper()
+	evs, _, _, err := parse(nlmsg(unix.RTM_NEWROUTE, 0, 0, m), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evs
 }

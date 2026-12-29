@@ -78,10 +78,25 @@ type Bridge struct {
 	status Status
 }
 
-// table is the mirrored Linux table: routes by prefix, and their count.
+// table is the mirrored Linux table: routes by prefix, their count, and how
+// many name each nexthop object.
 type table struct {
 	routes map[netip.Prefix]map[identity]linuxRoute
 	n      int
+	nhs    map[uint32]int
+}
+
+func (t *table) count(r linuxRoute, d int) {
+	t.n += d
+	if r.NH == 0 {
+		return
+	}
+	if t.nhs == nil {
+		t.nhs = map[uint32]int{}
+	}
+	if t.nhs[r.NH] += d; t.nhs[r.NH] == 0 {
+		delete(t.nhs, r.NH)
+	}
 }
 
 // New returns a bridge feeding ctl, which must own exactly cfg.Domain: a
@@ -280,7 +295,8 @@ func (b *Bridge) snapshot(ctx context.Context, s *socket) (*table, map[int]uint3
 	}
 	rib := &table{routes: map[netip.Prefix]map[identity]linuxRoute{}}
 	var pending []event
-	var last netip.Addr // the address the latest dump datagram ended at
+	var last netip.Addr                  // the address the latest dump datagram ended at
+	announced := map[netip.Prefix]bool{} // IPv6 mirrored prefixes added meanwhile
 	for done := false; !done; {
 		data, rerr := s.read()
 		if errors.Is(rerr, errNoBuffers) {
@@ -317,9 +333,14 @@ func (b *Bridge) snapshot(ctx context.Context, s *socket) (*table, map[int]uint3
 				last = ev.route.Prefix.Addr()
 			case ev.delete && ev.route.Prefix.Addr() == last:
 				return nil, nil, errIncomplete
-			case ev.delete && ev.route.Prefix.Addr().Is6() && ev.route.Table == b.cfg.Table && rib.routes[ev.route.Prefix] != nil:
+			case ev.delete && ev.route.Prefix.Addr().Is6() && ev.route.Table == b.cfg.Table &&
+				(rib.routes[ev.route.Prefix] != nil || announced[ev.route.Prefix]):
+				// Sent already, or added meanwhile: Linux counts it either way.
 				return nil, nil, errIncomplete
 			default:
+				if !ev.delete && ev.route.Prefix.Addr().Is6() && ev.route.Table == b.cfg.Table {
+					announced[ev.route.Prefix] = true
+				}
 				if pending = append(pending, ev); len(pending) > MaxPending {
 					return nil, nil, errIncomplete
 				}
@@ -422,6 +443,10 @@ func (b *Bridge) setLinux() {
 // sibling by its own identity while a dump reported the group as one route.
 // scale: O(routes of the prefix).
 func (b *Bridge) fold(t *table, ev event) (in, ambiguous bool) {
+	if ev.nhDeleted != 0 {
+		// Linux flushed the routes naming it without a message each.
+		return false, t.nhs[ev.nhDeleted] != 0
+	}
 	r := ev.route
 	if r.Table != b.cfg.Table || r.TOS != 0 {
 		return false, false
@@ -429,11 +454,12 @@ func (b *Bridge) fold(t *table, ev event) (in, ambiguous bool) {
 	rs := t.routes[r.Prefix]
 	id := r.id()
 	if ev.delete {
-		if _, ok := rs[id]; !ok {
+		old, ok := rs[id]
+		if !ok {
 			return len(rs) != 0, len(rs) != 0
 		}
 		delete(rs, id)
-		t.n--
+		t.count(old, -1)
 		if len(rs) == 0 {
 			delete(t.routes, r.Prefix)
 		}
@@ -455,10 +481,10 @@ func (b *Bridge) fold(t *table, ev event) (in, ambiguous bool) {
 		return true, true
 	}
 	if ev.replace {
-		for other := range rs {
+		for other, o := range rs {
 			if other.priority == r.Priority {
 				delete(rs, other)
-				t.n--
+				t.count(o, -1)
 			}
 		}
 	}
@@ -477,9 +503,10 @@ func (b *Bridge) insert(t *table, r linuxRoute) {
 		rs = map[identity]linuxRoute{}
 		t.routes[r.Prefix] = rs
 	}
-	if _, ok := rs[r.id()]; !ok {
-		t.n++
+	if old, ok := rs[r.id()]; ok {
+		t.count(old, -1)
 	}
+	t.count(r, 1)
 	rs[r.id()] = r
 }
 

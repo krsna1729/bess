@@ -24,6 +24,7 @@ type linuxRoute struct {
 	Type      uint8
 	TOS       uint8
 	Multipath bool
+	NH        uint32 // RTA_NH_ID: a nexthop object, whose deletion flushes the route silently
 	alias     string // what else tells two routes of one metric apart; scale: bounded by one netlink message
 	Source    bool   // matches some sources only (rtm_src_len, RTA_SRC)
 	Dead      bool   // RTNH_F_DEAD: Linux keeps the route and forwards around it
@@ -49,6 +50,7 @@ func (r linuxRoute) id() identity {
 }
 
 type event struct {
+	nhDeleted       uint32 // an RTM_DELNEXTHOP, not a route
 	delete, replace bool
 	seq, pid        uint32 // a dump's answer carries its request's sequence and this socket's port
 	route           linuxRoute
@@ -97,12 +99,16 @@ func parse(b []byte, seq uint32) (events []event, links, done bool, err error) {
 			if errno := int32(binary.NativeEndian.Uint32(payload)); errno < 0 {
 				return nil, false, false, fmt.Errorf("routebridge: netlink: %w", unix.Errno(-errno))
 			}
-		case unix.RTM_NEWLINK, unix.RTM_DELLINK, unix.RTM_DELADDR, unix.RTM_DELNEXTHOP:
-			// Linux flushes the IPv4 routes through a removed address or
-			// nexthop object without a route message for each.
+		case unix.RTM_NEWLINK, unix.RTM_DELLINK, unix.RTM_DELADDR:
+			// Linux flushes the IPv4 routes through a removed address
+			// without a route message for each.
 			links = true
-		case unix.RTM_NEWNEXTHOP:
-			links = links || flags&unix.NLM_F_REPLACE != 0 // its routes change gateway silently
+		case unix.RTM_DELNEXTHOP:
+			// So for a removed nexthop object: asks for a dump only when a
+			// mirrored route names it. A replace sends route messages.
+			if id := nexthopID(payload); id != 0 {
+				events = append(events, event{nhDeleted: id, seq: mseq, pid: mpid})
+			}
 		case unix.RTM_NEWROUTE, unix.RTM_DELROUTE:
 			r, ok, perr := parseRoute(payload)
 			if perr != nil {
@@ -115,6 +121,23 @@ func parse(b []byte, seq uint32) (events []event, links, done bool, err error) {
 		}
 	}
 	return events, links, done, nil
+}
+
+const rtaNHID = 30 // RTA_NH_ID
+
+// nexthopID reads NHA_ID from an nhmsg (8 bytes) and its attributes.
+func nexthopID(b []byte) uint32 {
+	for off := 8; off+4 <= len(b); {
+		alen := int(binary.NativeEndian.Uint16(b[off:]))
+		if alen < 4 || off+alen > len(b) {
+			return 0
+		}
+		if binary.NativeEndian.Uint16(b[off+2:])&0x3fff == unix.NHA_ID && alen == 8 {
+			return binary.NativeEndian.Uint32(b[off+4:])
+		}
+		off += (alen + 3) &^ 3
+	}
+	return 0
 }
 
 func parseRoute(b []byte) (linuxRoute, bool, error) {
@@ -181,6 +204,11 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 				r.Table = n
 			default:
 				r.Priority = n
+			}
+		case rtaNHID:
+			if len(v) == 4 {
+				r.NH = binary.NativeEndian.Uint32(v)
+				alias = binary.NativeEndian.AppendUint32(append(alias, rtaNHID), r.NH)
 			}
 		case unix.RTA_MULTIPATH, unix.RTA_PREFSRC, unix.RTA_METRICS:
 			r.Multipath = r.Multipath || atype == unix.RTA_MULTIPATH
