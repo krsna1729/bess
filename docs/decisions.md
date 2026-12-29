@@ -15872,8 +15872,9 @@ the same code again.
   routes and are skipped. It dumps again, on a fresh socket, after an
   interrupted dump, dropped notifications, a link change (also one during
   a dump, which can change a next hop's liveness), a route deletion during a
-  dump (Linux resumes a dump at an ordinal into a prefix's routes, so it can
-  skip a survivor), a failed write
+  dump at the address its latest datagram ended at (Linux resumes a dump at
+  an ordinal into that address's routes, so it can skip a survivor; other
+  deletions are folded in), a failed write
   (Linux may since have freed what it lacked), and a notification it
   cannot place exactly: a replace among equal-metric aliases, a deletion of
   a route it does not hold, or a change beside a multipath route.
