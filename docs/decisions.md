@@ -15816,21 +15816,37 @@ the same code again.
   uses in any domain, and domains with this controller as their only
   dynamic writer. Attach refuses a static hop in the range and a route
   outside the domains that names one. An exact foreign key is withheld and
-  reported, never overwritten.
+  reported, never overwritten. The engine has no per-key precondition and
+  its transaction generation counts every writer, so a static route a graph
+  apply adds at an owned key is seen at the next readback, not before: until
+  then the controller may replace or erase it. A graph that adds routes in an
+  owned domain stops the controller first.
 - **Two phases per change.** Withdrawals and the unbinds they free go
-  first; then binds, upserts and the unbinds those leave unreferenced. In
-  one transaction an unbind is staged before a bind, so a full resolver can
-  move a gateway; a route that changes gateway never falls back. At most
-  256 operations per transaction; confirmed batches stay confirmed.
+  first; then binds, upserts and the unbinds those leave unreferenced. The
+  daemon checks resolver capacity in staging order and references on the
+  final state, so each transaction of the second phase stands alone: a bind
+  rides with its first upsert, and an unbind with the last upsert that moves
+  a route off its id, staged first. A full resolver moves any number of
+  gateways; a route that changes gateway never falls back. At most 256
+  operations per transaction; confirmed batches stay confirmed.
 - **Unknown outcomes are resolved, not guessed.** Commits do not resend
   after an unanswered send. The next call asks for the outcome; a journal
-  miss quarantines the ids the send named, for the controller's life, and
-  rereads the tables. A second id that a late send bound to one neighbor
-  is adopted and released.
+  miss quarantines every id the send named (a late upsert through a rebound
+  id would forward to another gateway), for the controller's life, and
+  rereads the tables; nothing is written until a reread succeeds. A second
+  id that a late send bound to one neighbor is adopted and released.
+  Neighbors are checked as the resolver checks them (an interface address
+  of the family, not its own, not limited broadcast), so one bad gateway is
+  withdrawn by a mirror instead of failing a batch.
 - **Linux stays Linux's.** routebridge mirrors the lowest metric per prefix
-  of one table, withdraws what it cannot express (ECMP, multipath,
-  blackholes, connected subnets, unmapped interfaces), and dumps again on
-  an interrupted dump, dropped notifications or a link change.
+  of one table into the one domain its controller owns, and withdraws what
+  it cannot express: ECMP, multipath, blackholes, connected subnets,
+  unmapped interfaces, source-specific routes, gateways of another family
+  and encapsulations. It dumps again, on a fresh socket, after an
+  interrupted dump, dropped notifications, a link change, a failed write
+  (Linux may since have freed what it lacked), and a notification it
+  cannot place exactly: a replace among equal-metric aliases, a deletion of
+  a route it does not hold, or a change beside a multipath route.
 
 **Consequences.** A graph reapply that lists the tables removes dynamic
 routes without changing the pipeline generation; `Resync` (periodic in the
@@ -15841,6 +15857,7 @@ next-hop mode bindings are not covered.
 **Evidence.** `sdk/go/router` tests run against a fake that refuses what the
 engine refuses, with counts at 64 and 1,000 installed routes; the live tests
 (`-tags live`) ran against bessd: gateway churn in three ids, a full
-resolver and a full FIB, a restart, a graph reapply and a graph change, and,
-in a network namespace, rtnetlink replace, metric fallback, IPv6, ECMP,
-collision, on-link host and link down/up.
+resolver and a full FIB, 100 gateway moves at resolver capacity in two
+transactions, a restart, a graph reapply and a graph change, and, in a
+network namespace, rtnetlink replace, metric fallback, IPv6, ECMP and the
+removal of one sibling, collision, on-link host and link down/up.

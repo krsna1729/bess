@@ -289,7 +289,10 @@ specific route still wins by longest-prefix match, so a static default can stay 
 controller reads the three tables back and withdraws only what its new desired set lacks. A graph reapply
 converges listed resources to the manifest and can remove dynamic routes without changing the pipeline
 generation; periodic `Resync` repairs that, and a topology change makes the target stale and needs
-discovery again. A newly bound gateway is incomplete until the router resolves it, so a more specific route
+discovery again. The reverse is not caught at once: a static route that an apply adds at a key the controller
+holds is seen at the next readback, and until then the controller may replace or erase it, so stop the
+controller before an apply that adds routes to its domains. A neighbor binding the graph makes inside the
+range is adopted as the controller's; keep the graph's bindings outside it. A newly bound gateway is incomplete until the router resolves it, so a more specific route
 can drop traffic that a covering route would have carried for that time.
 
 ## Where to look next
