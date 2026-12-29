@@ -224,6 +224,8 @@ func TestAmbiguousChangesAskForADump(t *testing.T) {
 		"unknown deletion":      {[]spec{a}, unix.RTM_DELROUTE, 0, b2},
 		"sibling of a group":    {[]spec{group}, unix.RTM_DELROUTE, 0, sibling},
 		"added beside a group":  {[]spec{group}, unix.RTM_NEWROUTE, 0, sibling},
+		// Linux replaces the first alias, which may be either of them.
+		"replace of a tied identity": {[]spec{a, b2}, unix.RTM_NEWROUTE, unix.NLM_F_REPLACE, a},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := testBridge()
@@ -267,10 +269,42 @@ func TestMaxBatchIsAHardBound(t *testing.T) {
 	send(MaxBatch - 3600 + 1) // crosses the bound inside one datagram
 	b := testBridge()
 	s := &socket{fd: fds[0], buf: make([]byte, 1<<16)}
-	if dump, err := b.drain(t.Context(), s); dump || err != nil || b.rib.n != MaxBatch || len(b.carry) != 1 {
+	if dump, _, err := b.drain(t.Context(), s); dump || err != nil || b.rib.n != MaxBatch || len(b.carry) != 1 {
 		t.Fatalf("first update: %d folded, %d carried, %v %v", b.rib.n, len(b.carry), dump, err)
 	}
-	if dump, err := b.drain(t.Context(), s); dump || err != nil || b.rib.n != MaxBatch+1 || len(b.carry) != 0 {
+	if dump, _, err := b.drain(t.Context(), s); dump || err != nil || b.rib.n != MaxBatch+1 || len(b.carry) != 0 {
 		t.Fatalf("second update: %d folded, %d carried, %v %v", b.rib.n, len(b.carry), dump, err)
+	}
+}
+
+// A dump lists every alternative: a single gateway and a multipath route of
+// one metric are a tie, in either order, and withdraw the prefix.
+func TestADumpKeepsEveryAlternative(t *testing.T) {
+	single := spec{prefix: "198.51.100.0/24", gateway: "192.0.2.5", oif: 2, priority: 50}
+	group := spec{prefix: "198.51.100.0/24", oif: 0, priority: 50, multipath: true}
+	for _, order := range [][]spec{{single, group}, {group, single}} {
+		b := testBridge()
+		for _, ev := range events(t, unix.RTM_NEWROUTE, 0, order...) {
+			b.insert(b.rib, ev.route)
+		}
+		if _, ok := b.best(netip.MustParsePrefix("198.51.100.0/24")); ok || b.rib.n != 2 {
+			t.Fatalf("order %v: installed a tie (%d held)", order, b.rib.n)
+		}
+	}
+}
+
+// Linux forwards around a dead next hop it keeps: so does the mirror.
+func TestADeadNextHopIsSkipped(t *testing.T) {
+	b := testBridge()
+	healthy := spec{prefix: "198.51.100.0/24", gateway: "192.0.2.6", oif: 2, priority: 100}
+	want(t, b.must(t, events(t, unix.RTM_NEWROUTE, 0, healthy)), false, "192.0.2.6")
+	dead := rtmsg(spec{prefix: "198.51.100.0/24", gateway: "192.0.2.5", oif: 2, priority: 50})
+	binary.NativeEndian.PutUint32(dead[8:], unix.RTNH_F_DEAD)
+	evs, _, _, err := parse(nlmsg(unix.RTM_NEWROUTE, 0, 0, dead), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.must(t, evs); len(got) != 0 {
+		t.Fatalf("followed a dead next hop: %+v", got)
 	}
 }

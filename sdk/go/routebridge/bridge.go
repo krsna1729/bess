@@ -141,6 +141,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 		tick = t.C
 	}
 	dump, backoff := true, time.Duration(0)
+	drainFirst := false // after a readback, notifications before the next one
 	var retry time.Time
 	for ctx.Err() == nil {
 		if !retry.IsZero() {
@@ -152,6 +153,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			retry = time.Time{}
 		}
 		var err error
+		wrote := true
 		if dump {
 			// A fresh socket per dump: Linux refuses a dump while another is
 			// open on a socket, and what the old one queued is superseded.
@@ -166,23 +168,33 @@ func (b *Bridge) Run(ctx context.Context) error {
 			}
 			dump = err != nil
 		} else {
-			select {
-			case <-tick:
+			fired := false
+			if !drainFirst {
+				select {
+				case <-tick:
+					fired = true
+				default:
+				}
+			}
+			drainFirst = fired
+			if fired {
 				_, err = b.ctl.Resync(ctx)
-			default:
+			} else {
 				if len(b.carry) == 0 {
 					if werr := s.wait(100); werr != nil {
 						return fmt.Errorf("%w poll: %v", errSocket, werr)
 					}
 				}
-				if dump, err = b.drain(ctx, s); dump {
+				if dump, wrote, err = b.drain(ctx, s); dump {
 					continue
 				}
 			}
 		}
 		if err == nil {
 			backoff = 0
-			b.succeed()
+			if wrote {
+				b.succeed()
+			}
 			continue
 		}
 		if ctx.Err() != nil {
@@ -259,8 +271,10 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 		}
 		done, relink = d, relink || linked
 		for _, ev := range events {
-			if ev.seq == seq {
-				b.fold(rib, ev)
+			// A notification may carry the sequence of the request that
+			// caused it: only one addressed to this socket is the dump's.
+			if ev.seq == seq && ev.pid == s.port {
+				b.insert(rib, ev.route)
 			} else if pending = append(pending, ev); len(pending) > MaxPending {
 				return errIncomplete
 			}
@@ -291,28 +305,29 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 }
 
 // drain folds waiting notifications into the mirror and sends the prefixes
-// whose choice changed. scale: O(notifications), MaxBatch at most per update;
-// what a datagram decodes beyond it waits for the next one.
-func (b *Bridge) drain(ctx context.Context, s *socket) (dump bool, err error) {
+// whose choice changed; wrote is whether it asked the controller. scale:
+// O(notifications), MaxBatch at most per update; what a datagram decodes
+// beyond it waits for the next one.
+func (b *Bridge) drain(ctx context.Context, s *socket) (dump, wrote bool, err error) {
 	events := b.carry
 	b.carry = nil
 	for len(events) < MaxBatch {
 		data, rerr := s.read()
 		if errors.Is(rerr, errNoBuffers) {
-			return true, nil
+			return true, false, nil
 		}
 		if rerr != nil {
-			return false, fmt.Errorf("%w: %v", errSocket, rerr)
+			return false, false, fmt.Errorf("%w: %v", errSocket, rerr)
 		}
 		if data == nil {
 			break
 		}
 		evs, linked, _, perr := parse(data, 0)
 		if perr != nil {
-			return false, perr
+			return false, false, perr
 		}
 		if linked {
-			return true, nil // interface ids may have moved: start over
+			return true, false, nil // interface ids may have moved: start over
 		}
 		events = append(events, evs...)
 	}
@@ -322,13 +337,13 @@ func (b *Bridge) drain(ctx context.Context, s *socket) (dump bool, err error) {
 	}
 	changes, ambiguous := b.changes(events)
 	if ambiguous {
-		return true, nil
+		return true, false, nil
 	}
 	if len(changes) == 0 {
-		return false, nil
+		return false, false, nil
 	}
 	_, err = b.ctl.Update(ctx, changes...)
-	return false, err
+	return false, true, err
 }
 
 // changes folds events into the mirror and returns what the router must
@@ -394,33 +409,48 @@ func (b *Bridge) fold(t *table, ev event) (in, ambiguous bool) {
 		}
 		return true, false
 	}
-	same, multipath := 0, r.Multipath
+	// aliases counts the metric's routes, the incoming identity's included:
+	// a replace changes the first of them, whichever that is.
+	others, aliases, multipath := 0, 0, r.Multipath
 	for other, o := range rs {
-		if other.priority == r.Priority && other != id {
-			same++
-			multipath = multipath || o.Multipath
+		if other.priority == r.Priority {
+			aliases++
+			if other != id {
+				others++
+				multipath = multipath || o.Multipath
+			}
 		}
 	}
-	if same != 0 && (multipath || (ev.replace && same > 1)) {
+	if (others != 0 && multipath) || (ev.replace && aliases > 1) {
 		return true, true
-	}
-	if rs == nil {
-		rs = map[identity]linuxRoute{}
-		t.routes[r.Prefix] = rs
 	}
 	if ev.replace {
 		for other := range rs {
-			if other.priority == r.Priority && other != id {
+			if other.priority == r.Priority {
 				delete(rs, other)
 				t.n--
 			}
 		}
 	}
-	if _, ok := rs[id]; !ok {
+	b.insert(t, r)
+	return true, false
+}
+
+// insert adds r as the kernel reported it; a dump lists every alternative,
+// so nothing there is ambiguous.
+func (b *Bridge) insert(t *table, r linuxRoute) {
+	if r.Table != b.cfg.Table || r.TOS != 0 {
+		return
+	}
+	rs := t.routes[r.Prefix]
+	if rs == nil {
+		rs = map[identity]linuxRoute{}
+		t.routes[r.Prefix] = rs
+	}
+	if _, ok := rs[r.id()]; !ok {
 		t.n++
 	}
-	rs[id] = r
-	return true, false
+	rs[r.id()] = r
 }
 
 // best is what the router should do for p: false withdraws.
@@ -430,6 +460,9 @@ func (b *Bridge) best(p netip.Prefix) (router.Neighbor, bool) {
 	for _, r := range b.rib.routes[p] {
 		if r.Source {
 			return router.Neighbor{}, false // destination-only would serve every source
+		}
+		if r.Dead {
+			continue // Linux skips a dead next hop
 		}
 		switch {
 		case ties == 0 || r.Priority < top.Priority:

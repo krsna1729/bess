@@ -25,6 +25,7 @@ type linuxRoute struct {
 	TOS       uint8
 	Multipath bool
 	Source    bool // matches some sources only (rtm_src_len, RTA_SRC)
+	Dead      bool // RTNH_F_DEAD: Linux keeps the route and forwards around it
 	// Unrepresentable: a gateway of another family (RTA_VIA), an
 	// encapsulation (RTA_ENCAP) or a rewritten destination (RTA_NEWDST).
 	Unrepresentable bool
@@ -42,7 +43,7 @@ func (r linuxRoute) id() identity { return identity{r.Prefix, r.Src, r.Priority,
 
 type event struct {
 	delete, replace bool
-	seq             uint32
+	seq, pid        uint32 // a dump's answer carries its request's sequence and this socket's port
 	route           linuxRoute
 }
 
@@ -67,6 +68,7 @@ func parse(b []byte, seq uint32) (events []event, links, done bool, err error) {
 		typ := binary.NativeEndian.Uint16(b[off+4:])
 		flags := binary.NativeEndian.Uint16(b[off+6:])
 		mseq := binary.NativeEndian.Uint32(b[off+8:])
+		mpid := binary.NativeEndian.Uint32(b[off+12:])
 		if n < headerLen || n > len(b)-off {
 			return nil, false, false, fmt.Errorf("routebridge: netlink length %d at %d", n, off)
 		}
@@ -97,7 +99,7 @@ func parse(b []byte, seq uint32) (events []event, links, done bool, err error) {
 			}
 			if ok {
 				events = append(events, event{delete: typ == unix.RTM_DELROUTE,
-					replace: flags&unix.NLM_F_REPLACE != 0, seq: mseq, route: r})
+					replace: flags&unix.NLM_F_REPLACE != 0, seq: mseq, pid: mpid, route: r})
 			}
 		}
 	}
@@ -109,7 +111,8 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 		return linuxRoute{}, false, errors.New("routebridge: short rtmsg")
 	}
 	family, bits, srcBits := b[0], int(b[1]), int(b[2])
-	r := linuxRoute{TOS: b[3], Table: uint32(b[4]), Type: b[7], Source: srcBits != 0}
+	r := linuxRoute{TOS: b[3], Table: uint32(b[4]), Type: b[7], Source: srcBits != 0,
+		Dead: binary.NativeEndian.Uint32(b[8:])&unix.RTNH_F_DEAD != 0}
 	size := 4
 	switch family {
 	case unix.AF_INET:
@@ -176,9 +179,10 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 }
 
 type socket struct {
-	fd  int
-	seq uint32
-	buf []byte
+	fd   int
+	seq  uint32
+	port uint32 // the kernel-assigned port id dump answers are addressed to
+	buf  []byte
 }
 
 func openSocket() (*socket, error) {
@@ -187,11 +191,17 @@ func openSocket() (*socket, error) {
 		return nil, fmt.Errorf("routebridge: netlink socket: %w", err)
 	}
 	groups := uint32(unix.RTMGRP_IPV4_ROUTE | unix.RTMGRP_IPV6_ROUTE | unix.RTMGRP_LINK)
-	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: groups}); err != nil {
+	if err = unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: groups}); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("routebridge: netlink bind: %w", err)
 	}
-	return &socket{fd: fd, buf: make([]byte, 1<<16)}, nil
+	sa, err := unix.Getsockname(fd)
+	nl, ok := sa.(*unix.SockaddrNetlink)
+	if err != nil || !ok {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("routebridge: netlink port: %v", err)
+	}
+	return &socket{fd: fd, port: nl.Pid, buf: make([]byte, 1<<16)}, nil
 }
 
 func (s *socket) close() error { return unix.Close(s.fd) }
