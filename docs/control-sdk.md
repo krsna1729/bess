@@ -861,6 +861,13 @@ go get github.com/krsna1729/bess/sdk/go@v1.1.0
 go get github.com/krsna1729/bess/sdk/go@develop
 ```
 
+Besides the client (`sdk/go/bess`), the module ships `sdk/go/router`, a
+controller for a router's dynamic routes and neighbor bindings, `sdk/go/routebridge`,
+which feeds it from Linux rtnetlink, and `sdk/go/cmd/routebridge`, the program
+(D-227, `docs/routing.md`). Each is usable alone: a caller with another route
+source drives the controller directly, and a caller that needs other writes
+uses the client.
+
 A release pushes two tags on the same commit CI has already run: `vX.Y.Z`, which
 matches `[project].version` in `sdk/python/pyproject.toml` and starts the release
 workflow, and `sdk/go/vX.Y.Z`, the module tag the Go proxy looks up. The module

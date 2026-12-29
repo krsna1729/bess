@@ -269,6 +269,32 @@ applies, and `docs/compatibility.md` carries the entry a user reads (D-161). The
 lookup needs when framed routes and IPv6 prefixes arrive (prefix → session id), and it is cheaper to reuse
 than to grow a second prefix table.
 
+## Programming routes from Go (D-227)
+
+A route that a routing daemon learns at run time is the application's, not the graph's. Two Go packages in
+the SDK module write such routes into a running router without changing its graph:
+
+- `sdk/go/router` installs a desired set of `(domain, prefix) → neighbor` routes. It binds each gateway to a
+  next-hop id from a range the caller owns (`<module>/neighbors`), points the route at it (`<module>/routes`),
+  and unbinds a gateway when no route needs it. `Discover` describes a `Router` module from its Init argument;
+  a plugin's router is described by its host as a `router.Target` (its module, table prefix, limits and
+  interfaces), because table names cannot tell its conventions apart.
+- `sdk/go/routebridge` mirrors one Linux routing table into one domain through that controller, and
+  `sdk/go/cmd/routebridge` runs it as a program next to FRR or another daemon.
+
+Ownership is the deployment's promise, because the router stores no owner: the id range is used by nobody
+else in any domain, and the controller is the only dynamic writer of its domains. Any other route there is
+foreign. A desired route on a foreign key is withheld and reported as a collision, never overwritten; a more
+specific route still wins by longest-prefix match, so a static default can stay in the graph. A restarted
+controller reads the three tables back and withdraws only what its new desired set lacks. A graph reapply
+converges listed resources to the manifest and can remove dynamic routes without changing the pipeline
+generation; periodic `Resync` repairs that, and a topology change makes the target stale and needs
+discovery again. The reverse is not caught at once: a static route that an apply adds at a key the controller
+holds is seen at the next readback, and until then the controller may replace or erase it, so stop the
+controller before an apply that adds routes to its domains. A neighbor binding the graph makes inside the
+range is adopted as the controller's; keep the graph's bindings outside it. A newly bound gateway is incomplete until the router resolves it, so a more specific route
+can drop traffic that a covering route would have carried for that time.
+
 ## Where to look next
 
 - `docs/neighbor-resolution.md` — the resolver: state machine, identity, publication and what Vif keeps.

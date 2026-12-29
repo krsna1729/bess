@@ -244,6 +244,7 @@ file is the reasoning.
 | D-224 | Explicit RSS pins Toeplitz and reports the applied settings | accepted (2026-12-24) |
 | D-225 | GetSystem returns one coherent system snapshot | accepted (2026-12-24) |
 | D-226 | Legacy bessctl commands retired; G1.7 closed | accepted (2026-12-24) |
+| D-227 | Go router controller and Linux route bridge in the SDK module | accepted (2026-12-29) |
 
 
 ---
@@ -15786,3 +15787,116 @@ start `bessd` directly or through their service manager. The bessd pidfile and
 surface and the absence of the legacy commands; `MODERNIZATION.md` G1.7 and
 `docs/running-in-containers.md` are the only current-status references that
 claimed otherwise.
+
+## D-227 Go router controller and Linux route bridge in the SDK module
+
+**Status:** accepted (2026-12-29).
+**Code:** `sdk/go/router`, `sdk/go/routebridge`, `sdk/go/cmd/routebridge`.
+
+**Problem.** A consumer that mirrors routes from a routing daemon into a
+Router wrote its own next-hop allocator, neighbor bindings and
+reconciliation. Each copy met the same engine rules alone: an id waits out
+its grace period, an unbind is refused while a route names the id, a
+resolver and a FIB are full before a transaction's erases publish, and a
+transaction has a retire budget. One copy grew its ids without bound and
+started empty after a restart. A plugin router with the same tables needed
+the same code again.
+
+**Decision.**
+- **One controller, mechanism only.** `router.Controller` converges a
+  desired set of `(domain, prefix) → neighbor` routes. It does not select
+  routes, create a pipeline or pause workers. `Replace` takes the whole set;
+  `Update` costs what it changed.
+- **A target is a description.** `router.Target` names a module, a table
+  prefix, the mode, the effective limits and the interfaces with their
+  addresses. `Discover` builds one from a `Router`'s Init argument; a
+  plugin's host supplies one (or an `Adapter`), as JSON for the program.
+  Message types come from the daemon's schema; no plugin code is linked.
+- **Ownership is declared, not stored.** An inclusive id range nobody else
+  uses in any domain, and domains with this controller as their only
+  dynamic writer. Attach refuses a static hop in the range and a route
+  outside the domains that names one. An exact foreign key is withheld and
+  reported, never overwritten. The engine has no per-key precondition and
+  its transaction generation counts every writer, so a static route a graph
+  apply adds at an owned key is seen at the next readback, not before: until
+  then the controller may replace or erase it. A graph that adds routes in an
+  owned domain stops the controller first.
+- **Two phases per change.** Withdrawals and the unbinds they free go
+  first; then binds, upserts and the unbinds those leave unreferenced. The
+  daemon checks resolver capacity in staging order and references on the
+  final state, so each transaction of the second phase stands alone and
+  stages unbinds, then binds, then upserts. Every route moving off one id
+  travels with the unbind that releases it. Such units are scheduled
+  against the resolver's room (its capacity less the bindings the router
+  holds, owned or not): those that release come first, fewest new bindings
+  first, and one waits until the room for its new bindings, counting its
+  own release, exists; when none fits alone, the shortest run from the
+  front of the waiting list that fits together shares one transaction. When no order of whole units is found
+  and nothing in the round releases room or an id, the smallest unit that
+  releases is withdrawn with its unbind and reinstalled by the next round
+  (its routes follow the covering route in between), provided the desired
+  neighbors fit the resolver and the range at all (a quarantined id still
+  bound to a desired neighbor counts as serving it). A gateway with more routes than one transaction
+  needs its new bindings spare while it moves. Ids are allocated as units
+  are scheduled; what the range cannot serve waits for the next round,
+  after the round's unbinds release ids, and a round that releases nothing
+  rereads the tables and reports the shortage. Size the range above the
+  gateway count: with one spare id, N gateway moves take N rounds. A route
+  that changes gateway never falls back; a withdrawn route's traffic
+  follows the covering route until a new more-specific route of the next
+  phase lands, because withdrawing first is what makes room in a full FIB. A transaction holds at most 256
+  operations and the retirements of the daemon's budget (half its reported
+  RCU high water; an erase, an unbind or a replaced route each count one);
+  confirmed batches stay confirmed, and a definite refusal rereads the
+  tables before the next write, whether it is answered at once or learned
+  from the journal. A send confirmed late is planned again.
+- **Unknown outcomes are resolved, not guessed.** Commits do not resend
+  after an unanswered send. The next call asks for the outcome; a journal
+  miss quarantines every id the send named (a late upsert through a rebound
+  id would forward to another gateway), for the controller's life, and
+  rereads the tables; nothing is written until a reread succeeds. A second
+  id that a late send bound to one neighbor is adopted and released.
+  Neighbors are checked as the resolver checks them (an interface address
+  of the family, not its own, not limited broadcast), so one bad gateway is
+  withdrawn by a mirror instead of failing a batch.
+- **Linux stays Linux's.** routebridge mirrors the lowest metric per prefix
+  of one table into the one domain its controller owns, and withdraws what
+  it cannot express: ECMP, multipath, blackholes, connected subnets,
+  unmapped interfaces, source-specific routes, gateways of another family
+  and encapsulations; a dead next hop Linux keeps is skipped, as Linux
+  skips it. A dump's answer is told from notifications by its sequence and
+  this socket's port. Linux appends a route of one metric that differs in
+  anything of its fib_info, so a route's identity also holds its tos,
+  protocol, scope, type, onlink and pervasive flags, preferred source,
+  metrics and next hops. Cached exceptions (RTM_F_CLONED) are not FIB
+  routes and are skipped. It dumps again, on a fresh socket, after an
+  interrupted dump, dropped notifications, a link change (also one during
+  a dump, which can change a next hop's liveness), a route deletion during a
+  dump that can make Linux skip a survivor (IPv4 resumes at an ordinal into
+  the routes of the address its latest datagram ended at, so a deletion
+  there; IPv6 walks its tree again past as many routes as it sent, so a
+  deletion of a mirrored route already sent or added during the dump;
+  other deletions are folded in), a removed IPv4 address, or a nexthop
+  object a mirrored route names when it is removed or announced again (a
+  group that lost a member is; Linux flushes or changes their routes without
+  a route message each), a
+  failed write (Linux may since have freed what it lacked), and a
+  notification it
+  cannot place exactly: a replace among equal-metric aliases, a deletion of
+  a route it does not hold, or a change beside a multipath route. Dumps
+  read again back off to a second; a mirrored IPv6 table that withdraws a
+  route during every dump delays the snapshot until one passes without.
+
+**Consequences.** A graph reapply that lists the tables removes dynamic
+routes without changing the pipeline generation; `Resync` (periodic in the
+program) repairs it, and a topology change answers `ErrStaleTarget`. A
+newly bound gateway forwards only once resolved. Groups, availability and
+next-hop mode bindings are not covered.
+
+**Evidence.** `sdk/go/router` tests run against a fake that refuses what the
+engine refuses, with counts at 64 and 1,000 installed routes; the live tests
+(`-tags live`) ran against bessd: gateway churn in three ids, a full
+resolver and a full FIB, 100 gateway moves at resolver capacity in two
+transactions, a restart, a graph reapply and a graph change, and, in a
+network namespace, rtnetlink replace, metric fallback, IPv6, ECMP and the
+removal of one sibling, collision, on-link host and link down/up.
