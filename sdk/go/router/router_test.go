@@ -574,6 +574,25 @@ func TestSchedulingFollowsResolverRoom(t *testing.T) {
 			t.Fatalf("%+v %v", res, err)
 		}
 	})
+	t.Run("two shared gateways each split over the same two", func(t *testing.T) {
+		// A B A B to D D C C at a resolver of two: neither old gateway's
+		// routes fit alone, both together do.
+		f, c := newFake(t, 64, 2, 8, 0)
+		ctl := attach(t, f, c, Ownership{1, 8, []uint32{1}})
+		routes := make([]Route, 4)
+		for i := range routes {
+			routes[i] = v4(1, fmt.Sprintf("10.0.%d.0/24", i), gw(i%2))
+		}
+		if _, err := ctl.Replace(t.Context(), routes); err != nil {
+			t.Fatal(err)
+		}
+		for i, g := range []int{3, 3, 2, 2} {
+			routes[i].Via = gw(g)
+		}
+		if res, err := ctl.Replace(t.Context(), routes); err != nil || res.Bound != 2 || res.Unbound != 2 || res.Transactions != 1 {
+			t.Fatalf("%+v %v", res, err)
+		}
+	})
 	t.Run("a new route waits for the id a move releases", func(t *testing.T) {
 		f, c := newFake(t, 64, 2, 8, 0)
 		ctl := attach(t, f, c, Ownership{1, 2, []uint32{1}})

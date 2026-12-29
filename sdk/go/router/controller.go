@@ -681,9 +681,10 @@ type unit struct {
 // releases it. Units are taken in order of what they need -- release first,
 // fewest new bindings first -- whenever the resolver has room for their new
 // bindings (counting their own release) and the range has ids; the rest
-// wait for a later pass, or for the next round once ids are released. A unit
-// larger than one transaction binds in its first and unbinds in its last, so
-// it needs its bindings spare. Each transaction holds at most MaxOps
+// wait for a later pass, or for the next round once ids are released. When
+// none fits alone, the shortest run of them that fits together goes in one
+// transaction. A unit larger than one transaction binds in its first and
+// unbinds in its last, so it needs its bindings spare. Each transaction holds at most MaxOps
 // operations and the retire budget's retirements (an erase, an unbind or a
 // route replaced; a bind of a free id and a new route retire nothing).
 // scale: O(moves) per pass; more than one pass or round only while the
@@ -752,61 +753,67 @@ func (c *Controller) schedule(moves []move, unbinds []op) (batches [][]op, defer
 	}
 	room := int(c.target.MaxNeighbors) - c.bound + len(pre)
 	ids := map[Neighbor]uint32{} // allocated this round
-	for pending := units; len(pending) != 0; {
-		var next []*unit
-		for _, u := range pending {
-			var fresh []Neighbor
+	// try schedules a group of units in one transaction, or one unit larger
+	// than a transaction, when the resolver has room and the range has ids.
+	try := func(group []*unit) bool {
+		var fresh []Neighbor
+		seen := map[Neighbor]bool{}
+		size, retire, release := 0, 0, 0
+		for _, u := range group {
 			for _, n := range u.needs {
-				if ids[n] == 0 && c.hops[n].id == 0 {
+				if ids[n] == 0 && c.hops[n].id == 0 && !seen[n] {
+					seen[n] = true
 					fresh = append(fresh, n)
 				}
 			}
-			retire := len(u.moves)
 			for _, m := range u.moves {
-				if !m.moved {
-					retire--
+				if m.moved {
+					retire++
 				}
 			}
-			release := 0
+			size += len(u.moves)
 			if u.unbind != nil {
-				release, retire = 1, retire+1
+				release++
 			}
-			size := len(fresh) + len(u.moves) + release
-			whole := size <= MaxOps && retire <= c.budget
-			credit := release
-			if !whole {
-				credit = 0 // its bindings precede its unbind by a transaction
+		}
+		size += len(fresh) + release
+		retire += release
+		whole := size <= MaxOps && retire <= c.budget
+		credit := release
+		if !whole {
+			if len(group) > 1 {
+				return false
 			}
-			if len(fresh) > room+credit {
-				next = append(next, u)
-				continue
-			}
-			var got []uint32
-			for range fresh {
-				id, aerr := c.allocate()
-				if aerr != nil {
-					err = aerr
-					break
+			credit = 0 // its bindings precede its unbind by a transaction
+		}
+		if len(fresh) > room+credit {
+			return false
+		}
+		got := make([]uint32, 0, len(fresh))
+		for range fresh {
+			id, aerr := c.allocate()
+			if aerr != nil {
+				for _, g := range got {
+					delete(c.reserved, g)
 				}
-				got = append(got, id)
+				err = aerr
+				return false
 			}
-			if len(got) != len(fresh) {
-				for _, id := range got {
-					delete(c.reserved, id)
-				}
-				next = append(next, u)
-				continue
-			}
-			if whole && (ops+size > MaxOps || retires+retire > c.budget) {
-				cut()
-			}
+			got = append(got, id)
+		}
+		if whole && (ops+size > MaxOps || retires+retire > c.budget) {
+			cut()
+		}
+		for _, u := range group {
 			if u.unbind != nil && whole {
 				add(*u.unbind, 1)
 			}
-			for i, n := range fresh {
-				ids[n] = got[i]
-				add(op{kind: opBind, id: got[i], n: n}, 0)
-			}
+		}
+		for i, n := range fresh {
+			ids[n] = got[i]
+			add(op{kind: opBind, id: got[i], n: n}, 0)
+		}
+		for _, u := range group {
 			for _, m := range u.moves {
 				id := c.hops[m.n].id
 				if id == 0 {
@@ -818,21 +825,44 @@ func (c *Controller) schedule(moves []move, unbinds []op) (batches [][]op, defer
 				}
 				add(op{kind: opUpsert, k: m.k, id: id}, r)
 			}
+		}
+		for _, u := range group {
 			if u.unbind != nil && !whole {
 				add(*u.unbind, 1)
 			}
-			room += release - len(fresh)
+		}
+		room += release - len(fresh)
+		return true
+	}
+	for pending := units; len(pending) != 0; {
+		var next []*unit
+		for _, u := range pending {
+			if !try([]*unit{u}) {
+				next = append(next, u)
+			}
 		}
 		if len(next) == len(pending) {
-			for _, u := range next {
-				for _, m := range u.moves {
-					deferred = append(deferred, m.k)
+			// No unit fits alone: units that share new neighbors may fit
+			// together (two gateways each splitting over the same two).
+			// scale: O(units^2), only while the resolver is full.
+			joined := 0
+			for n := 2; n <= len(next) && joined == 0; n++ {
+				if try(next[:n]) {
+					joined = n
 				}
 			}
-			if err == nil {
-				err = fmt.Errorf("router: no room to bind %d more neighbors (capacity %d)", len(next), c.target.MaxNeighbors)
+			if joined == 0 {
+				for _, u := range next {
+					for _, m := range u.moves {
+						deferred = append(deferred, m.k)
+					}
+				}
+				if err == nil {
+					err = fmt.Errorf("router: no room to bind %d more neighbors (capacity %d)", len(next), c.target.MaxNeighbors)
+				}
+				break
 			}
-			break
+			next = next[joined:]
 		}
 		pending = next
 	}
