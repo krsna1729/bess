@@ -15872,12 +15872,18 @@ the same code again.
   routes and are skipped. It dumps again, on a fresh socket, after an
   interrupted dump, dropped notifications, a link change (also one during
   a dump, which can change a next hop's liveness), a route deletion during a
-  dump at the address its latest datagram ended at (Linux resumes a dump at
-  an ordinal into that address's routes, so it can skip a survivor; other
-  deletions are folded in), a failed write
-  (Linux may since have freed what it lacked), and a notification it
+  dump that can make Linux skip a survivor (IPv4 resumes at an ordinal into
+  the routes of the address its latest datagram ended at, so a deletion
+  there; IPv6 walks its tree again past as many routes as it sent, so a
+  deletion of a mirrored route already sent; other deletions are folded
+  in), a removed IPv4 address or nexthop object or a replaced nexthop
+  (Linux flushes or moves their routes without a route message each), a
+  failed write (Linux may since have freed what it lacked), and a
+  notification it
   cannot place exactly: a replace among equal-metric aliases, a deletion of
-  a route it does not hold, or a change beside a multipath route.
+  a route it does not hold, or a change beside a multipath route. Dumps
+  read again back off to a second; a mirrored IPv6 table that withdraws a
+  route during every dump delays the snapshot until one passes without.
 
 **Consequences.** A graph reapply that lists the tables removes dynamic
 routes without changing the pipeline generation; `Resync` (periodic in the
