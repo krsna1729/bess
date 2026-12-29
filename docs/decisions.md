@@ -15835,7 +15835,8 @@ the same code again.
   and nothing in the round releases room or an id, the smallest unit that
   releases is withdrawn with its unbind and reinstalled by the next round
   (its routes follow the covering route in between), provided the desired
-  neighbors fit the resolver and the range at all. A gateway with more routes than one transaction
+  neighbors fit the resolver and the range at all (a quarantined id still
+  bound to a desired neighbor counts as serving it). A gateway with more routes than one transaction
   needs its new bindings spare while it moves. Ids are allocated as units
   are scheduled; what the range cannot serve waits for the next round,
   after the round's unbinds release ids, and a round that releases nothing
@@ -15866,9 +15867,13 @@ the same code again.
   skips it. A dump's answer is told from notifications by its sequence and
   this socket's port. Linux appends a route of one metric that differs in
   anything of its fib_info, so a route's identity also holds its tos,
-  protocol, scope, type, preferred source, metrics and next hops. It dumps again, on a fresh socket, after an
+  protocol, scope, type, onlink and pervasive flags, preferred source,
+  metrics and next hops. Cached exceptions (RTM_F_CLONED) are not FIB
+  routes and are skipped. It dumps again, on a fresh socket, after an
   interrupted dump, dropped notifications, a link change (also one during
-  a dump, which can change a next hop's liveness), a failed write
+  a dump, which can change a next hop's liveness), a route deletion during a
+  dump (Linux resumes a dump at an ordinal into a prefix's routes, so it can
+  skip a survivor), a failed write
   (Linux may since have freed what it lacked), and a notification it
   cannot place exactly: a replace among equal-metric aliases, a deletion of
   a route it does not hold, or a change beside a multipath route.
