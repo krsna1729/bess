@@ -507,3 +507,126 @@ func TestOwnershipIsCopied(t *testing.T) {
 		t.Fatalf("ownership %v target %v", got, ctl.Target().Interfaces)
 	}
 }
+
+// A send confirmed late is planned again: the withdrawal a call made while
+// its outcome was unknown is not lost.
+func TestALateConfirmationIsReplanned(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}})
+	f.late = 1
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err == nil {
+		t.Fatal("a held send was answered")
+	}
+	f.fails = 1
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1)), Withdraw: true}); err == nil {
+		t.Fatal("an unanswered question resolved")
+	}
+	f.release() // the send arrives and is journaled
+	if _, err := ctl.Update(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.routes) != 0 || len(f.bound) != 0 {
+		t.Fatalf("the withdrawal was lost: routes %v bound %v", f.routes, f.bound)
+	}
+}
+
+// Units are taken in order of what they need and when the resolver has room
+// for it, whatever their key order.
+func TestSchedulingFollowsResolverRoom(t *testing.T) {
+	x, y := gw(20), gw(21)
+	t.Run("a gateway splitting across two", func(t *testing.T) {
+		// A serves 253 prefixes and B one; A's move to X and Y and B's to X.
+		f, c := newFake(t, 64, 2, 256, 0)
+		ctl := attach(t, f, c, Ownership{1, 4, []uint32{1}})
+		routes := make([]Route, 254)
+		for i := range routes {
+			routes[i] = v4(1, fmt.Sprintf("10.0.%d.0/24", i), gw(1))
+		}
+		routes[253].Via = gw(2)
+		if _, err := ctl.Replace(t.Context(), routes); err != nil {
+			t.Fatal(err)
+		}
+		for i := range routes {
+			routes[i].Via = []Neighbor{x, y}[i%2]
+		}
+		routes[253].Via = x
+		if res, err := ctl.Replace(t.Context(), routes); err != nil || res.Bound != 2 || res.Unbound != 2 {
+			t.Fatalf("%+v %v", res, err)
+		}
+	})
+	t.Run("one prefix of a shared gateway goes elsewhere", func(t *testing.T) {
+		// 256 prefixes alternate between A and B at a resolver of two. A's
+		// first moves to D and the rest to C; all of B's move to D.
+		f, c := newFake(t, 512, 2, 256, 0)
+		ctl := attach(t, f, c, Ownership{1, 512, []uint32{1}})
+		routes := make([]Route, 256)
+		for i := range routes {
+			routes[i] = v4(1, fmt.Sprintf("10.0.%d.0/24", i), gw(i%2))
+		}
+		if _, err := ctl.Replace(t.Context(), routes); err != nil {
+			t.Fatal(err)
+		}
+		for i := range routes {
+			routes[i].Via = gw(2 + i%2)
+		}
+		routes[0].Via = gw(3)
+		if res, err := ctl.Replace(t.Context(), routes); err != nil || res.Bound != 2 || res.Unbound != 2 {
+			t.Fatalf("%+v %v", res, err)
+		}
+	})
+	t.Run("a new route waits for the id a move releases", func(t *testing.T) {
+		f, c := newFake(t, 64, 2, 8, 0)
+		ctl := attach(t, f, c, Ownership{1, 2, []uint32{1}})
+		if _, err := ctl.Replace(t.Context(), []Route{v4(1, "192.0.2.0/25", gw(1))}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := ctl.Replace(t.Context(), []Route{v4(1, "10.0.0.0/8", x), v4(1, "192.0.2.0/25", y)})
+		if err != nil || res.Bound != 2 || res.Unbound != 1 || len(f.routes) != 2 {
+			t.Fatalf("%+v %v routes %v", res, err, f.routes)
+		}
+	})
+}
+
+// A shortage of ids rereads the router first: a graph apply may have freed
+// the only id the view still holds.
+func TestAShortageRereads(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 10, []uint32{1}})
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	clear(f.routes)
+	clear(f.bound)
+	f.mu.Unlock()
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(2))}); err == nil {
+		t.Fatal("found an id the view holds")
+	}
+	if _, err := ctl.Update(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if f.bound[f.routes[key{1, netip.MustParsePrefix("198.51.100.0/24")}]] != gw(2) {
+		t.Fatalf("bound %v routes %v", f.bound, f.routes)
+	}
+}
+
+// The retire budget bounds retirements, not operations: a full resolver of
+// one moves 31 routes in one transaction of 33 operations and 32 retirements.
+func TestTheRetireBudgetCountsRetirements(t *testing.T) {
+	f, c := newFake(t, 64, 1, 64, 0)
+	f.budget = 32
+	ctl := attach(t, f, c, Ownership{1, 2, []uint32{1}})
+	routes := make([]Route, 31)
+	for i := range routes {
+		routes[i] = v4(1, fmt.Sprintf("10.%d.0.0/16", i), gw(1))
+	}
+	if _, err := ctl.Replace(t.Context(), routes); err != nil {
+		t.Fatal(err)
+	}
+	for i := range routes {
+		routes[i].Via = gw(2)
+	}
+	if res, err := ctl.Replace(t.Context(), routes); err != nil || res.Transactions != 1 || res.Upserted != 31 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}

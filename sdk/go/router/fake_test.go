@@ -31,7 +31,8 @@ import (
 )
 
 // fakeRouter refuses what the Router and the engine refuse (engineering
-// guide §12): one operation per key, the retire budget, ids beyond capacity,
+// guide §12): one operation per key, the retire budget (counted by what may
+// retire, as the engine counts it), ids beyond capacity,
 // static/bound exclusivity, rebinding a retiring id, resolver capacity,
 // per-family route capacity reserved before erases publish, the resolver's
 // bind rules (an interface address of the family, never its own, never
@@ -321,13 +322,11 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 		rec.Ops[i] = &pb.TransactionOpResult{Status: pb.TransactionOpResult_STATUS_FAILED, Error: fmt.Sprintf(format, args...)}
 		return rec
 	}
-	if len(ops) > f.budget {
-		return reject(0, "transaction retires up to %d objects, more than one batch allows (%d); split it", len(ops), f.budget)
-	}
 	bound, routes := maps.Clone(f.bound), maps.Clone(f.routes)
 	inserted := map[[2]uint32]int{}
 	seen := map[string]bool{}
 	var unbinds []int
+	retires := 0 // an erase, an unbind or a replaced route; a bind of a free id or a new route none
 	now := time.Now()
 	for i, op := range ops {
 		td := f.types[string(op.GetKey().MessageName())]
@@ -353,6 +352,7 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 				}
 				delete(bound, id)
 				unbinds = append(unbinds, i)
+				retires++
 				continue
 			}
 			v := dynamicpb.NewMessage(f.types["bess.pb.RouterNeighborBinding"])
@@ -391,13 +391,16 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 					return reject(i, "route not found")
 				}
 				delete(routes, rk)
+				retires++
 				continue
 			}
 			v := dynamicpb.NewMessage(f.types["bess.pb.RouterRouteValue"])
 			if err := op.GetValue().UnmarshalTo(v); err != nil {
 				return reject(i, "bad value")
 			}
-			if _, ok := f.routes[rk]; !ok {
+			if _, ok := f.routes[rk]; ok {
+				retires++
+			} else {
 				// Inserts reserve room before this transaction's erases publish.
 				fam, limit := uint32(4), f.v4
 				if a.Is6() {
@@ -418,6 +421,9 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 		default:
 			return reject(i, "unknown resource %s", op.GetResource())
 		}
+	}
+	if retires > f.budget {
+		return reject(0, "transaction retires up to %d objects, more than one batch allows (%d); split it", retires, f.budget)
 	}
 	// References, on the final state.
 	refs := map[uint32]int{}
