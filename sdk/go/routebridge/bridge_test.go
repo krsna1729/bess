@@ -381,3 +381,21 @@ func TestAliasesDifferingByProtocolStayApart(t *testing.T) {
 		t.Fatalf("best %v %v, want the static alias", n, ok)
 	}
 }
+
+// Cached exceptions (RTM_F_CLONED) are not FIB routes; aliases that differ
+// by onlink are two routes.
+func TestClonedRoutesAndOnlinkAliases(t *testing.T) {
+	m := rtmsg(spec{prefix: "198.51.100.7/32", gateway: "192.0.2.5", oif: 2})
+	binary.NativeEndian.PutUint32(m[8:], unix.RTM_F_CLONED)
+	if _, ok, err := parseRoute(m); ok || err != nil {
+		t.Fatalf("a cached exception was taken: %v", err)
+	}
+	plain := rtmsg(spec{prefix: "198.51.100.0/24", gateway: "192.0.2.5", oif: 2, priority: 50})
+	onlink := slices.Clone(plain)
+	binary.NativeEndian.PutUint32(onlink[8:], unix.RTNH_F_ONLINK)
+	a, _, _ := parseRoute(plain)
+	o, _, _ := parseRoute(onlink)
+	if a.id() == o.id() {
+		t.Fatal("onlink aliases share an identity")
+	}
+}

@@ -118,9 +118,14 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 		return linuxRoute{}, false, errors.New("routebridge: short rtmsg")
 	}
 	family, bits, srcBits := b[0], int(b[1]), int(b[2])
+	flags := binary.NativeEndian.Uint32(b[8:])
+	if flags&unix.RTM_F_CLONED != 0 {
+		return linuxRoute{}, false, nil // a cached exception, not a FIB route
+	}
 	r := linuxRoute{TOS: b[3], Table: uint32(b[4]), Type: b[7], Source: srcBits != 0,
-		Dead: binary.NativeEndian.Uint32(b[8:])&unix.RTNH_F_DEAD != 0}
-	alias := []byte{b[3], b[5], b[6], b[7]} // tos, protocol, scope, type
+		Dead: flags&unix.RTNH_F_DEAD != 0}
+	// tos, protocol, scope, type and the next-hop flags Linux compares.
+	alias := []byte{b[3], b[5], b[6], b[7], byte(flags & (unix.RTNH_F_PERVASIVE | unix.RTNH_F_ONLINK))}
 	size := 4
 	switch family {
 	case unix.AF_INET:

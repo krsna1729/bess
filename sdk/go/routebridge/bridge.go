@@ -277,10 +277,17 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 		for _, ev := range events {
 			// A notification may carry the sequence of the request that
 			// caused it: only one addressed to this socket is the dump's.
-			if ev.seq == seq && ev.pid == s.port {
+			switch {
+			case ev.seq == seq && ev.pid == s.port:
 				b.insert(rib, ev.route)
-			} else if pending = append(pending, ev); len(pending) > MaxPending {
+			case ev.delete:
+				// Linux resumes a dump at an ordinal into a prefix's routes:
+				// a deletion meanwhile can make it skip a survivor.
 				return errIncomplete
+			default:
+				if pending = append(pending, ev); len(pending) > MaxPending {
+					return errIncomplete
+				}
 			}
 		}
 	}
