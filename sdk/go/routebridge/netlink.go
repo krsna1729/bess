@@ -24,8 +24,9 @@ type linuxRoute struct {
 	Type      uint8
 	TOS       uint8
 	Multipath bool
-	Source    bool // matches some sources only (rtm_src_len, RTA_SRC)
-	Dead      bool // RTNH_F_DEAD: Linux keeps the route and forwards around it
+	hops      string // the RTA_MULTIPATH payload; scale: bounded by one netlink message
+	Source    bool   // matches some sources only (rtm_src_len, RTA_SRC)
+	Dead      bool   // RTNH_F_DEAD: Linux keeps the route and forwards around it
 	// Unrepresentable: a gateway of another family (RTA_VIA), an
 	// encapsulation (RTA_ENCAP) or a rewritten destination (RTA_NEWDST).
 	Unrepresentable bool
@@ -37,9 +38,12 @@ type identity struct {
 	priority uint32
 	gateway  netip.Addr
 	oif      int
+	hops     string // RTA_MULTIPATH as sent: two appended groups differ by it
 }
 
-func (r linuxRoute) id() identity { return identity{r.Prefix, r.Src, r.Priority, r.Gateway, r.OIF} }
+func (r linuxRoute) id() identity {
+	return identity{r.Prefix, r.Src, r.Priority, r.Gateway, r.OIF, r.hops}
+}
 
 type event struct {
 	delete, replace bool
@@ -166,7 +170,7 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 				r.Priority = n
 			}
 		case unix.RTA_MULTIPATH:
-			r.Multipath = true
+			r.Multipath, r.hops = true, string(v)
 		}
 	}
 	a, _ := netip.AddrFromSlice(dst)

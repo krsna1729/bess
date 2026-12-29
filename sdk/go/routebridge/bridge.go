@@ -247,7 +247,6 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 	}
 	rib := &table{routes: map[netip.Prefix]map[identity]linuxRoute{}}
 	var pending []event
-	relink := false
 	for done := false; !done; {
 		data, rerr := s.read()
 		if errors.Is(rerr, errNoBuffers) {
@@ -269,7 +268,12 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 		if perr != nil {
 			return perr
 		}
-		done, relink = d, relink || linked
+		if linked {
+			// A carrier or interface change during the dump can change what
+			// earlier answers said (a next hop's liveness): read it again.
+			return errIncomplete
+		}
+		done = d
 		for _, ev := range events {
 			// A notification may carry the sequence of the request that
 			// caused it: only one addressed to this socket is the dump's.
@@ -283,11 +287,6 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 	for _, ev := range pending {
 		if _, ambiguous := b.fold(rib, ev); ambiguous {
 			return errIncomplete
-		}
-	}
-	if relink {
-		if links, err = b.resolveLinks(); err != nil {
-			return err
 		}
 	}
 	b.rib, b.links, b.carry = rib, links, nil

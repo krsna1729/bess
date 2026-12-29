@@ -308,3 +308,40 @@ func TestADeadNextHopIsSkipped(t *testing.T) {
 		t.Fatalf("followed a dead next hop: %+v", got)
 	}
 }
+
+// Two appended multipath groups of one metric are two routes: deleting one
+// leaves the other, and the prefix stays withheld.
+func TestMultipathGroupsKeepTheirOwnIdentity(t *testing.T) {
+	b := testBridge()
+	group := func(gw byte) []byte {
+		// One rtnexthop (len 16, flags, hops, ifindex 2) with an RTA_GATEWAY.
+		nh := make([]byte, 8)
+		binary.NativeEndian.PutUint16(nh, 16)
+		binary.NativeEndian.PutUint32(nh[4:], 2)
+		nh = append(nh, attr(unix.RTA_GATEWAY, []byte{192, 0, 2, gw})...)
+		return append(rtmsg(spec{prefix: "198.51.100.0/24", priority: 50}), attr(unix.RTA_MULTIPATH, nh)...)
+	}
+	parsed := func(typ uint16, m []byte) []event {
+		evs, _, _, err := parse(nlmsg(typ, 0, 0, m), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evs
+	}
+	for _, ev := range append(parsed(unix.RTM_NEWROUTE, group(5)), parsed(unix.RTM_NEWROUTE, group(6))...) {
+		b.insert(b.rib, ev.route)
+	}
+	single := spec{prefix: "198.51.100.0/24", gateway: "192.0.2.7", oif: 2, priority: 100}
+	for _, ev := range events(t, unix.RTM_NEWROUTE, 0, single) {
+		b.insert(b.rib, ev.route)
+	}
+	if b.rib.n != 3 {
+		t.Fatalf("held %d routes, want 3", b.rib.n)
+	}
+	if got := b.must(t, parsed(unix.RTM_DELROUTE, group(5))); len(got) != 0 {
+		t.Fatalf("installed a gateway behind a multipath route: %+v", got)
+	}
+	if _, ok := b.best(netip.MustParsePrefix("198.51.100.0/24")); ok {
+		t.Fatal("a remaining multipath route was ignored")
+	}
+}
