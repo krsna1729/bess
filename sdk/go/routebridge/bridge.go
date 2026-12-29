@@ -285,8 +285,10 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 // deletion of a mirrored route already sent, reads it again; other deletions
 // are folded in. scale: O(table) per dump; Run backs off between restarts.
 func (b *Bridge) snapshot(ctx context.Context, s *socket) (*table, map[int]uint32, error) {
-	// Links first: listing them waits for the routing lock, so a flush that
-	// a link change started has finished before the dump reads the table.
+	// Links first, then the dump: in link-down runs with nexthop objects
+	// (flushed without a route message), a flush the link change started
+	// had always finished by the time the links were listed. Observed, not
+	// read in the kernel; keep the order.
 	links, err := b.resolveLinks()
 	if err != nil {
 		return nil, nil, err
