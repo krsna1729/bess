@@ -41,7 +41,7 @@ type spec struct {
 	prefix, gateway string
 	oif             int
 	priority        uint32
-	typ, tos        uint8
+	typ, tos, proto uint8
 	multipath       bool
 }
 
@@ -55,7 +55,7 @@ func rtmsg(s spec) []byte {
 	if typ == 0 {
 		typ = unix.RTN_UNICAST
 	}
-	b := []byte{family, byte(p.Bits()), 0, s.tos, 254, 0, 0, typ, 0, 0, 0, 0}
+	b := []byte{family, byte(p.Bits()), 0, s.tos, 254, s.proto, 0, typ, 0, 0, 0, 0}
 	b = append(b, attr(unix.RTA_DST, p.Addr().AsSlice())...)
 	if s.gateway != "" {
 		b = append(b, attr(unix.RTA_GATEWAY, netip.MustParseAddr(s.gateway).AsSlice())...)
@@ -358,5 +358,26 @@ func TestALinkChangeInADumpIsReported(t *testing.T) {
 		if err != nil || !linked || !ok || len(evs) != 1 {
 			t.Fatalf("type %d: events %+v linked %v done %v: %v", typ, evs, linked, ok, err)
 		}
+	}
+}
+
+// Two routes of one metric and gateway that differ by protocol are two
+// Linux aliases: deleting one leaves the other in charge.
+func TestAliasesDifferingByProtocolStayApart(t *testing.T) {
+	b := testBridge()
+	static := spec{prefix: "198.51.100.0/24", gateway: "192.0.2.5", oif: 2, priority: 50, proto: unix.RTPROT_STATIC}
+	boot := static
+	boot.proto = unix.RTPROT_BOOT
+	for _, s := range []spec{static, boot, {prefix: "198.51.100.0/24", gateway: "192.0.2.6", oif: 2, priority: 100}} {
+		for _, ev := range events(t, unix.RTM_NEWROUTE, 0, s) {
+			b.insert(b.rib, ev.route)
+		}
+	}
+	if b.rib.n != 3 {
+		t.Fatalf("held %d routes, want 3", b.rib.n)
+	}
+	b.must(t, events(t, unix.RTM_DELROUTE, 0, boot))
+	if n, ok := b.best(netip.MustParsePrefix("198.51.100.0/24")); !ok || n.Address != netip.MustParseAddr("192.0.2.5") {
+		t.Fatalf("best %v %v, want the static alias", n, ok)
 	}
 }

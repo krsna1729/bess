@@ -24,7 +24,7 @@ type linuxRoute struct {
 	Type      uint8
 	TOS       uint8
 	Multipath bool
-	hops      string // the RTA_MULTIPATH payload; scale: bounded by one netlink message
+	alias     string // what else tells two routes of one metric apart; scale: bounded by one netlink message
 	Source    bool   // matches some sources only (rtm_src_len, RTA_SRC)
 	Dead      bool   // RTNH_F_DEAD: Linux keeps the route and forwards around it
 	// Unrepresentable: a gateway of another family (RTA_VIA), an
@@ -38,11 +38,14 @@ type identity struct {
 	priority uint32
 	gateway  netip.Addr
 	oif      int
-	hops     string // RTA_MULTIPATH as sent: two appended groups differ by it
+	// Linux appends a route of one metric when anything of its fib_info
+	// differs: tos, protocol, scope, type, preferred source, metrics, next
+	// hops. They are kept as sent, so a deletion names its own alias.
+	alias string
 }
 
 func (r linuxRoute) id() identity {
-	return identity{r.Prefix, r.Src, r.Priority, r.Gateway, r.OIF, r.hops}
+	return identity{r.Prefix, r.Src, r.Priority, r.Gateway, r.OIF, r.alias}
 }
 
 type event struct {
@@ -117,6 +120,7 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 	family, bits, srcBits := b[0], int(b[1]), int(b[2])
 	r := linuxRoute{TOS: b[3], Table: uint32(b[4]), Type: b[7], Source: srcBits != 0,
 		Dead: binary.NativeEndian.Uint32(b[8:])&unix.RTNH_F_DEAD != 0}
+	alias := []byte{b[3], b[5], b[6], b[7]} // tos, protocol, scope, type
 	size := 4
 	switch family {
 	case unix.AF_INET:
@@ -169,10 +173,14 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 			default:
 				r.Priority = n
 			}
-		case unix.RTA_MULTIPATH:
-			r.Multipath, r.hops = true, string(v)
+		case unix.RTA_MULTIPATH, unix.RTA_PREFSRC, unix.RTA_METRICS:
+			r.Multipath = r.Multipath || atype == unix.RTA_MULTIPATH
+			alias = binary.NativeEndian.AppendUint16(alias, atype)
+			alias = binary.NativeEndian.AppendUint16(alias, uint16(len(v)))
+			alias = append(alias, v...)
 		}
 	}
+	r.alias = string(alias)
 	a, _ := netip.AddrFromSlice(dst)
 	r.Prefix = netip.PrefixFrom(a, bits).Masked()
 	if r.Source {
