@@ -144,6 +144,7 @@ type Controller struct {
 	pending    *pending
 	reload     bool // the confirmed view is unknown until a load succeeds
 	budget     int  // retirements one transaction may declare
+	examined   int  // units phase two examined, so tests count planning work
 	bound      int  // bindings in the router, owned or not, as last read and confirmed
 }
 
@@ -844,18 +845,48 @@ func (c *Controller) schedule(moves []move, unbinds []op) (batches [][]op, defer
 	for pending := units; len(pending) != 0; {
 		var next []*unit
 		for _, u := range pending {
+			c.examined++
 			if !try([]*unit{u}) {
 				next = append(next, u)
 			}
 		}
 		if len(next) == len(pending) {
 			// No unit fits alone: units that share new neighbors may fit
-			// together (two gateways each splitting over the same two).
-			// scale: O(units^2), only while the resolver is full.
+			// together (two gateways each splitting over the same two). The
+			// shortest fitting run from the front is found in one walk.
+			// scale: a pass examines each waiting unit at most twice and a
+			// round has at most one pass per unit, so a round examines at
+			// most 2 x units^2 (1024 gateways moving in pairs at a full
+			// resolver: 263,680, TestPlanningWorkAtAFullResolverIsBounded);
+			// more than one pass only while the resolver is full.
 			joined := 0
-			for n := 2; n <= len(next) && joined == 0; n++ {
-				if try(next[:n]) {
-					joined = n
+			seen := map[Neighbor]bool{}
+			fresh, size, retire, release := 0, 0, 0, 0
+			for n, u := range next {
+				c.examined++
+				for _, nb := range u.needs {
+					if ids[nb] == 0 && c.hops[nb].id == 0 && !seen[nb] {
+						seen[nb] = true
+						fresh++
+					}
+				}
+				for _, m := range u.moves {
+					if m.moved {
+						retire++
+					}
+				}
+				size += len(u.moves)
+				if u.unbind != nil {
+					release++
+				}
+				if size+fresh+release > MaxOps || retire+release > c.budget {
+					break // a longer run only grows
+				}
+				if n > 0 && fresh <= room+release {
+					if try(next[:n+1]) {
+						joined = n + 1
+					}
+					break
 				}
 			}
 			if joined == 0 && released == 0 && c.feasible() {

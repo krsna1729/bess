@@ -744,3 +744,45 @@ func TestAQuarantinedBoundIdStillServes(t *testing.T) {
 		t.Fatalf("bound %v routes %v", f.bound, f.routes)
 	}
 }
+
+// Planning work at a full resolver is counted: 1024 gateways move in pairs,
+// each pair onto the same two new neighbors, so no unit fits alone and each
+// pass schedules one pair. A pass examines each waiting unit once alone and
+// the first two together: 1024 units take 512 passes and at most
+// sum(1024-2k+2) unit examinations, about units^2/4.
+func TestPlanningWorkAtAFullResolverIsBounded(t *testing.T) {
+	const units = 1024
+	f, c := newFake(t, 4096, units, 0, 4*units)
+	ctl := attach(t, f, c, Ownership{1, 2 * units, []uint32{1}})
+	via := func(i int) Neighbor {
+		return Neighbor{1, netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 14: byte((i + 2) >> 8), 15: byte(i + 2)})}
+	}
+	routes := make([]Route, 2*units)
+	for i := range routes {
+		a := [16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 1, byte(i >> 8), byte(i)}
+		routes[i] = Route{1, netip.PrefixFrom(netip.AddrFrom16(a), 64), via(i / 2)}
+	}
+	if _, err := ctl.Replace(t.Context(), routes); err != nil {
+		t.Fatal(err)
+	}
+	for i := range routes { // gateway i/2's two routes go to new neighbors of pair i/4
+		routes[i].Via = via(units + 2*(i/4) + i%2)
+	}
+	ctl.examined = 0
+	if _, err := ctl.Replace(t.Context(), routes); err != nil {
+		t.Fatal(err)
+	}
+	bound := 0
+	for k := 0; k < units/2; k++ {
+		bound += units - 2*k + 2
+	}
+	if ctl.examined > bound {
+		t.Fatalf("examined %d units, bound %d", ctl.examined, bound)
+	}
+	t.Logf("examined %d units (bound %d) for %d", ctl.examined, bound, units)
+	for i, r := range routes {
+		if f.bound[f.routes[key{1, r.Prefix}]] != r.Via {
+			t.Fatalf("route %d is not on its new neighbor", i)
+		}
+	}
+}
