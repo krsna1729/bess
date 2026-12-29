@@ -285,6 +285,8 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 // deletion of a mirrored route already sent, reads it again; other deletions
 // are folded in. scale: O(table) per dump; Run backs off between restarts.
 func (b *Bridge) snapshot(ctx context.Context, s *socket) (*table, map[int]uint32, error) {
+	// Links first: listing them waits for the routing lock, so a flush that
+	// a link change started has finished before the dump reads the table.
 	links, err := b.resolveLinks()
 	if err != nil {
 		return nil, nil, err
@@ -443,9 +445,9 @@ func (b *Bridge) setLinux() {
 // sibling by its own identity while a dump reported the group as one route.
 // scale: O(routes of the prefix).
 func (b *Bridge) fold(t *table, ev event) (in, ambiguous bool) {
-	if ev.nhDeleted != 0 {
-		// Linux flushed the routes naming it without a message each.
-		return false, t.nhs[ev.nhDeleted] != 0
+	if ev.nexthop != 0 {
+		// Linux flushed or changed the routes naming it without a message each.
+		return false, t.nhs[ev.nexthop] != 0
 	}
 	r := ev.route
 	if r.Table != b.cfg.Table || r.TOS != 0 {

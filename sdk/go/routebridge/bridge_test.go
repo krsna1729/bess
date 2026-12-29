@@ -402,24 +402,24 @@ func TestClonedRoutesAndOnlinkAliases(t *testing.T) {
 
 // Linux flushes IPv4 routes through a removed address or nexthop object
 // without a route message for each. A removed address asks for a dump; a
-// removed nexthop object does only when a mirrored route names it. Adding
-// either, or replacing a nexthop (Linux sends route messages), does not.
+// removed or announced nexthop object (a group that lost a member is
+// announced again) does only when a mirrored route names it. Adding an
+// address does not.
 func TestSilentFlushesAskForADump(t *testing.T) {
 	for _, tc := range []struct {
 		typ, flags uint16
 		dump       bool
 	}{
 		{unix.RTM_DELADDR, 0, true}, {unix.RTM_NEWADDR, 0, false},
-		{unix.RTM_NEWNEXTHOP, unix.NLM_F_CREATE | unix.NLM_F_REPLACE, false},
 	} {
 		if _, linked, _, err := parse(nlmsg(tc.typ, tc.flags, 0, make([]byte, 16)), 0); err != nil || linked != tc.dump {
 			t.Errorf("type %d flags %#x: dump %v, want %v (%v)", tc.typ, tc.flags, linked, tc.dump, err)
 		}
 	}
-	nhDel := func(id uint32) []event {
-		evs, linked, _, err := parse(nlmsg(unix.RTM_DELNEXTHOP, 0, 0, append(make([]byte, 8), attr(unix.NHA_ID, u32(id))...)), 0)
-		if err != nil || linked || len(evs) != 1 || evs[0].nhDeleted != id {
-			t.Fatalf("nexthop deletion: %+v %v %v", evs, linked, err)
+	nh := func(typ uint16, id uint32) []event {
+		evs, linked, _, err := parse(nlmsg(typ, unix.NLM_F_CREATE|unix.NLM_F_REPLACE, 0, append(make([]byte, 8), attr(unix.NHA_ID, u32(id))...)), 0)
+		if err != nil || linked || len(evs) != 1 || evs[0].nexthop != id {
+			t.Fatalf("nexthop message: %+v %v %v", evs, linked, err)
 		}
 		return evs
 	}
@@ -429,11 +429,13 @@ func TestSilentFlushesAskForADump(t *testing.T) {
 	for _, ev := range parsedDump(t, r) {
 		b.insert(b.rib, ev.route)
 	}
-	if _, ambiguous := b.changes(nhDel(8)); ambiguous {
-		t.Fatal("an unused nexthop's deletion asked for a dump")
-	}
-	if _, ambiguous := b.changes(nhDel(7)); !ambiguous {
-		t.Fatal("a used nexthop's deletion did not ask for a dump")
+	for _, typ := range []uint16{unix.RTM_NEWNEXTHOP, unix.RTM_DELNEXTHOP} {
+		if _, ambiguous := b.changes(nh(typ, 8)); ambiguous {
+			t.Fatalf("type %d of an unused nexthop asked for a dump", typ)
+		}
+		if _, ambiguous := b.changes(nh(typ, 7)); !ambiguous {
+			t.Fatalf("type %d of a used nexthop did not ask for a dump", typ)
+		}
 	}
 	del, _, _, err := parse(nlmsg(unix.RTM_DELROUTE, 0, 0, r), 0)
 	if err != nil {

@@ -50,7 +50,7 @@ func (r linuxRoute) id() identity {
 }
 
 type event struct {
-	nhDeleted       uint32 // an RTM_DELNEXTHOP, not a route
+	nexthop         uint32 // an RTM_NEWNEXTHOP or RTM_DELNEXTHOP of this id, not a route
 	delete, replace bool
 	seq, pid        uint32 // a dump's answer carries its request's sequence and this socket's port
 	route           linuxRoute
@@ -103,11 +103,12 @@ func parse(b []byte, seq uint32) (events []event, links, done bool, err error) {
 			// Linux flushes the IPv4 routes through a removed address
 			// without a route message for each.
 			links = true
-		case unix.RTM_DELNEXTHOP:
-			// So for a removed nexthop object: asks for a dump only when a
-			// mirrored route names it. A replace sends route messages.
+		case unix.RTM_NEWNEXTHOP, unix.RTM_DELNEXTHOP:
+			// So for a removed nexthop object, and a group that lost a
+			// member is announced again under its own id: either asks for a
+			// dump only when a mirrored route names the id.
 			if id := nexthopID(payload); id != 0 {
-				events = append(events, event{nhDeleted: id, seq: mseq, pid: mpid})
+				events = append(events, event{nexthop: id, seq: mseq, pid: mpid})
 			}
 		case unix.RTM_NEWROUTE, unix.RTM_DELROUTE:
 			r, ok, perr := parseRoute(payload)
