@@ -856,7 +856,7 @@ A consumer pins a released module tag, or between releases a branch or commit
 resolved once and recorded as a pseudo-version:
 
 ```sh
-go get github.com/krsna1729/bess/sdk/go@v1.1.0
+go get github.com/krsna1729/bess/sdk/go@v1.2.0
 # between releases, a branch or commit; go.mod records the resolved pseudo-version:
 go get github.com/krsna1729/bess/sdk/go@develop
 ```
@@ -880,7 +880,7 @@ An unpinned `go get ....@latest` selects the highest `sdk/go/vX.Y.Z` release
 tag; it uses the default branch only when no matching version exists. The
 default branch is `develop`, where the work lands -- not `master`, the archival
 mirror of upstream, which no release path names. A query that names a revision
--- `@v1.1.0`, `@v1.0.0`, `@develop`, `@0fb10e5` -- uses it directly.
+-- `@v1.2.0`, `@v1.1.0`, `@develop`, `@0fb10e5` -- uses it directly.
 
 Working in two checkouts at once is what a `go.work` is for: it is machine-local
 and untracked here, it points the module path at a local directory, and it
