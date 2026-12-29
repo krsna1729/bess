@@ -377,3 +377,133 @@ func TestRefusedCallsKeepNoHistory(t *testing.T) {
 		t.Fatalf("%d hops, %d dirty keys, %d reserved ids", len(ctl.hops), len(ctl.dirty), len(ctl.reserved))
 	}
 }
+
+// Routes that share a gateway move with the unbind that releases it, so a
+// transaction never needs more bindings than it frees: two gateways at a
+// resolver of two, each with 128 interleaved prefixes, move to two others.
+func TestFullResolverMovesSharedGateways(t *testing.T) {
+	for name, tc := range map[string]struct{ gateways, each, txs int }{
+		"two gateways, 128 routes each": {2, 128, 2},
+		"65 gateways, 2 routes each":    {65, 2, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := tc.gateways * tc.each
+			f, c := newFake(t, 512, uint32(tc.gateways), n, 0)
+			ctl := attach(t, f, c, Ownership{1, 512, []uint32{1}})
+			routes := make([]Route, n)
+			for i := range n { // sorted keys alternate between gateways
+				routes[i] = v4(1, fmt.Sprintf("10.%d.%d.0/24", i>>8, i&255), gw(i%tc.gateways))
+			}
+			if _, err := ctl.Replace(t.Context(), routes); err != nil {
+				t.Fatal(err)
+			}
+			for i := range routes {
+				routes[i].Via = gw(tc.gateways + i%tc.gateways)
+			}
+			res, err := ctl.Replace(t.Context(), routes)
+			if err != nil || res.Bound != tc.gateways || res.Unbound != tc.gateways || res.Upserted != n || res.Transactions != tc.txs {
+				t.Fatalf("%+v %v", res, err)
+			}
+			for _, r := range routes {
+				if got := f.bound[f.routes[key{1, r.Prefix}]]; got != r.Via {
+					t.Fatalf("%s via %v", r.Prefix, got)
+				}
+			}
+		})
+	}
+}
+
+// Ids are allocated as transactions release them: three ids, two installed
+// gateways, both replaced at once.
+func TestMovesWaitForReleasedIds(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 12, []uint32{1}})
+	if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "203.0.113.0/24", gw(2))}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(3)), v4(1, "203.0.113.0/24", gw(4))})
+	if err != nil || res.Bound != 2 || res.Unbound != 2 || res.Transactions != 2 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if f.bound[f.routes[key{1, netip.MustParsePrefix("203.0.113.0/24")}]] != gw(4) {
+		t.Fatalf("bound %v routes %v", f.bound, f.routes)
+	}
+	// With nothing to release, the range is exhausted.
+	if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(3)), v4(1, "203.0.113.0/24", gw(4)),
+		v4(1, "192.0.2.128/25", gw(5)), v4(1, "192.0.2.64/26", gw(6))}); err == nil || !strings.Contains(err.Error(), "exhausted") {
+		t.Fatal(err)
+	}
+}
+
+// A daemon with a lower retire budget gets smaller transactions.
+func TestTransactionsFitTheRetireBudget(t *testing.T) {
+	f, c := newFake(t, 512, 64, 64, 0)
+	f.budget = 32
+	ctl := attach(t, f, c, Ownership{1, 512, []uint32{1}})
+	routes := make([]Route, 40)
+	for i := range routes {
+		routes[i] = v4(1, fmt.Sprintf("10.%d.0.0/16", i), gw(i))
+	}
+	if _, err := ctl.Replace(t.Context(), routes); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := ctl.Replace(t.Context(), nil); err != nil || res.Erased != 40 || res.Unbound != 40 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// A definite refusal rereads before the next write: a graph apply removed
+// the installed routes and bindings, and Linux then withdrew one of them.
+func TestARefusalRereadsTheRouter(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}})
+	if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "203.0.113.0/24", gw(2))}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	clear(f.routes)
+	clear(f.bound)
+	f.mu.Unlock()
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1)), Withdraw: true}); err == nil {
+		t.Fatal("erased an absent route")
+	}
+	if _, err := ctl.Update(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.routes) != 1 || f.bound[f.routes[key{1, netip.MustParsePrefix("203.0.113.0/24")}]] != gw(2) {
+		t.Fatalf("not repaired: bound %v routes %v", f.bound, f.routes)
+	}
+}
+
+// Calls that fail before planning (an unanswerable outcome) keep no history
+// either.
+func TestUnresolvedCallsKeepNoHistory(t *testing.T) {
+	f, c := newFake(t, 256, 16, 8, 0)
+	ctl := attach(t, f, c, Ownership{1, 256, []uint32{1}})
+	f.late = 1
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err == nil {
+		t.Fatal("a held send was answered")
+	}
+	f.fails = 100
+	for i := range 100 {
+		nb := Neighbor{1, netip.AddrFrom4([4]byte{192, 0, 2, byte(2 + i)})}
+		if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", nb)}); err == nil {
+			t.Fatal("an unanswered question resolved")
+		}
+	}
+	if len(ctl.hops) > 2 || len(ctl.dirty) != 1 {
+		t.Fatalf("%d hops, %d dirty keys", len(ctl.hops), len(ctl.dirty))
+	}
+}
+
+// The controller keeps its own copy of what it was given.
+func TestOwnershipIsCopied(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	own := Ownership{10, 20, []uint32{1}}
+	ctl := attach(t, f, c, own)
+	own.Domains[0] = 0
+	ctl.Target().Interfaces[1][0] = netip.Prefix{}
+	if got := ctl.Ownership().Domains; got[0] != 1 || ctl.Target().Interfaces[1][0] != netip.MustParsePrefix("192.0.2.1/24") {
+		t.Fatalf("ownership %v target %v", got, ctl.Target().Interfaces)
+	}
+}

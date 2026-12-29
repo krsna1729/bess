@@ -19,7 +19,8 @@ import (
 
 // MaxOps bounds one transaction. Every route and neighbor operation may
 // retire one object, and the engine refuses a transaction whose retirements
-// exceed its budget (2,048 by default; less on a daemon configured lower).
+// exceed its budget (2,048 by default); a daemon configured lower bounds it
+// further (half its reported RCU high water).
 const MaxOps = 256
 
 // Neighbor is a gateway on one of the router's interfaces. The router
@@ -142,6 +143,7 @@ type Controller struct {
 	dirtyHops  map[Neighbor]bool
 	pending    *pending
 	reload     bool // the confirmed view is unknown until a load succeeds
+	maxOps     int  // MaxOps, or less within the daemon's retire budget
 }
 
 // Attach reads the target's tables in one snapshot and adopts the owned
@@ -166,9 +168,25 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 	}
 	c, err := loadCodec(ctx, client, t)
 	if err != nil {
-		return nil, err
+		// A graph without the router lists no tables for it.
+		if v, verr := client.Pipeline(ctx); verr == nil && (v.Version.DaemonEpoch != t.Epoch || v.Version.Generation != t.Generation) {
+			return nil, ErrStaleTarget
+		}
+		return nil, staleOr(err)
 	}
-	ctl := &Controller{client: client, target: t, own: own, domains: domains, c: c,
+	// Each operation may retire one object, and the engine refuses a
+	// transaction above half the retire high water.
+	st, err := client.ResourceStatus(ctx)
+	if err != nil {
+		return nil, staleOr(err)
+	}
+	maxOps := MaxOps
+	if budget := st.GetRcuHighWater() / 2; budget > 0 && budget < uint64(maxOps) {
+		maxOps = int(budget)
+	}
+	own.Domains = slices.Clone(own.Domains)
+	t.Interfaces = cloneInterfaces(t.Interfaces)
+	ctl := &Controller{client: client, target: t, own: own, domains: domains, c: c, maxOps: maxOps,
 		desired: map[key]Neighbor{}, collided: map[key]bool{}, reserved: map[uint32]bool{},
 		quarantine: map[uint32]bool{}, dirty: map[key]bool{}, dirtyHops: map[Neighbor]bool{}}
 	if err := ctl.load(ctx); err != nil {
@@ -180,7 +198,22 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 func (c *Controller) owns(id uint32) bool { return id >= c.own.FirstID && id <= c.own.LastID }
 
 // Target is the router this controller writes.
-func (c *Controller) Target() Target { return c.target }
+func (c *Controller) Target() Target {
+	t := c.target
+	t.Interfaces = cloneInterfaces(t.Interfaces)
+	return t
+}
+
+func cloneInterfaces(m map[uint32][]netip.Prefix) map[uint32][]netip.Prefix {
+	if m == nil {
+		return nil
+	}
+	out := make(map[uint32][]netip.Prefix, len(m))
+	for id, p := range m {
+		out[id] = slices.Clone(p)
+	}
+	return out
+}
 
 // Ownership is what this controller may write.
 func (c *Controller) Ownership() Ownership {
@@ -521,6 +554,15 @@ func (c *Controller) allocate() (uint32, error) {
 // changes gateway moves in one transaction and never falls back.
 func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 	res.Collisions = len(c.collided)
+	defer func() {
+		// A refused or unsent establishment frees its ids at once.
+		for id := range c.reserved {
+			if c.pending == nil || !slices.ContainsFunc(c.pending.ops, func(o op) bool { return o.kind == opBind && o.id == id }) {
+				delete(c.reserved, id)
+			}
+		}
+		c.prune()
+	}()
 	if c.pending != nil {
 		if err = c.resolve(ctx); err != nil {
 			return res, err
@@ -531,15 +573,6 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 			return res, err
 		}
 	}
-	defer func() {
-		// A refused or unsent establishment frees its ids at once.
-		for id := range c.reserved {
-			if c.pending == nil || !slices.ContainsFunc(c.pending.ops, func(o op) bool { return o.kind == opBind && o.id == id }) {
-				delete(c.reserved, id)
-			}
-		}
-		c.prune()
-	}()
 	keys := make([]key, 0, len(c.dirty))
 	for k := range c.dirty {
 		keys = append(keys, k)
@@ -562,94 +595,183 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 		}
 	}
 	ops = c.unbinds(ops, neighbors, delta)
-	if err = c.commit(ctx, slices.Collect(slices.Chunk(ops, MaxOps)), &res); err != nil {
+	if err = c.commit(ctx, slices.Collect(slices.Chunk(ops, c.maxOps)), &res); err != nil {
 		return res, err
 	}
 
-	clear(delta)
-	var body []op
-	alloc := map[Neighbor]uint32{}
-	for _, k := range keys {
-		if !c.wanted(k) {
-			continue
-		}
-		n := c.desired[k]
-		id := c.hops[n].id
-		if id == 0 {
-			if id = alloc[n]; id == 0 {
-				if id, err = c.allocate(); err != nil {
-					return res, err
+	// Phase two in rounds. A round plans every key it has an id for and
+	// commits; the ids its unbinds release serve the keys it deferred (a
+	// released id waits out its grace period in send's retry). A round that
+	// releases nothing ends the call: the range is exhausted.
+	for remaining := keys; len(remaining) != 0; {
+		clear(delta)
+		var body []op
+		var deferred []key
+		var exhausted error
+		alloc := map[Neighbor]uint32{}
+		for _, k := range remaining {
+			if !c.wanted(k) {
+				continue
+			}
+			n := c.desired[k]
+			id := c.hops[n].id
+			if id == 0 {
+				if id = alloc[n]; id == 0 {
+					if exhausted == nil {
+						id, exhausted = c.allocate()
+					}
+					if exhausted != nil {
+						deferred = append(deferred, k)
+						continue
+					}
+					alloc[n] = id
+					body = append(body, op{kind: opBind, id: id, n: n})
 				}
-				alloc[n] = id
-				body = append(body, op{kind: opBind, id: id, n: n})
+			}
+			if old, ok := c.applied[k]; !ok || old != id {
+				body = append(body, op{kind: opUpsert, k: k, id: id})
+				if ok {
+					delta[old]--
+				}
 			}
 		}
-		if old, ok := c.applied[k]; !ok || old != id {
-			body = append(body, op{kind: opUpsert, k: k, id: id})
-			if ok {
-				delta[old]--
-			}
+		unbound := res.Unbound
+		if err = c.commit(ctx, c.pack(body, c.unbinds(nil, neighbors, delta)), &res); err != nil {
+			return res, err
 		}
-	}
-	if err = c.commit(ctx, pack(body, c.unbinds(nil, neighbors, delta), c.applied), &res); err != nil {
-		return res, err
+		if len(deferred) != 0 && res.Unbound == unbound {
+			return res, exhausted
+		}
+		remaining = deferred
 	}
 	c.prune()
-	clear(c.dirty)
-	clear(c.dirtyHops)
+	c.dirty, c.dirtyHops = reset(c.dirty), reset(c.dirtyHops)
 	return res, nil
 }
 
-// pack splits phase two into transactions that each stand alone. A bind
-// precedes the first upsert through it; an unbind joins the transaction of
-// the last upsert that moves a route off its id, staged first: references
-// are checked on the final state, and an unbind staged before a bind frees
-// resolver capacity for it. So a full resolver moves gateways at any count.
+// reset empties m. A map keeps the buckets of its largest size, and a clear
+// or a range walks them all, so one that grew for a full replacement is
+// replaced: an update after it costs what it changed. scale: O(1) when small.
+func reset[K comparable, V any](m map[K]V) map[K]V {
+	if len(m) > 64 {
+		return map[K]V{}
+	}
+	clear(m)
+	return m
+}
+
+// unit is routes that move together in phase two: every upsert off one id
+// (with the unbind that releases it), or every new route to one id.
+type unit struct {
+	unbind *op
+	ups    []op
+}
+
+// pack splits phase two into transactions that each stand alone. The daemon
+// checks resolver capacity in staging order and references on the final
+// state, so a transaction stages its unbinds, then its binds, then its
+// upserts. Every upsert moving routes off one id travels with the unbind
+// that releases it, so one transaction never needs more bindings than it
+// frees; units that release go first. A unit beyond one transaction binds in
+// its first and unbinds in its last, and needs one spare binding meanwhile.
 // scale: O(ops).
-func pack(body, unbinds []op, applied map[key]uint32) [][]op {
-	last := map[uint32]int{} // id -> index of the last upsert moving off it
-	for i, o := range body {
-		if old, ok := applied[o.k]; o.kind == opUpsert && ok {
-			last[old] = i
+func (c *Controller) pack(body, unbinds []op) [][]op {
+	binds := map[uint32]op{} // new id -> its bind
+	byOld, byNew := map[uint32]*unit{}, map[uint32]*unit{}
+	var units []*unit
+	group := func(m map[uint32]*unit, id uint32) *unit {
+		u := m[id]
+		if u == nil {
+			u = &unit{}
+			m[id] = u
+			units = append(units, u)
+		}
+		return u
+	}
+	for _, o := range body {
+		switch old, moved := c.applied[o.k]; {
+		case o.kind == opBind:
+			binds[o.id] = o
+		case moved:
+			u := group(byOld, old)
+			u.ups = append(u.ups, o)
+		default:
+			u := group(byNew, o.id)
+			u.ups = append(u.ups, o)
 		}
 	}
-	after := map[int]op{} // an upsert moves one route, so frees at most one id
 	var pre []op
-	for _, u := range unbinds {
-		if i, ok := last[u.id]; ok {
-			after[i] = u
+	for i := range unbinds {
+		if u := byOld[unbinds[i].id]; u != nil {
+			u.unbind = &unbinds[i]
 		} else {
-			pre = append(pre, u)
+			pre = append(pre, unbinds[i])
 		}
 	}
+	releases := func(u *unit) int {
+		if u.unbind != nil {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(units, func(a, b *unit) int { return cmp.Compare(releases(a), releases(b)) })
+
 	var batches [][]op
-	for len(pre) > MaxOps {
-		batches, pre = append(batches, pre[:MaxOps:MaxOps]), pre[MaxOps:]
-	}
-	var cur []op
-	for i, o := range body {
-		u, frees := after[i]
-		need := 1
-		if frees {
-			need++
+	var ub, bd, up []op
+	size := func() int { return len(ub) + len(bd) + len(up) }
+	cut := func() {
+		if size() != 0 {
+			batches = append(batches, slices.Concat(ub, bd, up))
+			ub, bd, up = nil, nil, nil
 		}
-		if o.kind == opBind { // its first upsert follows: keep them together
-			need++
-			if _, ok := after[i+1]; ok {
-				need++
+	}
+	for _, u := range pre {
+		if size() == c.maxOps {
+			cut()
+		}
+		ub = append(ub, u)
+	}
+	emitted := map[uint32]bool{}
+	for _, u := range units {
+		var need []op
+		for _, o := range u.ups {
+			if b, ok := binds[o.id]; ok && !emitted[o.id] {
+				emitted[o.id] = true
+				need = append(need, b)
 			}
 		}
-		if len(pre)+len(cur)+need > MaxOps {
-			batches, pre, cur = append(batches, slices.Concat(pre, cur)), nil, nil
+		n := len(need) + len(u.ups)
+		if u.unbind != nil {
+			n++
 		}
-		cur = append(cur, o)
-		if frees {
-			pre = append(pre, u)
+		if size()+n > c.maxOps {
+			cut()
+		}
+		if n <= c.maxOps {
+			if u.unbind != nil {
+				ub = append(ub, *u.unbind)
+			}
+			bd, up = append(bd, need...), append(up, u.ups...)
+			continue
+		}
+		for _, o := range slices.Concat(need, u.ups) {
+			if size() == c.maxOps {
+				cut()
+			}
+			if o.kind == opBind {
+				bd = append(bd, o)
+			} else {
+				up = append(up, o)
+			}
+		}
+		if u.unbind != nil {
+			if size() == c.maxOps {
+				cut()
+			}
+			ub = append(ub, *u.unbind)
 		}
 	}
-	if len(pre)+len(cur) > 0 {
-		batches = append(batches, slices.Concat(pre, cur))
-	}
+	cut()
 	return batches
 }
 
@@ -736,6 +858,11 @@ func (c *Controller) send(ctx context.Context, batch []op) error {
 				return ctx.Err()
 			case <-time.After(delay):
 			}
+		case errors.As(err, &rejected):
+			// A definite refusal may mean the view is wrong (a graph apply
+			// removed what an erase names): reread before the next write.
+			c.reload = true
+			return err
 		default:
 			return err
 		}

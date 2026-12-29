@@ -266,6 +266,12 @@ func containsString(list []string, s string) bool {
 	return false
 }
 
+func (f *fakeRouter) GetResourceStatus(context.Context, *pb.GetResourceStatusRequest) (*pb.GetResourceStatusResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return &pb.GetResourceStatusResponse{RcuHighWater: uint64(2 * f.budget), DaemonEpoch: f.epoch}, nil
+}
+
 func (f *fakeRouter) GetTransaction(_ context.Context, in *pb.GetTransactionRequest) (*pb.GetTransactionResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
