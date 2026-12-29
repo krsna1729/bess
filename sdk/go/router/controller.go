@@ -910,8 +910,16 @@ func (c *Controller) feasible() bool {
 			n++
 		}
 	}
+	// A quarantined id still bound to a desired neighbor serves it; only
+	// the others are lost to the range.
+	lost := 0
+	for id := range c.quarantine {
+		if h := c.hops[c.ids[id]]; h == nil || h.id != id || h.want == 0 {
+			lost++
+		}
+	}
 	foreign := c.bound - len(c.ids)
-	return n <= int(c.target.MaxNeighbors)-foreign && n <= int(c.own.LastID-c.own.FirstID+1)-len(c.quarantine)
+	return n <= int(c.target.MaxNeighbors)-foreign && n <= int(c.own.LastID-c.own.FirstID+1)-lost
 }
 
 func boolRank(b bool) int {

@@ -714,3 +714,33 @@ func TestALateRefusalRereads(t *testing.T) {
 		t.Fatalf("routes %v bound %v", f.routes, f.bound)
 	}
 }
+
+// A quarantined id still bound to a desired neighbor counts as serving it:
+// the withdrawal fallback still runs when the rest of the range is short.
+func TestAQuarantinedBoundIdStillServes(t *testing.T) {
+	f, c := newFake(t, 64, 3, 8, 0)
+	ctl := attach(t, f, c, Ownership{1, 3, []uint32{1}})
+	p, q, r := v4(1, "10.0.0.0/24", gw(1)), v4(1, "10.0.1.0/24", gw(2)), v4(1, "10.0.2.0/24", gw(2))
+	if _, err := ctl.Replace(t.Context(), []Route{p, q, r}); err != nil {
+		t.Fatal(err)
+	}
+	s := v4(1, "10.0.3.0/24", gw(1))
+	f.late = 1
+	if _, err := ctl.Update(t.Context(), Change{Route: s}); err == nil {
+		t.Fatal("a held send was answered")
+	}
+	if _, err := ctl.Update(t.Context()); err != nil { // the miss quarantines A's id
+		t.Fatal(err)
+	}
+	f.release()
+	if _, err := ctl.Resync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	q.Via, r.Via = gw(3), gw(4)
+	if _, err := ctl.Replace(t.Context(), []Route{p, q, r, s}); err != nil {
+		t.Fatal(err)
+	}
+	if f.bound[f.routes[key{1, q.Prefix}]] != gw(3) || f.bound[f.routes[key{1, r.Prefix}]] != gw(4) {
+		t.Fatalf("bound %v routes %v", f.bound, f.routes)
+	}
+}
