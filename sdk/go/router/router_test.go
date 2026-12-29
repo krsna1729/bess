@@ -255,11 +255,13 @@ func TestCheckRefusesWhatTheTargetCannotRoute(t *testing.T) {
 	}
 	six := Neighbor{1, netip.MustParseAddr("2001:db8::2")}
 	for _, r := range []Route{
-		v4(0, "198.51.100.0/24", gw(1)),                      // unowned domain
-		v4(1, "198.51.100.1/24", gw(1)),                      // not masked
-		{1, netip.MustParsePrefix("2001:db8:1::/48"), six},   // family disabled
-		v4(1, "198.51.100.0/24", six),                        // gateway of another family
-		v4(1, "198.51.100.0/24", Neighbor{3, gw(1).Address}), // no such interface
+		v4(0, "198.51.100.0/24", gw(1)),                                               // unowned domain
+		v4(1, "198.51.100.1/24", gw(1)),                                               // not masked
+		{1, netip.MustParsePrefix("2001:db8:1::/48"), six},                            // family disabled
+		v4(1, "198.51.100.0/24", six),                                                 // gateway of another family
+		v4(1, "198.51.100.0/24", Neighbor{3, gw(1).Address}),                          // no such interface
+		v4(1, "198.51.100.0/24", Neighbor{1, netip.MustParseAddr("192.0.2.1")}),       // the interface's own address
+		v4(1, "198.51.100.0/24", Neighbor{1, netip.MustParseAddr("255.255.255.255")}), // limited broadcast
 	} {
 		if err := ctl.Check(r); err == nil {
 			t.Errorf("accepted %+v", r)
@@ -268,5 +270,110 @@ func TestCheckRefusesWhatTheTargetCannotRoute(t *testing.T) {
 	if _, err := ctl.Replace(context.Background(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "198.51.100.0/24", gw(2))}); err == nil ||
 		!strings.Contains(err.Error(), "repeated") {
 		t.Fatal(err)
+	}
+}
+
+// At resolver capacity, more gateway moves than one transaction holds still
+// converge: each transaction stages the unbinds its own upserts free before
+// its binds.
+func TestFullResolverMovesManyGatewaysAcrossTransactions(t *testing.T) {
+	const n = 100 // 300 operations: two transactions
+	f, c := newFake(t, 512, n, 128, 0)
+	ctl := attach(t, f, c, Ownership{1, 512, []uint32{1}})
+	routes := make([]Route, n)
+	for i := range n {
+		routes[i] = v4(1, fmt.Sprintf("10.%d.0.0/16", i), gw(i))
+	}
+	if _, err := ctl.Replace(t.Context(), routes); err != nil {
+		t.Fatal(err)
+	}
+	for i := range routes {
+		routes[i].Via = gw(n + i)
+	}
+	res, err := ctl.Replace(t.Context(), routes)
+	if err != nil || res.Bound != n || res.Unbound != n || res.Upserted != n || res.Transactions != 2 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for _, r := range routes {
+		if k := (key{1, r.Prefix}); f.bound[f.routes[k]] != r.Via {
+			t.Fatalf("%s via %v", r.Prefix, f.bound[f.routes[k]])
+		}
+	}
+}
+
+// A journal miss for a send that bound a gateway, after the next update
+// withdrew its route: the reread view plans without the old dirty state.
+func TestJournalMissAfterAWithdrawal(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}})
+	f.late = 1
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err == nil {
+		t.Fatal("a held send was answered")
+	}
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1)), Withdraw: true}); err != nil {
+		t.Fatal(err)
+	}
+	if s := ctl.Status(); s.Routes != 0 || s.Uncertain != "" || len(ctl.hops) != 0 {
+		t.Fatalf("status %+v hops %v", s, ctl.hops)
+	}
+}
+
+// Every id an unresolved send names stays out of allocation, not only the
+// ones it bound: a late upsert through a rebound id would forward to another
+// gateway.
+func TestJournalMissQuarantinesEveryIdItNames(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}})
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err != nil {
+		t.Fatal(err)
+	}
+	f.late = 1 // bind gw(2), move the route, unbind gw(1)'s id
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(2))}); err == nil {
+		t.Fatal("a held send was answered")
+	}
+	if _, err := ctl.Update(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if s := ctl.Status(); s.Quarantined != 2 {
+		t.Fatalf("quarantined %d ids, want both the bound and the unbound one", s.Quarantined)
+	}
+}
+
+// A journal miss whose reread fails leaves nothing written until a reread
+// succeeds.
+func TestFailedReadbackBlocksWrites(t *testing.T) {
+	f, c := newFake(t, 64, 16, 8, 8)
+	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}})
+	f.late = 1
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err == nil {
+		t.Fatal("a held send was answered")
+	}
+	f.readFails = 1
+	if _, err := ctl.Update(t.Context()); err == nil {
+		t.Fatal("a failed reread was not reported")
+	}
+	f.release() // the send arrives
+	reads, applied := f.reads, f.applied
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "203.0.113.0/24", gw(1))}); err != nil {
+		t.Fatal(err)
+	}
+	if f.reads != reads+1 || f.applied != applied+1 || len(f.bound) != 1 || ctl.Status().Routes != 2 {
+		t.Fatalf("reads %d->%d, bound %v, status %+v", reads, f.reads, f.bound, ctl.Status())
+	}
+}
+
+// Refused calls do not accumulate state: 100 refused replacements through
+// 100 gateways leave only what the last desired set names.
+func TestRefusedCallsKeepNoHistory(t *testing.T) {
+	f, c := newFake(t, 256, 16, 1, 0)
+	ctl := attach(t, f, c, Ownership{1, 256, []uint32{1}})
+	for i := range 100 {
+		nb := Neighbor{1, netip.AddrFrom4([4]byte{192, 0, 2, byte(2 + i)})}
+		if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", nb), v4(1, "203.0.113.0/24", nb)}); err == nil {
+			t.Fatal("two routes fit a one-route table")
+		}
+	}
+	if len(ctl.hops) != 1 || len(ctl.dirty) != 2 || len(ctl.reserved) != 0 {
+		t.Fatalf("%d hops, %d dirty keys, %d reserved ids", len(ctl.hops), len(ctl.dirty), len(ctl.reserved))
 	}
 }

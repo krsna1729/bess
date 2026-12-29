@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -32,8 +33,10 @@ import (
 // fakeRouter refuses what the Router and the engine refuse (engineering
 // guide §12): one operation per key, the retire budget, ids beyond capacity,
 // static/bound exclusivity, rebinding a retiring id, resolver capacity,
-// per-family route capacity reserved before erases publish, and references
-// checked on the transaction's final state. All or nothing.
+// per-family route capacity reserved before erases publish, the resolver's
+// bind rules (an interface address of the family, never its own, never
+// limited broadcast), and references checked on the transaction's final
+// state. All or nothing.
 type fakeRouter struct {
 	pb.UnimplementedControlServer
 	mu sync.Mutex
@@ -48,6 +51,7 @@ type fakeRouter struct {
 	v4, v6                         int
 	budget                         int
 
+	ifaces   map[uint32][]netip.Prefix
 	static   map[uint32]bool
 	bound    map[uint32]Neighbor
 	routes   map[key]uint32 // value: next hop id (0 with a group)
@@ -57,6 +61,7 @@ type fakeRouter struct {
 
 	applied, ops      int // committed transactions and their operations
 	lose, late, fails int // next applies: answer lost; held back unjournaled; next GetTransaction calls fail
+	readFails, reads  int // next filtered GetPipeline calls fail; filtered reads served
 	held              []*pb.ApplyTransactionRequest
 }
 
@@ -112,7 +117,8 @@ func newFake(t *testing.T, hops, neighbors uint32, v4, v6 int) (*fakeRouter, *be
 	f := &fakeRouter{epoch: 7, generation: 3, files: &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{routerSchema()}},
 		types: map[string]pr.MessageDescriptor{}, module: "rt", maxHops: hops, maxNeighbors: neighbors, domains: 2, v4: v4, v6: v6,
 		budget: 1024, static: map[uint32]bool{}, bound: map[uint32]Neighbor{}, routes: map[key]uint32{}, groups: map[key]bool{},
-		retiring: map[uint32]time.Time{}, journal: map[string]*pb.TransactionRecord{}}
+		retiring: map[uint32]time.Time{}, journal: map[string]*pb.TransactionRecord{},
+		ifaces: map[uint32][]netip.Prefix{1: {netip.MustParsePrefix("192.0.2.1/24")}}}
 	for i := range file.Messages().Len() {
 		md := file.Messages().Get(i)
 		f.types[string(md.FullName())] = md
@@ -124,6 +130,7 @@ func newFake(t *testing.T, hops, neighbors uint32, v4, v6 int) (*fakeRouter, *be
 	addrs.Append(pr.ValueOfString("192.0.2.1/24"))
 	if v6 > 0 {
 		addrs.Append(pr.ValueOfString("2001:db8::1/64"))
+		f.ifaces[1] = append(f.ifaces[1], netip.MustParsePrefix("2001:db8::1/64"))
 	}
 	arg.Mutable(arg.Descriptor().Fields().ByName("interfaces")).List().Append(pr.ValueOfMessage(iface))
 	if f.arg, err = anypb.New(arg); err != nil {
@@ -198,6 +205,11 @@ func (f *fakeRouter) GetPipeline(_ context.Context, in *pb.GetPipelineRequest) (
 	defer f.mu.Unlock()
 	p := &pb.Pipeline{Modules: []*pb.Module{{Name: f.module, Mclass: "Router", Arg: f.arg}}}
 	if in.GetIncludeResources() {
+		if f.readFails > 0 {
+			f.readFails--
+			return nil, status.Error(codes.Unavailable, "fake: read lost")
+		}
+		f.reads++
 		id := func(n uint32) proto.Message { return f.msg("bess.pb.RouterNextHopIdKey", map[string]any{"id": n}) }
 		hops := &pb.ResourceContents{Name: f.name("next_hops")}
 		for n := range f.static {
@@ -227,6 +239,22 @@ func (f *fakeRouter) GetPipeline(_ context.Context, in *pb.GetPipelineRequest) (
 		}
 	}
 	return &pb.GetPipelineResponse{Pipeline: p, Generation: f.generation, DaemonEpoch: f.epoch, ResourceGeneration: f.resourceGen}, nil
+}
+
+// checkBind is NeighborResolver::CheckBind's refusal, "" when it binds.
+func (f *fakeRouter) checkBind(n Neighbor) string {
+	prefixes, ok := f.ifaces[n.Interface]
+	switch a := n.Address; {
+	case !ok:
+		return "unknown interface"
+	case a.IsUnspecified() || a.IsMulticast() || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}):
+		return "invalid neighbor address"
+	case slices.ContainsFunc(prefixes, func(p netip.Prefix) bool { return p.Addr() == a }):
+		return "an interface cannot be its own neighbor"
+	case !slices.ContainsFunc(prefixes, func(p netip.Prefix) bool { return p.Addr().Is4() == a.Is4() }):
+		return "the interface has no address to solicit from"
+	}
+	return ""
 }
 
 func containsString(list []string, s string) bool {
@@ -332,13 +360,17 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 			if f.static[id] {
 				return reject(i, "next hop %d is static", id)
 			}
+			nb := Neighbor{getUint(v, 1), a}
+			if reason := f.checkBind(nb); reason != "" {
+				return reject(i, "%s", reason)
+			}
 			if until, ok := f.retiring[id]; ok && now.Before(until) {
 				return reject(i, "next hop %d is still retiring", id)
 			}
 			if _, ok := bound[id]; !ok && uint32(len(bound)) >= f.maxNeighbors {
 				return reject(i, "neighbor capacity (%d bindings) exhausted", f.maxNeighbors)
 			}
-			bound[id] = Neighbor{getUint(v, 1), a}
+			bound[id] = nb
 		case f.name("routes"):
 			a, err := getAddr(k, 1, 4)
 			if err != nil {

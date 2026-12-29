@@ -12,6 +12,7 @@ package router
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"strconv"
@@ -225,4 +226,58 @@ func TestLiveRouterController(t *testing.T) {
 			t.Fatalf("routes %v bound %v", routes, bound)
 		}
 	})
+}
+
+// A full resolver moves more gateways than one transaction holds: each
+// transaction stages the unbinds its upserts free before its binds, which
+// the daemon checks against capacity in staging order.
+func TestLiveFullResolverMovesManyGateways(t *testing.T) {
+	l := dialLive(t)
+	ctx := context.Background()
+	const n = 100 // 300 operations
+	snap, err := l.c.Pipeline(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bess.NewPipeline(nil).Module("out", "Sink", nil)
+	if len(snap.Pipeline.GetModules()) != 0 {
+		base := proto.Clone(snap.Pipeline).(*pb.Pipeline)
+		base.Resources = nil
+		b = bess.NewPipeline(base)
+	}
+	p, err := b.Module("rt_many", "Router", l.msg("RouterArg", `{"mode":"ROUTE_MODE_DESTINATION","max_next_hops":"512",
+		"max_domains":"2","max_ipv4_routes":"128","max_neighbors":"`+strconv.Itoa(n)+`",
+		"interfaces":[{"egress_gate":0,"mac_addr":"02:00:00:00:00:02","addresses":["192.0.2.1/24"]}]}`)).
+		Connect("rt_many", 0, "out", 0).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.c.ApplyPipeline(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	target, err := Discover(ctx, l.c, "rt_many", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl, err := Attach(ctx, l.c, target, Ownership{1, 512, []uint32{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := make([]Route, n)
+	for i := range n {
+		routes[i] = v4(1, fmt.Sprintf("10.%d.0.0/16", i), gw(i))
+	}
+	if _, err := ctl.Replace(ctx, routes); err != nil {
+		t.Fatal(err)
+	}
+	for i := range routes {
+		routes[i].Via = gw(n + i)
+	}
+	res, err := ctl.Replace(ctx, routes)
+	if err != nil || res.Bound != n || res.Unbound != n || res.Upserted != n || res.Transactions != 2 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if res, err := ctl.Replace(ctx, nil); err != nil || res.Erased != n || res.Unbound != n {
+		t.Fatalf("%+v %v", res, err)
+	}
 }

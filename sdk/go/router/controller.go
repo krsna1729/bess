@@ -141,6 +141,7 @@ type Controller struct {
 	dirty      map[key]bool
 	dirtyHops  map[Neighbor]bool
 	pending    *pending
+	reload     bool // the confirmed view is unknown until a load succeeds
 }
 
 // Attach reads the target's tables in one snapshot and adopts the owned
@@ -178,6 +179,16 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 
 func (c *Controller) owns(id uint32) bool { return id >= c.own.FirstID && id <= c.own.LastID }
 
+// Target is the router this controller writes.
+func (c *Controller) Target() Target { return c.target }
+
+// Ownership is what this controller may write.
+func (c *Controller) Ownership() Ownership {
+	o := c.own
+	o.Domains = slices.Clone(o.Domains)
+	return o
+}
+
 // load replaces the confirmed view with the daemon's and marks everything for
 // planning. scale: one filtered GetPipeline, O(entries in the three tables),
 // bounded by bess.MaxMessageBytes; never a paged scan, whose gaps would read
@@ -185,7 +196,13 @@ func (c *Controller) owns(id uint32) bool { return id >= c.own.FirstID && id <= 
 func (c *Controller) load(ctx context.Context) error {
 	snap, err := c.client.Pipeline(ctx, bess.WithResources(c.c.hops.Name, c.c.neighbors.Name, c.c.routes.Name))
 	if err != nil {
-		return err
+		// A graph without the router refuses the filtered read: tell that
+		// from a failed read by the topology's version.
+		if v, verr := c.client.Pipeline(ctx); verr == nil && (v.Version.DaemonEpoch != c.target.Epoch ||
+			v.Version.Generation != c.target.Generation) {
+			return ErrStaleTarget
+		}
+		return staleOr(err)
 	}
 	if snap.Version.DaemonEpoch != c.target.Epoch || snap.Version.Generation != c.target.Generation {
 		return ErrStaleTarget
@@ -284,8 +301,22 @@ func (c *Controller) load(ctx context.Context) error {
 			c.hop(n).want++
 		}
 	}
+	// What was dirty against the old view is planned against this one.
+	clear(c.dirty)
+	clear(c.dirtyHops)
 	c.markAll()
+	c.reload = false
 	return nil
+}
+
+// staleOr names a refusal that means the target moved on.
+func staleOr(err error) error {
+	var restarted *bess.DaemonRestartedError
+	var stale *bess.StaleResourceError
+	if errors.As(err, &restarted) || errors.As(err, &stale) {
+		return fmt.Errorf("%w: %v", ErrStaleTarget, err)
+	}
+	return err
 }
 
 func (c *Controller) markAll() {
@@ -309,17 +340,25 @@ func (c *Controller) hop(n Neighbor) *hop {
 	return h
 }
 
+// checkNeighbor refuses what the router's resolver refuses to bind
+// (NeighborResolver::CheckBind), so one bad gateway never fails a batch.
 func (c *Controller) checkNeighbor(n Neighbor) error {
 	a := n.Address
-	if !a.IsValid() || a.Zone() != "" || a.IsUnspecified() || a.Is4In6() || a.IsMulticast() {
+	if !a.IsValid() || a.Zone() != "" || a.IsUnspecified() || a.Is4In6() || a.IsMulticast() ||
+		a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 		return fmt.Errorf("router: invalid neighbor address %s", a)
 	}
+	solicit := false
 	for _, p := range c.target.Interfaces[n.Interface] {
-		if p.Addr().Is4() == a.Is4() {
-			return nil
+		if p.Addr() == a {
+			return fmt.Errorf("router: neighbor %s is interface %d's own address", a, n.Interface)
 		}
+		solicit = solicit || p.Addr().Is4() == a.Is4()
 	}
-	return fmt.Errorf("router: interface %d has no %s address for neighbor %s", n.Interface, family(a), a)
+	if !solicit {
+		return fmt.Errorf("router: interface %d has no %s address for neighbor %s", n.Interface, family(a), a)
+	}
+	return nil
 }
 
 func family(a netip.Addr) string {
@@ -483,7 +522,12 @@ func (c *Controller) allocate() (uint32, error) {
 func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 	res.Collisions = len(c.collided)
 	if c.pending != nil {
-		if err := c.resolve(ctx); err != nil {
+		if err = c.resolve(ctx); err != nil {
+			return res, err
+		}
+	}
+	if c.reload {
+		if err = c.load(ctx); err != nil {
 			return res, err
 		}
 	}
@@ -494,6 +538,7 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 				delete(c.reserved, id)
 			}
 		}
+		c.prune()
 	}()
 	keys := make([]key, 0, len(c.dirty))
 	for k := range c.dirty {
@@ -517,23 +562,13 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 		}
 	}
 	ops = c.unbinds(ops, neighbors, delta)
-	if err := c.commit(ctx, ops, &res); err != nil {
+	if err = c.commit(ctx, slices.Collect(slices.Chunk(ops, MaxOps)), &res); err != nil {
 		return res, err
 	}
 
 	clear(delta)
-	ops = ops[:0]
+	var body []op
 	alloc := map[Neighbor]uint32{}
-	for _, n := range neighbors {
-		if h := c.hops[n]; h != nil && h.want > 0 && h.id == 0 {
-			id, err := c.allocate()
-			if err != nil {
-				return res, err
-			}
-			alloc[n] = id
-			ops = append(ops, op{kind: opBind, id: id, n: n})
-		}
-	}
 	for _, k := range keys {
 		if !c.wanted(k) {
 			continue
@@ -541,34 +576,100 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 		n := c.desired[k]
 		id := c.hops[n].id
 		if id == 0 {
-			id = alloc[n]
+			if id = alloc[n]; id == 0 {
+				if id, err = c.allocate(); err != nil {
+					return res, err
+				}
+				alloc[n] = id
+				body = append(body, op{kind: opBind, id: id, n: n})
+			}
 		}
 		if old, ok := c.applied[k]; !ok || old != id {
-			ops = append(ops, op{kind: opUpsert, k: k, id: id})
+			body = append(body, op{kind: opUpsert, k: k, id: id})
 			if ok {
 				delta[old]--
 			}
 		}
 	}
-	// In one transaction an unbind staged first frees resolver capacity for
-	// a bind (references are checked on the final state). Split, the unbind
-	// must follow the upserts that move its routes away.
-	if moved := c.unbinds(nil, neighbors, delta); len(moved)+len(ops) <= MaxOps {
-		ops = append(moved, ops...)
-	} else {
-		ops = append(ops, moved...)
-	}
-	if err := c.commit(ctx, ops, &res); err != nil {
+	if err = c.commit(ctx, pack(body, c.unbinds(nil, neighbors, delta), c.applied), &res); err != nil {
 		return res, err
 	}
-	for _, n := range neighbors {
-		if h := c.hops[n]; h.id == 0 && h.want == 0 {
-			delete(c.hops, n)
-		}
-	}
+	c.prune()
 	clear(c.dirty)
 	clear(c.dirtyHops)
 	return res, nil
+}
+
+// pack splits phase two into transactions that each stand alone. A bind
+// precedes the first upsert through it; an unbind joins the transaction of
+// the last upsert that moves a route off its id, staged first: references
+// are checked on the final state, and an unbind staged before a bind frees
+// resolver capacity for it. So a full resolver moves gateways at any count.
+// scale: O(ops).
+func pack(body, unbinds []op, applied map[key]uint32) [][]op {
+	last := map[uint32]int{} // id -> index of the last upsert moving off it
+	for i, o := range body {
+		if old, ok := applied[o.k]; o.kind == opUpsert && ok {
+			last[old] = i
+		}
+	}
+	after := map[int]op{} // an upsert moves one route, so frees at most one id
+	var pre []op
+	for _, u := range unbinds {
+		if i, ok := last[u.id]; ok {
+			after[i] = u
+		} else {
+			pre = append(pre, u)
+		}
+	}
+	var batches [][]op
+	for len(pre) > MaxOps {
+		batches, pre = append(batches, pre[:MaxOps:MaxOps]), pre[MaxOps:]
+	}
+	var cur []op
+	for i, o := range body {
+		u, frees := after[i]
+		need := 1
+		if frees {
+			need++
+		}
+		if o.kind == opBind { // its first upsert follows: keep them together
+			need++
+			if _, ok := after[i+1]; ok {
+				need++
+			}
+		}
+		if len(pre)+len(cur)+need > MaxOps {
+			batches, pre, cur = append(batches, slices.Concat(pre, cur)), nil, nil
+		}
+		cur = append(cur, o)
+		if frees {
+			pre = append(pre, u)
+		}
+	}
+	if len(pre)+len(cur) > 0 {
+		batches = append(batches, slices.Concat(pre, cur))
+	}
+	return batches
+}
+
+// prune drops planning state nothing needs: a neighbor with no desired
+// route and no binding, a dirty key neither desired nor installed. It runs
+// after every flush, so refused calls do not accumulate history.
+func (c *Controller) prune() {
+	for n := range c.dirtyHops {
+		if h := c.hops[n]; h == nil || (h.id == 0 && h.want == 0) {
+			delete(c.hops, n)
+			delete(c.dirtyHops, n)
+		}
+	}
+	for k := range c.dirty {
+		if _, want := c.desired[k]; !want {
+			if _, has := c.applied[k]; !has {
+				delete(c.dirty, k)
+			}
+		}
+	}
 }
 
 func (c *Controller) wanted(k key) bool {
@@ -593,10 +694,10 @@ func (c *Controller) unbinds(ops []op, neighbors []Neighbor, delta map[uint32]in
 	return ops
 }
 
-// commit sends ops in order, MaxOps at a time; confirmed batches stay
-// confirmed if a later one fails.
-func (c *Controller) commit(ctx context.Context, ops []op, res *Result) error {
-	for batch := range slices.Chunk(ops, MaxOps) {
+// commit sends batches in order; confirmed batches stay confirmed if a later
+// one fails.
+func (c *Controller) commit(ctx context.Context, batches [][]op, res *Result) error {
+	for _, batch := range batches {
 		if err := c.send(ctx, batch); err != nil {
 			return err
 		}
@@ -613,7 +714,7 @@ func (c *Controller) send(ctx context.Context, batch []op) error {
 		tx := c.client.Transaction(bess.WithoutResendAfterUnknown())
 		for _, o := range batch {
 			if err := c.c.append(tx, o); err != nil {
-				return err
+				return staleOr(err)
 			}
 		}
 		_, err := tx.Commit(ctx)
@@ -694,8 +795,10 @@ func (c *Controller) confirm(batch []op, res *Result) {
 }
 
 // resolve asks for an uncertain transaction's outcome. A journal miss may mean
-// the send has not arrived yet, so its new ids are never reused, and the
-// confirmed view is reread rather than guessed.
+// the send has not arrived yet, so no id it names is ever bound again (a late
+// upsert through a rebound id would forward to another gateway), and the
+// confirmed view is reread rather than guessed; until a reread succeeds,
+// nothing else is written.
 func (c *Controller) resolve(ctx context.Context) error {
 	p := c.pending
 	known, rec, epoch, err := c.client.GetTransaction(ctx, p.requestID)
@@ -719,10 +822,11 @@ func (c *Controller) resolve(ctx context.Context) error {
 		return nil
 	}
 	for _, o := range p.ops {
-		if o.kind == opBind {
+		if o.kind != opErase {
 			delete(c.reserved, o.id)
 			c.quarantine[o.id] = true
 		}
 	}
+	c.reload = true
 	return c.load(ctx)
 }
