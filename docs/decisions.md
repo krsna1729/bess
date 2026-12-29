@@ -15876,9 +15876,10 @@ the same code again.
   the routes of the address its latest datagram ended at, so a deletion
   there; IPv6 walks its tree again past as many routes as it sent, so a
   deletion of a mirrored route already sent or added during the dump;
-  other deletions are folded in), a removed IPv4 address or a removed
-  nexthop object a mirrored route names (Linux flushes their routes without
-  a route message each; a nexthop replace sends route messages), a
+  other deletions are folded in), a removed IPv4 address, or a nexthop
+  object a mirrored route names when it is removed or announced again (a
+  group that lost a member is; Linux flushes or changes their routes without
+  a route message each), a
   failed write (Linux may since have freed what it lacked), and a
   notification it
   cannot place exactly: a replace among equal-metric aliases, a deletion of
