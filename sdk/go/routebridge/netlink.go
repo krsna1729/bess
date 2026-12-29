@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+package routebridge
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/netip"
+
+	"golang.org/x/sys/unix"
+)
+
+// linuxRoute is one IPv4 or IPv6 route as rtnetlink reports it. The kernel
+// identifies a route by table, destination, TOS and metric; IPv6 siblings of
+// one metric also by gateway and output interface.
+type linuxRoute struct {
+	Prefix    netip.Prefix
+	Gateway   netip.Addr // invalid: none (on-link or multipath)
+	Table     uint32
+	OIF       int
+	Priority  uint32
+	Type      uint8
+	TOS       uint8
+	Multipath bool
+}
+
+type identity struct {
+	prefix   netip.Prefix
+	priority uint32
+	gateway  netip.Addr
+	oif      int
+}
+
+func (r linuxRoute) id() identity { return identity{r.Prefix, r.Priority, r.Gateway, r.OIF} }
+
+type event struct {
+	delete, replace bool
+	seq             uint32
+	route           linuxRoute
+}
+
+const (
+	headerLen = 16
+	rtmsgLen  = 12
+)
+
+var (
+	errIncomplete = errors.New("routebridge: incomplete netlink dump")
+	errNoBuffers  = errors.New("routebridge: netlink notifications dropped")
+)
+
+// parse decodes one datagram. A dump (seq != 0) must end with its own
+// NLMSG_DONE and never be interrupted; a link message only sets links.
+func parse(b []byte, seq uint32) (events []event, links, done bool, err error) {
+	for off := 0; off < len(b); {
+		if len(b)-off < headerLen {
+			return nil, false, false, errors.New("routebridge: short netlink header")
+		}
+		n := int(binary.NativeEndian.Uint32(b[off:]))
+		typ := binary.NativeEndian.Uint16(b[off+4:])
+		flags := binary.NativeEndian.Uint16(b[off+6:])
+		mseq := binary.NativeEndian.Uint32(b[off+8:])
+		if n < headerLen || n > len(b)-off {
+			return nil, false, false, fmt.Errorf("routebridge: netlink length %d at %d", n, off)
+		}
+		if flags&unix.NLM_F_DUMP_INTR != 0 || typ == unix.NLMSG_OVERRUN {
+			return nil, false, false, errIncomplete
+		}
+		payload := b[off+headerLen : off+n]
+		off += (n + 3) &^ 3
+		switch typ {
+		case unix.NLMSG_DONE:
+			if seq == 0 || mseq != seq || len(payload) < 4 || binary.NativeEndian.Uint32(payload) != 0 {
+				return nil, false, false, errors.New("routebridge: unexpected or failed dump completion")
+			}
+			done = true
+		case unix.NLMSG_ERROR:
+			if len(payload) < 4 {
+				return nil, false, false, errors.New("routebridge: short netlink error")
+			}
+			if errno := int32(binary.NativeEndian.Uint32(payload)); errno < 0 {
+				return nil, false, false, fmt.Errorf("routebridge: netlink: %w", unix.Errno(-errno))
+			}
+		case unix.RTM_NEWLINK, unix.RTM_DELLINK:
+			links = true
+		case unix.RTM_NEWROUTE, unix.RTM_DELROUTE:
+			r, ok, perr := parseRoute(payload)
+			if perr != nil {
+				return nil, false, false, perr
+			}
+			if ok {
+				events = append(events, event{delete: typ == unix.RTM_DELROUTE,
+					replace: flags&unix.NLM_F_REPLACE != 0, seq: mseq, route: r})
+			}
+		}
+	}
+	return events, links, done, nil
+}
+
+func parseRoute(b []byte) (linuxRoute, bool, error) {
+	if len(b) < rtmsgLen {
+		return linuxRoute{}, false, errors.New("routebridge: short rtmsg")
+	}
+	family, bits := b[0], int(b[1])
+	r := linuxRoute{TOS: b[3], Table: uint32(b[4]), Type: b[7]}
+	size := 4
+	switch family {
+	case unix.AF_INET:
+	case unix.AF_INET6:
+		size = 16
+	default:
+		return linuxRoute{}, false, nil
+	}
+	if bits > size*8 {
+		return linuxRoute{}, false, errors.New("routebridge: prefix length out of range")
+	}
+	dst := make([]byte, size)
+	for off := rtmsgLen; off+4 <= len(b); {
+		alen := int(binary.NativeEndian.Uint16(b[off:]))
+		atype := binary.NativeEndian.Uint16(b[off+2:]) & 0x3fff // NLA_TYPE_MASK
+		if alen < 4 || off+alen > len(b) {
+			return linuxRoute{}, false, errors.New("routebridge: malformed route attribute")
+		}
+		v := b[off+4 : off+alen]
+		off += (alen + 3) &^ 3
+		switch atype {
+		case unix.RTA_DST:
+			if len(v) != size {
+				return linuxRoute{}, false, errors.New("routebridge: destination length")
+			}
+			copy(dst, v)
+		case unix.RTA_GATEWAY:
+			if len(v) != size {
+				return linuxRoute{}, false, errors.New("routebridge: gateway length")
+			}
+			r.Gateway, _ = netip.AddrFromSlice(v)
+		case unix.RTA_OIF, unix.RTA_TABLE, unix.RTA_PRIORITY:
+			if len(v) != 4 {
+				return linuxRoute{}, false, errors.New("routebridge: attribute length")
+			}
+			n := binary.NativeEndian.Uint32(v)
+			switch atype {
+			case unix.RTA_OIF:
+				r.OIF = int(n)
+			case unix.RTA_TABLE:
+				r.Table = n
+			default:
+				r.Priority = n
+			}
+		case unix.RTA_MULTIPATH:
+			r.Multipath = true
+		}
+	}
+	a, _ := netip.AddrFromSlice(dst)
+	r.Prefix = netip.PrefixFrom(a, bits).Masked()
+	return r, true, nil
+}
+
+type socket struct {
+	fd  int
+	seq uint32
+	buf []byte
+}
+
+func openSocket() (*socket, error) {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.NETLINK_ROUTE)
+	if err != nil {
+		return nil, fmt.Errorf("routebridge: netlink socket: %w", err)
+	}
+	groups := uint32(unix.RTMGRP_IPV4_ROUTE | unix.RTMGRP_IPV6_ROUTE | unix.RTMGRP_LINK)
+	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: groups}); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("routebridge: netlink bind: %w", err)
+	}
+	return &socket{fd: fd, buf: make([]byte, 1<<16)}, nil
+}
+
+func (s *socket) close() error { return unix.Close(s.fd) }
+
+func (s *socket) requestDump() (uint32, error) {
+	s.seq++
+	req := make([]byte, headerLen+rtmsgLen)
+	binary.NativeEndian.PutUint32(req, uint32(len(req)))
+	binary.NativeEndian.PutUint16(req[4:], unix.RTM_GETROUTE)
+	binary.NativeEndian.PutUint16(req[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
+	binary.NativeEndian.PutUint32(req[8:], s.seq)
+	req[headerLen] = unix.AF_UNSPEC // both families
+	if err := unix.Sendto(s.fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return 0, fmt.Errorf("routebridge: netlink dump request: %w", err)
+	}
+	return s.seq, nil
+}
+
+// read returns one datagram; nil without error when none is waiting.
+// ENOBUFS means the kernel dropped notifications: only a new dump recovers.
+func (s *socket) read() ([]byte, error) {
+	for {
+		n, _, flags, _, err := unix.Recvmsg(s.fd, s.buf, nil, 0)
+		switch {
+		case err == unix.EINTR:
+			continue
+		case err == unix.EAGAIN:
+			return nil, nil
+		case err == unix.ENOBUFS:
+			return nil, errNoBuffers
+		case err != nil:
+			return nil, fmt.Errorf("routebridge: netlink read: %w", err)
+		case flags&unix.MSG_TRUNC != 0:
+			return nil, fmt.Errorf("routebridge: netlink read: %w", unix.EMSGSIZE)
+		}
+		return s.buf[:n], nil
+	}
+}
+
+// wait blocks up to ms for a datagram.
+func (s *socket) wait(ms int) error {
+	fds := []unix.PollFd{{Fd: int32(s.fd), Events: unix.POLLIN}}
+	_, err := unix.Poll(fds, ms)
+	if err == unix.EINTR {
+		return nil
+	}
+	return err
+}

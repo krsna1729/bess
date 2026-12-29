@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Package routebridge mirrors one Linux routing table into a BESS router
+// through a router.Controller. Linux, and a routing daemon such as FRR that
+// programs it, select the routes; the bridge selects nothing.
+//
+// Per prefix it mirrors the route with the lowest metric. It installs that
+// route when it is one unicast gateway (or an on-link host route) on a mapped
+// interface the target can resolve on; otherwise it withdraws the prefix, so
+// the router falls back to a covering route rather than forwarding where
+// Linux would not. Routes with a nonzero TOS are ignored.
+//
+// A newly bound gateway forwards once the router resolves it: until then a
+// more specific route can drop traffic a covering route would have carried.
+package routebridge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/krsna1729/bess/sdk/go/router"
+	"golang.org/x/sys/unix"
+)
+
+// MaxPending bounds notifications held while a dump is read; more requests a
+// new dump.
+const MaxPending = 1 << 16
+
+// MaxBatch bounds the notifications folded into one controller update.
+const MaxBatch = 4096
+
+// Config maps one Linux table onto one router domain.
+type Config struct {
+	Table      uint32            // Linux table; 254 is main
+	Domain     uint32            // router domain the controller owns
+	Interfaces map[string]uint32 // Linux interface name -> router interface id
+	Resync     time.Duration     // interval of controller readback; 0: none
+	Logger     *slog.Logger      // nil: slog.Default()
+}
+
+// Status is the bridge's last observation.
+type Status struct {
+	LinuxRoutes int // routes held from the table
+	Installed   int // prefixes the bridge asked the router for
+	Router      router.Status
+	LastError   string
+	LastSync    time.Time // last success of the controller
+}
+
+// Bridge is one table's mirror. Run it once.
+type Bridge struct {
+	cfg   Config
+	ctl   *router.Controller
+	check func(router.Route) error
+	log   *slog.Logger
+	ready chan struct{}
+
+	rib    map[netip.Prefix]map[identity]linuxRoute
+	links  map[int]uint32 // ifindex -> router interface
+	wanted map[netip.Prefix]router.Neighbor
+
+	mu     sync.Mutex
+	status Status
+}
+
+// New returns a bridge feeding ctl.
+func New(ctl *router.Controller, cfg Config) (*Bridge, error) {
+	if ctl == nil || len(cfg.Interfaces) == 0 || cfg.Table == 0 {
+		return nil, errors.New("routebridge: need a controller, a table and at least one interface")
+	}
+	for name, id := range cfg.Interfaces {
+		if name == "" || id == 0 {
+			return nil, fmt.Errorf("routebridge: invalid interface mapping %q=%d", name, id)
+		}
+	}
+	log := cfg.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Bridge{cfg: cfg, ctl: ctl, check: ctl.Check, log: log, ready: make(chan struct{})}, nil
+}
+
+// Ready is closed once the router holds the first complete table.
+func (b *Bridge) Ready() <-chan struct{} { return b.ready }
+
+// Status reports the last observation.
+func (b *Bridge) Status() Status {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.status
+	s.Router = b.ctl.Status()
+	return s
+}
+
+// Run mirrors the table until ctx ends (nil) or the target goes stale, the
+// netlink socket fails, or the router refuses the configuration (an error).
+// A failed write is retried with backoff; the controller keeps what it has
+// not confirmed.
+func (b *Bridge) Run(ctx context.Context) error {
+	s, err := openSocket()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.close() }()
+	var tick <-chan time.Time
+	if b.cfg.Resync > 0 {
+		t := time.NewTicker(b.cfg.Resync)
+		defer t.Stop()
+		tick = t.C
+	}
+	dump, backoff := true, time.Duration(0)
+	var retry time.Time
+	for ctx.Err() == nil {
+		due := retry.IsZero() || !time.Now().Before(retry)
+		var err error
+		switch {
+		case dump && due:
+			if err = b.full(ctx, s); errors.Is(err, errIncomplete) {
+				continue // the kernel dropped or interrupted it: read it again
+			}
+			dump = err != nil
+		case dump || !due:
+			// Hold notifications in the socket until the retry: a dump
+			// supersedes them, and the controller keeps what it planned.
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Until(retry)):
+			}
+			continue
+		case !retry.IsZero():
+			_, err = b.ctl.Update(ctx) // replans what the controller kept dirty
+		default:
+			select {
+			case <-tick:
+				_, err = b.ctl.Resync(ctx)
+			default:
+				if werr := s.wait(100); werr != nil {
+					return fmt.Errorf("%w poll: %v", errSocket, werr)
+				}
+				if dump, err = b.drain(ctx, s); dump {
+					continue
+				}
+			}
+		}
+		if err == nil {
+			retry, backoff = time.Time{}, 0
+			b.succeed()
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if errors.Is(err, router.ErrStaleTarget) || errors.Is(err, errSocket) {
+			return err
+		}
+		backoff = min(max(2*backoff, 100*time.Millisecond), 10*time.Second)
+		retry = time.Now().Add(backoff)
+		b.fail(err)
+	}
+	return nil
+}
+
+var errSocket = errors.New("routebridge: netlink")
+
+func (b *Bridge) succeed() {
+	b.mu.Lock()
+	b.status.LastSync, b.status.LastError = time.Now(), ""
+	b.status.Installed = len(b.wanted)
+	b.mu.Unlock()
+	select {
+	case <-b.ready:
+	default:
+		if b.rib != nil {
+			close(b.ready)
+		}
+	}
+}
+
+func (b *Bridge) fail(err error) {
+	b.log.Warn("routebridge: update failed; retrying", "error", err)
+	b.mu.Lock()
+	b.status.LastError = err.Error()
+	b.mu.Unlock()
+}
+
+// full replaces the mirror with a fresh dump. scale: O(table); only at start,
+// after dropped notifications and after a link change.
+func (b *Bridge) full(ctx context.Context, s *socket) error {
+	links, err := b.resolveLinks()
+	if err != nil {
+		return err
+	}
+	seq, err := s.requestDump()
+	if err != nil {
+		return fmt.Errorf("%w: %v", errSocket, err)
+	}
+	rib := map[netip.Prefix]map[identity]linuxRoute{}
+	var pending []event
+	relink := false
+	for done := false; !done; {
+		data, rerr := s.read()
+		if errors.Is(rerr, errNoBuffers) {
+			return errIncomplete
+		}
+		if rerr != nil {
+			return fmt.Errorf("%w: %v", errSocket, rerr)
+		}
+		if data == nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
+			if werr := s.wait(100); werr != nil {
+				return fmt.Errorf("%w: %v", errSocket, werr)
+			}
+			continue
+		}
+		events, linked, d, perr := parse(data, seq)
+		if perr != nil {
+			return perr
+		}
+		done, relink = d, relink || linked
+		for _, ev := range events {
+			if ev.seq == seq {
+				b.fold(rib, ev)
+			} else if pending = append(pending, ev); len(pending) > MaxPending {
+				return errIncomplete
+			}
+		}
+	}
+	for _, ev := range pending {
+		b.fold(rib, ev)
+	}
+	if relink {
+		if links, err = b.resolveLinks(); err != nil {
+			return err
+		}
+	}
+	b.rib, b.links = rib, links
+	b.wanted = map[netip.Prefix]router.Neighbor{}
+	var routes []router.Route
+	for p := range rib {
+		if n, ok := b.best(p); ok {
+			b.wanted[p] = n
+			routes = append(routes, router.Route{Domain: b.cfg.Domain, Prefix: p, Via: n})
+		}
+	}
+	b.setLinux()
+	_, err = b.ctl.Replace(ctx, routes)
+	return err
+}
+
+// drain folds waiting notifications into the mirror and sends the prefixes
+// whose choice changed. scale: O(notifications), MaxBatch at most per update.
+func (b *Bridge) drain(ctx context.Context, s *socket) (dump bool, err error) {
+	var events []event
+	for len(events) < MaxBatch {
+		data, rerr := s.read()
+		if errors.Is(rerr, errNoBuffers) {
+			return true, nil
+		}
+		if rerr != nil {
+			return false, fmt.Errorf("%w: %v", errSocket, rerr)
+		}
+		if data == nil {
+			break
+		}
+		evs, linked, _, perr := parse(data, 0)
+		if perr != nil {
+			return false, perr
+		}
+		if linked {
+			return true, nil // interface ids may have moved: start over
+		}
+		events = append(events, evs...)
+	}
+	changes := b.changes(events)
+	if len(changes) == 0 {
+		return false, nil
+	}
+	_, err = b.ctl.Update(ctx, changes...)
+	return false, err
+}
+
+// changes folds events into the mirror and returns what the router must
+// change.
+func (b *Bridge) changes(events []event) []router.Change {
+	touched := map[netip.Prefix]bool{}
+	for _, ev := range events {
+		if b.fold(b.rib, ev) {
+			touched[ev.route.Prefix] = true
+		}
+	}
+	if len(touched) == 0 {
+		return nil
+	}
+	b.setLinux()
+	var changes []router.Change
+	for p := range touched {
+		n, ok := b.best(p)
+		old, had := b.wanted[p]
+		r := router.Route{Domain: b.cfg.Domain, Prefix: p, Via: n}
+		switch {
+		case ok && (!had || old != n):
+			b.wanted[p] = n
+			changes = append(changes, router.Change{Route: r})
+		case !ok && had:
+			delete(b.wanted, p)
+			changes = append(changes, router.Change{Route: r, Withdraw: true})
+		}
+	}
+	return changes
+}
+
+func (b *Bridge) setLinux() {
+	n := 0
+	for _, rs := range b.rib {
+		n += len(rs)
+	}
+	b.mu.Lock()
+	b.status.LinuxRoutes = n
+	b.mu.Unlock()
+}
+
+// fold applies one notification; false if it is not in the table.
+func (b *Bridge) fold(rib map[netip.Prefix]map[identity]linuxRoute, ev event) bool {
+	r := ev.route
+	if r.Table != b.cfg.Table || r.TOS != 0 {
+		return false
+	}
+	rs := rib[r.Prefix]
+	if ev.delete {
+		delete(rs, r.id())
+		if len(rs) == 0 {
+			delete(rib, r.Prefix)
+		}
+		return true
+	}
+	if rs == nil {
+		rs = map[identity]linuxRoute{}
+		rib[r.Prefix] = rs
+	}
+	if ev.replace {
+		for id := range rs {
+			if id.priority == r.Priority {
+				delete(rs, id)
+			}
+		}
+	}
+	rs[r.id()] = r
+	return true
+}
+
+// best is what the router should do for p: false withdraws.
+func (b *Bridge) best(p netip.Prefix) (router.Neighbor, bool) {
+	var top linuxRoute
+	ties := 0
+	for _, r := range b.rib[p] {
+		switch {
+		case ties == 0 || r.Priority < top.Priority:
+			top, ties = r, 1
+		case r.Priority == top.Priority:
+			ties++
+		}
+	}
+	// Two routes of one metric are ECMP (IPv6 siblings) or an appended
+	// alternative; neither is one gateway.
+	if ties != 1 || top.Type != unix.RTN_UNICAST || top.Multipath {
+		return router.Neighbor{}, false
+	}
+	iface, ok := b.links[top.OIF]
+	if !ok {
+		return router.Neighbor{}, false
+	}
+	gw := top.Gateway
+	if !gw.IsValid() {
+		if !p.IsSingleIP() {
+			return router.Neighbor{}, false // a connected subnet names no neighbor
+		}
+		gw = p.Addr()
+	}
+	n := router.Neighbor{Interface: iface, Address: gw}
+	if b.check(router.Route{Domain: b.cfg.Domain, Prefix: p, Via: n}) != nil {
+		return router.Neighbor{}, false
+	}
+	return n, true
+}
+
+func (b *Bridge) resolveLinks() (map[int]uint32, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("routebridge: listing interfaces: %w", err)
+	}
+	links := map[int]uint32{}
+	for _, i := range ifaces {
+		if id, ok := b.cfg.Interfaces[i.Name]; ok {
+			links[i.Index] = id
+		}
+	}
+	return links, nil
+}

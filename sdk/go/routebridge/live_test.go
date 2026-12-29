@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+//go:build live
+
+// The bridge between real rtnetlink and a live bessd. It changes the routes
+// of the network namespace it runs in, so it runs only in a disposable one
+// (ROUTEBRIDGE_NETNS=1, for example under `unshare -Urn`) against an idle
+// daemon there ($BESS_ROUTER_LIVE):
+//
+//	unshare -Urn sh -c 'ip link set lo up; bessd ...; \
+//	  ROUTEBRIDGE_NETNS=1 BESS_ROUTER_LIVE=127.0.0.1:10514 go test -tags live ./routebridge'
+package routebridge
+
+import (
+	"context"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	pr "google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/krsna1729/bess/sdk/go/bess"
+	"github.com/krsna1729/bess/sdk/go/router"
+)
+
+func ip(t *testing.T, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+		t.Fatalf("ip %s: %v: %s", strings.Join(args, " "), err, out)
+	}
+}
+
+func TestLiveBridgeMirrorsTheKernel(t *testing.T) {
+	addr := os.Getenv("BESS_ROUTER_LIVE")
+	if addr == "" || os.Getenv("ROUTEBRIDGE_NETNS") != "1" {
+		t.Skip("needs a disposable network namespace (ROUTEBRIDGE_NETNS=1) and an idle bessd (BESS_ROUTER_LIVE)")
+	}
+	ctx := t.Context()
+	c, err := bess.Dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	schema, err := c.Schema(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := protodesc.NewFiles(schema.GetDescriptors())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := func(name, text string) proto.Message {
+		d, err := files.FindDescriptorByName(pr.FullName("bess.pb." + name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := dynamicpb.NewMessage(d.(pr.MessageDescriptor))
+		if err := protojson.Unmarshal([]byte(text), m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	p, err := bess.NewPipeline(nil).
+		Module("rt", "Router", msg("RouterArg", `{"mode":"ROUTE_MODE_DESTINATION","max_next_hops":"64","max_domains":"2",
+			"max_ipv4_routes":"16","max_ipv6_routes":"16",
+			"interfaces":[{"egress_gate":0,"mac_addr":"02:00:00:00:00:01","addresses":["192.0.2.1/24","2001:db8::1/64"]}]}`)).
+		Module("out", "Sink", nil).Connect("rt", 0, "out", 0).
+		Entry("rt/next_hops", msg("RouterNextHopIdKey", `{"id":2}`), msg("RouterNextHopValue", `{"egress_gate":0}`)).
+		Entry("rt/routes", msg("RouterRouteKey", `{"ipv4":"0.0.0.0","prefix_length":0,"domain":1}`), msg("RouterRouteValue", `{"next_hop_id":2}`)).
+		Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ApplyPipeline(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+
+	ip(t, "link", "add", "d0", "type", "dummy")
+	ip(t, "link", "set", "d0", "up")
+	ip(t, "addr", "add", "192.0.2.1/24", "dev", "d0")
+	ip(t, "addr", "add", "2001:db8::1/64", "dev", "d0", "nodad")
+	ip(t, "route", "add", "198.51.100.0/24", "via", "192.0.2.5", "dev", "d0")
+	ip(t, "-6", "route", "add", "2001:db8:5::/48", "via", "2001:db8::5", "dev", "d0")
+
+	target, err := router.Discover(ctx, c, "rt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl, err := router.Attach(ctx, c, target, router.Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(ctl, Config{Table: 254, Domain: 1, Interfaces: map[string]uint32{"d0": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- b.Run(run) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error("Run:", err)
+		}
+	}()
+	select {
+	case <-b.Ready():
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("no first sync")
+	}
+
+	// routes reads domain 1 as prefix -> gateway ("static" for the graph's).
+	routes := func() map[string]string {
+		snap, err := c.Pipeline(ctx, bess.WithResources("rt/routes", "rt/neighbors"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		via, out := map[uint64]string{2: "static"}, map[string]string{}
+		var keys, values []proto.Message
+		for _, r := range snap.Pipeline.GetResources() {
+			for _, e := range r.GetEntries() {
+				var k, v proto.Message
+				if r.GetName() == "rt/neighbors" {
+					k, v = msg("RouterNextHopIdKey", `{}`), msg("RouterNeighborBinding", `{}`)
+				} else {
+					k, v = msg("RouterRouteKey", `{}`), msg("RouterRouteValue", `{}`)
+				}
+				if e.GetKey().UnmarshalTo(k) != nil || e.GetValue().UnmarshalTo(v) != nil {
+					t.Fatal("undecodable entry")
+				}
+				if r.GetName() == "rt/neighbors" {
+					f := v.ProtoReflect().Descriptor().Fields()
+					a := v.ProtoReflect().Get(f.ByName("ipv4")).String() + v.ProtoReflect().Get(f.ByName("ipv6")).String()
+					via[k.ProtoReflect().Get(k.ProtoReflect().Descriptor().Fields().ByName("id")).Uint()] = a
+					continue
+				}
+				keys, values = append(keys, k), append(values, v)
+			}
+		}
+		for i, k := range keys {
+			f := k.ProtoReflect().Descriptor().Fields()
+			if k.ProtoReflect().Get(f.ByName("domain")).Uint() != 1 {
+				continue
+			}
+			a := k.ProtoReflect().Get(f.ByName("ipv4")).String() + k.ProtoReflect().Get(f.ByName("ipv6")).String()
+			prefix := netip.PrefixFrom(netip.MustParseAddr(a), int(k.ProtoReflect().Get(f.ByName("prefix_length")).Uint()))
+			id := values[i].ProtoReflect().Get(values[i].ProtoReflect().Descriptor().Fields().ByName("next_hop_id")).Uint()
+			out[prefix.String()] = via[id]
+		}
+		return out
+	}
+	eventually := func(what string, ok func(map[string]string) bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			got := routes()
+			if ok(got) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: router holds %v; bridge %+v", what, got, b.Status())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	eventually("the first dump", func(r map[string]string) bool {
+		return r["198.51.100.0/24"] == "192.0.2.5" && r["2001:db8:5::/48"] == "2001:db8::5" && r["0.0.0.0/0"] == "static"
+	})
+	ip(t, "route", "replace", "198.51.100.0/24", "via", "192.0.2.6", "dev", "d0")
+	eventually("a replaced gateway", func(r map[string]string) bool { return r["198.51.100.0/24"] == "192.0.2.6" })
+	ip(t, "route", "add", "198.51.100.0/24", "via", "192.0.2.7", "dev", "d0", "metric", "10")
+	ip(t, "route", "del", "198.51.100.0/24", "via", "192.0.2.6", "dev", "d0")
+	eventually("the next metric", func(r map[string]string) bool { return r["198.51.100.0/24"] == "192.0.2.7" })
+	ip(t, "-6", "route", "add", "2001:db8:7::/48", "nexthop", "via", "2001:db8::7", "dev", "d0", "nexthop", "via", "2001:db8::8", "dev", "d0")
+	ip(t, "-6", "route", "replace", "2001:db8:5::/48", "via", "2001:db8::9", "dev", "d0")
+	eventually("IPv6 and no ECMP", func(r map[string]string) bool {
+		_, ecmp := r["2001:db8:7::/48"]
+		return r["2001:db8:5::/48"] == "2001:db8::9" && !ecmp
+	})
+	ip(t, "route", "add", "0.0.0.0/0", "via", "192.0.2.3", "dev", "d0")
+	ip(t, "route", "add", "203.0.113.9/32", "dev", "d0")
+	eventually("a collision and an on-link host", func(r map[string]string) bool {
+		return r["0.0.0.0/0"] == "static" && r["203.0.113.9/32"] == "203.0.113.9"
+	})
+	if s := b.Status(); len(s.Router.Collisions) != 1 {
+		t.Fatalf("status %+v", s)
+	}
+	ip(t, "link", "set", "d0", "down") // the kernel drops the link's routes
+	eventually("a downed link", func(r map[string]string) bool { return len(r) == 1 && r["0.0.0.0/0"] == "static" })
+	ip(t, "link", "set", "d0", "up")
+	ip(t, "route", "add", "198.51.100.0/24", "via", "192.0.2.5", "dev", "d0")
+	eventually("a link back up", func(r map[string]string) bool { return r["198.51.100.0/24"] == "192.0.2.5" })
+}

@@ -244,6 +244,7 @@ file is the reasoning.
 | D-224 | Explicit RSS pins Toeplitz and reports the applied settings | accepted (2026-12-24) |
 | D-225 | GetSystem returns one coherent system snapshot | accepted (2026-12-24) |
 | D-226 | Legacy bessctl commands retired; G1.7 closed | accepted (2026-12-24) |
+| D-227 | Go router controller and Linux route bridge in the SDK module | accepted (2026-12-29) |
 
 
 ---
@@ -15786,3 +15787,60 @@ start `bessd` directly or through their service manager. The bessd pidfile and
 surface and the absence of the legacy commands; `MODERNIZATION.md` G1.7 and
 `docs/running-in-containers.md` are the only current-status references that
 claimed otherwise.
+
+## D-227 Go router controller and Linux route bridge in the SDK module
+
+**Status:** accepted (2026-12-29).
+**Code:** `sdk/go/router`, `sdk/go/routebridge`, `sdk/go/cmd/routebridge`.
+
+**Problem.** A consumer that mirrors routes from a routing daemon into a
+Router wrote its own next-hop allocator, neighbor bindings and
+reconciliation. Each copy met the same engine rules alone: an id waits out
+its grace period, an unbind is refused while a route names the id, a
+resolver and a FIB are full before a transaction's erases publish, and a
+transaction has a retire budget. One copy grew its ids without bound and
+started empty after a restart. A plugin router with the same tables needed
+the same code again.
+
+**Decision.**
+- **One controller, mechanism only.** `router.Controller` converges a
+  desired set of `(domain, prefix) → neighbor` routes. It does not select
+  routes, create a pipeline or pause workers. `Replace` takes the whole set;
+  `Update` costs what it changed.
+- **A target is a description.** `router.Target` names a module, a table
+  prefix, the mode, the effective limits and the interfaces with their
+  addresses. `Discover` builds one from a `Router`'s Init argument; a
+  plugin's host supplies one (or an `Adapter`), as JSON for the program.
+  Message types come from the daemon's schema; no plugin code is linked.
+- **Ownership is declared, not stored.** An inclusive id range nobody else
+  uses in any domain, and domains with this controller as their only
+  dynamic writer. Attach refuses a static hop in the range and a route
+  outside the domains that names one. An exact foreign key is withheld and
+  reported, never overwritten.
+- **Two phases per change.** Withdrawals and the unbinds they free go
+  first; then binds, upserts and the unbinds those leave unreferenced. In
+  one transaction an unbind is staged before a bind, so a full resolver can
+  move a gateway; a route that changes gateway never falls back. At most
+  256 operations per transaction; confirmed batches stay confirmed.
+- **Unknown outcomes are resolved, not guessed.** Commits do not resend
+  after an unanswered send. The next call asks for the outcome; a journal
+  miss quarantines the ids the send named, for the controller's life, and
+  rereads the tables. A second id that a late send bound to one neighbor
+  is adopted and released.
+- **Linux stays Linux's.** routebridge mirrors the lowest metric per prefix
+  of one table, withdraws what it cannot express (ECMP, multipath,
+  blackholes, connected subnets, unmapped interfaces), and dumps again on
+  an interrupted dump, dropped notifications or a link change.
+
+**Consequences.** A graph reapply that lists the tables removes dynamic
+routes without changing the pipeline generation; `Resync` (periodic in the
+program) repairs it, and a topology change answers `ErrStaleTarget`. A
+newly bound gateway forwards only once resolved. Groups, availability and
+next-hop mode bindings are not covered.
+
+**Evidence.** `sdk/go/router` tests run against a fake that refuses what the
+engine refuses, with counts at 64 and 1,000 installed routes; the live tests
+(`-tags live`) ran against bessd: gateway churn in three ids, a full
+resolver and a full FIB, a restart, a graph reapply and a graph change, and,
+in a network namespace, rtnetlink replace, metric fallback, IPv6, ECMP,
+collision, on-link host and link down/up.
