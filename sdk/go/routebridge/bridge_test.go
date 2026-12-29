@@ -111,9 +111,18 @@ func testBridge() *Bridge {
 			}
 			return nil
 		},
-		rib: map[netip.Prefix]map[identity]linuxRoute{}, links: map[int]uint32{2: 1, 3: 2},
+		rib: &table{routes: map[netip.Prefix]map[identity]linuxRoute{}}, links: map[int]uint32{2: 1, 3: 2},
 		wanted: map[netip.Prefix]router.Neighbor{},
 	}
+}
+
+func (b *Bridge) must(t *testing.T, evs []event) []router.Change {
+	t.Helper()
+	got, ambiguous := b.changes(evs)
+	if ambiguous {
+		t.Fatalf("ambiguous: %+v", evs)
+	}
+	return got
 }
 
 func want(t *testing.T, got []router.Change, withdraw bool, via string) {
@@ -129,23 +138,23 @@ func TestTheMirrorFollowsTheKernelsChoice(t *testing.T) {
 	b := testBridge()
 	low := spec{prefix: "198.51.100.0/24", gateway: "192.0.2.5", oif: 2, priority: 50}
 	high := spec{prefix: "198.51.100.0/24", gateway: "192.0.2.6", oif: 2, priority: 100}
-	want(t, b.changes(events(t, unix.RTM_NEWROUTE, 0, high)), false, "192.0.2.6")
-	want(t, b.changes(events(t, unix.RTM_NEWROUTE, 0, low)), false, "192.0.2.5")
-	want(t, b.changes(events(t, unix.RTM_DELROUTE, 0, low)), false, "192.0.2.6")
+	want(t, b.must(t, events(t, unix.RTM_NEWROUTE, 0, high)), false, "192.0.2.6")
+	want(t, b.must(t, events(t, unix.RTM_NEWROUTE, 0, low)), false, "192.0.2.5")
+	want(t, b.must(t, events(t, unix.RTM_DELROUTE, 0, low)), false, "192.0.2.6")
 	// Replacing the metric's route drops the old gateway.
 	moved := high
 	moved.gateway = "192.0.2.7"
-	want(t, b.changes(events(t, unix.RTM_NEWROUTE, unix.NLM_F_REPLACE, moved)), false, "192.0.2.7")
-	if len(b.rib[netip.MustParsePrefix("198.51.100.0/24")]) != 1 {
+	want(t, b.must(t, events(t, unix.RTM_NEWROUTE, unix.NLM_F_REPLACE, moved)), false, "192.0.2.7")
+	if len(b.rib.routes[netip.MustParsePrefix("198.51.100.0/24")]) != 1 || b.rib.n != 1 {
 		t.Fatal("a replaced route stayed")
 	}
 	// IPv6 siblings of one metric are ECMP.
 	six := spec{prefix: "2001:db8:5::/48", gateway: "2001:db8::5", oif: 2, priority: 1024}
 	b.check = func(router.Route) error { return nil }
-	want(t, b.changes(events(t, unix.RTM_NEWROUTE, 0, six)), false, "2001:db8::5")
+	want(t, b.must(t, events(t, unix.RTM_NEWROUTE, 0, six)), false, "2001:db8::5")
 	sibling := six
 	sibling.gateway = "2001:db8::6"
-	want(t, b.changes(events(t, unix.RTM_NEWROUTE, 0, sibling)), true, "")
+	want(t, b.must(t, events(t, unix.RTM_NEWROUTE, 0, sibling)), true, "")
 
 	for name, s := range map[string]spec{
 		"multipath":        {prefix: "203.0.113.0/24", oif: 0, multipath: true},
@@ -155,23 +164,113 @@ func TestTheMirrorFollowsTheKernelsChoice(t *testing.T) {
 	} {
 		fresh := testBridge()
 		installed := spec{prefix: "203.0.113.0/24", gateway: "192.0.2.8", oif: 2, priority: 10}
-		want(t, fresh.changes(events(t, unix.RTM_NEWROUTE, 0, installed)), false, "192.0.2.8")
+		want(t, fresh.must(t, events(t, unix.RTM_NEWROUTE, 0, installed)), false, "192.0.2.8")
 		s.priority = 5
-		t.Run(name, func(t *testing.T) { want(t, fresh.changes(events(t, unix.RTM_NEWROUTE, 0, s)), true, "") })
+		t.Run(name, func(t *testing.T) { want(t, fresh.must(t, events(t, unix.RTM_NEWROUTE, 0, s)), true, "") })
 	}
 	// An on-link host route names its destination; another table and a
 	// TOS route are not mirrored; the controller's refusal withdraws.
+	for name, extra := range map[string][]byte{
+		"source-specific": attr(unix.RTA_SRC, netip.MustParseAddr("2001:db8:77::").AsSlice()),
+		"encapsulated":    attr(unix.RTA_ENCAP, make([]byte, 4)),
+	} {
+		fresh := testBridge()
+		fresh.check = func(router.Route) error { return nil }
+		installed := spec{prefix: "2001:db8:5::/48", gateway: "2001:db8::5", oif: 2, priority: 10}
+		want(t, fresh.must(t, events(t, unix.RTM_NEWROUTE, 0, installed)), false, "2001:db8::5")
+		msg := append(rtmsg(spec{prefix: "2001:db8:5::/48", gateway: "2001:db8::6", oif: 2, priority: 5}), extra...)
+		if name == "source-specific" {
+			msg[2] = 48 // rtm_src_len
+		}
+		evs, _, _, err := parse(nlmsg(unix.RTM_NEWROUTE, 0, 0, msg), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(name, func(t *testing.T) { want(t, fresh.must(t, evs), true, "") })
+	}
 	b = testBridge()
-	want(t, b.changes(events(t, unix.RTM_NEWROUTE, 0, spec{prefix: "192.0.2.77/32", oif: 2})), false, "192.0.2.77")
-	if got := b.changes(events(t, unix.RTM_NEWROUTE, 0, spec{prefix: "10.1.0.0/16", gateway: "192.0.2.2", oif: 2, tos: 4})); len(got) != 0 {
+	want(t, b.must(t, events(t, unix.RTM_NEWROUTE, 0, spec{prefix: "192.0.2.77/32", oif: 2})), false, "192.0.2.77")
+	if got := b.must(t, events(t, unix.RTM_NEWROUTE, 0, spec{prefix: "10.1.0.0/16", gateway: "192.0.2.2", oif: 2, tos: 4})); len(got) != 0 {
 		t.Fatalf("mirrored a TOS route: %+v", got)
 	}
 	other := events(t, unix.RTM_NEWROUTE, 0, spec{prefix: "10.2.0.0/16", gateway: "192.0.2.2", oif: 2})
 	other[0].route.Table = 100
-	if got := b.changes(other); len(got) != 0 {
+	if got := b.must(t, other); len(got) != 0 {
 		t.Fatalf("mirrored another table: %+v", got)
 	}
-	if got := b.changes(events(t, unix.RTM_NEWROUTE, 0, spec{prefix: "2001:db8:9::/48", gateway: "2001:db8::9", oif: 3})); len(got) != 0 {
+	if got := b.must(t, events(t, unix.RTM_NEWROUTE, 0, spec{prefix: "2001:db8:9::/48", gateway: "2001:db8::9", oif: 3})); len(got) != 0 {
 		t.Fatalf("sent what the controller refuses: %+v", got)
+	}
+}
+
+// What the mirror cannot place exactly asks for a fresh dump: a replace
+// among two equal-metric aliases (Linux replaces the first), the deletion of
+// a route it does not hold, and a change beside a multipath route.
+func TestAmbiguousChangesAskForADump(t *testing.T) {
+	a := spec{prefix: "198.51.100.0/24", gateway: "192.0.2.5", oif: 2, priority: 50}
+	b2 := a
+	b2.gateway = "192.0.2.6"
+	c := a
+	c.gateway = "192.0.2.7"
+	group := spec{prefix: "2001:db8:5::/48", oif: 0, priority: 1024, multipath: true}
+	sibling := spec{prefix: "2001:db8:5::/48", gateway: "2001:db8::6", oif: 2, priority: 1024}
+	for name, tc := range map[string]struct {
+		seed  []spec
+		typ   uint16
+		flags uint16
+		ev    spec
+	}{
+		"replace among aliases": {[]spec{a, b2}, unix.RTM_NEWROUTE, unix.NLM_F_REPLACE, c},
+		"unknown deletion":      {[]spec{a}, unix.RTM_DELROUTE, 0, b2},
+		"sibling of a group":    {[]spec{group}, unix.RTM_DELROUTE, 0, sibling},
+		"added beside a group":  {[]spec{group}, unix.RTM_NEWROUTE, 0, sibling},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := testBridge()
+			b.must(t, events(t, unix.RTM_NEWROUTE, 0, tc.seed...))
+			if _, ambiguous := b.changes(events(t, tc.typ, tc.flags, tc.ev)); !ambiguous {
+				t.Fatal("placed an ambiguous change")
+			}
+		})
+	}
+	// A deletion of a prefix the mirror never held changes nothing.
+	b := testBridge()
+	if got, ambiguous := b.changes(events(t, unix.RTM_DELROUTE, 0, a)); ambiguous || len(got) != 0 {
+		t.Fatalf("%+v %v", got, ambiguous)
+	}
+}
+
+// One update folds at most MaxBatch notifications, however the kernel packs
+// them into datagrams; the rest wait for the next update.
+func TestMaxBatchIsAHardBound(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fds[0]); _ = unix.Close(fds[1]) }()
+	n := 0
+	send := func(count int) {
+		var data []byte
+		for range count {
+			// No gateway and no interface: held in the table, sent nowhere.
+			m := []byte{unix.AF_INET, 24, 0, 0, 254, 0, 0, unix.RTN_UNICAST, 0, 0, 0, 0}
+			m = append(m, attr(unix.RTA_DST, []byte{10, byte(n >> 8), byte(n), 0})...)
+			data = append(data, nlmsg(unix.RTM_NEWROUTE, 0, 0, m)...)
+			n++
+		}
+		if _, err := unix.Write(fds[1], data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(1800)
+	send(1800)
+	send(MaxBatch - 3600 + 1) // crosses the bound inside one datagram
+	b := testBridge()
+	s := &socket{fd: fds[0], buf: make([]byte, 1<<16)}
+	if dump, err := b.drain(t.Context(), s); dump || err != nil || b.rib.n != MaxBatch || len(b.carry) != 1 {
+		t.Fatalf("first update: %d folded, %d carried, %v %v", b.rib.n, len(b.carry), dump, err)
+	}
+	if dump, err := b.drain(t.Context(), s); dump || err != nil || b.rib.n != MaxBatch+1 || len(b.carry) != 0 {
+		t.Fatalf("second update: %d folded, %d carried, %v %v", b.rib.n, len(b.carry), dump, err)
 	}
 }

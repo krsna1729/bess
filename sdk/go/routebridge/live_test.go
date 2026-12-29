@@ -113,7 +113,8 @@ func TestLiveBridgeMirrorsTheKernel(t *testing.T) {
 	select {
 	case <-b.Ready():
 	case err := <-done:
-		t.Fatal(err)
+		done <- err // the deferred receive reports it
+		t.FailNow()
 	case <-time.After(10 * time.Second):
 		t.Fatal("no first sync")
 	}
@@ -187,6 +188,10 @@ func TestLiveBridgeMirrorsTheKernel(t *testing.T) {
 		_, ecmp := r["2001:db8:7::/48"]
 		return r["2001:db8:5::/48"] == "2001:db8::9" && !ecmp
 	})
+	// Removing one sibling leaves one gateway, whether the kernel reported
+	// the group as one route or by siblings.
+	ip(t, "-6", "route", "del", "2001:db8:7::/48", "via", "2001:db8::8", "dev", "d0")
+	eventually("the last sibling", func(r map[string]string) bool { return r["2001:db8:7::/48"] == "2001:db8::7" })
 	ip(t, "route", "add", "0.0.0.0/0", "via", "192.0.2.3", "dev", "d0")
 	ip(t, "route", "add", "203.0.113.9/32", "dev", "d0")
 	eventually("a collision and an on-link host", func(r map[string]string) bool {

@@ -16,23 +16,29 @@ import (
 // one metric also by gateway and output interface.
 type linuxRoute struct {
 	Prefix    netip.Prefix
-	Gateway   netip.Addr // invalid: none (on-link or multipath)
+	Src       netip.Prefix // IPv6 source-specific routes; invalid: none
+	Gateway   netip.Addr   // invalid: none (on-link or multipath)
 	Table     uint32
 	OIF       int
 	Priority  uint32
 	Type      uint8
 	TOS       uint8
 	Multipath bool
+	Source    bool // matches some sources only (rtm_src_len, RTA_SRC)
+	// Unrepresentable: a gateway of another family (RTA_VIA), an
+	// encapsulation (RTA_ENCAP) or a rewritten destination (RTA_NEWDST).
+	Unrepresentable bool
 }
 
 type identity struct {
 	prefix   netip.Prefix
+	src      netip.Prefix
 	priority uint32
 	gateway  netip.Addr
 	oif      int
 }
 
-func (r linuxRoute) id() identity { return identity{r.Prefix, r.Priority, r.Gateway, r.OIF} }
+func (r linuxRoute) id() identity { return identity{r.Prefix, r.Src, r.Priority, r.Gateway, r.OIF} }
 
 type event struct {
 	delete, replace bool
@@ -102,8 +108,8 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 	if len(b) < rtmsgLen {
 		return linuxRoute{}, false, errors.New("routebridge: short rtmsg")
 	}
-	family, bits := b[0], int(b[1])
-	r := linuxRoute{TOS: b[3], Table: uint32(b[4]), Type: b[7]}
+	family, bits, srcBits := b[0], int(b[1]), int(b[2])
+	r := linuxRoute{TOS: b[3], Table: uint32(b[4]), Type: b[7], Source: srcBits != 0}
 	size := 4
 	switch family {
 	case unix.AF_INET:
@@ -112,10 +118,10 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 	default:
 		return linuxRoute{}, false, nil
 	}
-	if bits > size*8 {
+	if bits > size*8 || srcBits > size*8 {
 		return linuxRoute{}, false, errors.New("routebridge: prefix length out of range")
 	}
-	dst := make([]byte, size)
+	dst, src := make([]byte, size), make([]byte, size)
 	for off := rtmsgLen; off+4 <= len(b); {
 		alen := int(binary.NativeEndian.Uint16(b[off:]))
 		atype := binary.NativeEndian.Uint16(b[off+2:]) & 0x3fff // NLA_TYPE_MASK
@@ -130,6 +136,14 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 				return linuxRoute{}, false, errors.New("routebridge: destination length")
 			}
 			copy(dst, v)
+		case unix.RTA_SRC:
+			if len(v) != size {
+				return linuxRoute{}, false, errors.New("routebridge: source length")
+			}
+			copy(src, v)
+			r.Source = true
+		case unix.RTA_VIA, unix.RTA_ENCAP, unix.RTA_NEWDST:
+			r.Unrepresentable = true
 		case unix.RTA_GATEWAY:
 			if len(v) != size {
 				return linuxRoute{}, false, errors.New("routebridge: gateway length")
@@ -154,6 +168,10 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 	}
 	a, _ := netip.AddrFromSlice(dst)
 	r.Prefix = netip.PrefixFrom(a, bits).Masked()
+	if r.Source {
+		sa, _ := netip.AddrFromSlice(src)
+		r.Src = netip.PrefixFrom(sa, srcBits).Masked()
+	}
 	return r, true, nil
 }
 
