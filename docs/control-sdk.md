@@ -847,8 +847,9 @@ state before deciding.
 ## Shipping the Go SDK (D-145)
 
 `sdk/go` is a module of its own (`github.com/krsna1729/bess/sdk/go`, Go 1.27.2, with
-grpc and protobuf the only direct requirements), so another repository can depend
-on it without this one: its descriptors are committed beside the client
+grpc, protobuf and golang.org/x/sys (routebridge's netlink) the only direct
+requirements), so another repository can depend on it without this one: its
+descriptors are committed beside the client
 (`sdk/go/controlv2`), and nothing in it needs the C++ tree, a codegen step or a
 running bessd.
 
