@@ -15824,11 +15824,17 @@ the same code again.
 - **Two phases per change.** Withdrawals and the unbinds they free go
   first; then binds, upserts and the unbinds those leave unreferenced. The
   daemon checks resolver capacity in staging order and references on the
-  final state, so each transaction of the second phase stands alone: a bind
-  rides with its first upsert, and an unbind with the last upsert that moves
-  a route off its id, staged first. A full resolver moves any number of
-  gateways; a route that changes gateway never falls back. At most 256
-  operations per transaction; confirmed batches stay confirmed.
+  final state, so each transaction of the second phase stands alone and
+  stages unbinds, then binds, then upserts. Every route moving off one id
+  travels with the unbind that releases it, and units that release go
+  first, so a full resolver moves any number of gateways; a gateway with
+  more routes than one transaction needs one spare binding while it moves.
+  Ids are allocated as transactions release them: when the range runs out,
+  the call commits what it planned and continues with the ids its unbinds
+  freed. A route that changes gateway never falls back. At most 256
+  operations per transaction, fewer within a daemon's lower retire budget
+  (half its reported RCU high water); confirmed batches stay confirmed, and
+  a definite refusal rereads the tables before the next write.
 - **Unknown outcomes are resolved, not guessed.** Commits do not resend
   after an unanswered send. The next call asks for the outcome; a journal
   miss quarantines every id the send named (a late upsert through a rebound
@@ -15842,7 +15848,9 @@ the same code again.
   of one table into the one domain its controller owns, and withdraws what
   it cannot express: ECMP, multipath, blackholes, connected subnets,
   unmapped interfaces, source-specific routes, gateways of another family
-  and encapsulations. It dumps again, on a fresh socket, after an
+  and encapsulations; a dead next hop Linux keeps is skipped, as Linux
+  skips it. A dump's answer is told from notifications by its sequence and
+  this socket's port. It dumps again, on a fresh socket, after an
   interrupted dump, dropped notifications, a link change, a failed write
   (Linux may since have freed what it lacked), and a notification it
   cannot place exactly: a replace among equal-metric aliases, a deletion of
