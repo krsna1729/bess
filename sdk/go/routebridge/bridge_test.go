@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -343,5 +344,19 @@ func TestMultipathGroupsKeepTheirOwnIdentity(t *testing.T) {
 	}
 	if _, ok := b.best(netip.MustParsePrefix("198.51.100.0/24")); ok {
 		t.Fatal("a remaining multipath route was ignored")
+	}
+}
+
+// A link message inside a dump is reported, so full() reads the table again:
+// a carrier change can change what earlier answers said.
+func TestALinkChangeInADumpIsReported(t *testing.T) {
+	route := nlmsg(unix.RTM_NEWROUTE, unix.NLM_F_MULTI, 7, rtmsg(spec{prefix: "198.51.100.0/24", gateway: "192.0.2.2", oif: 2}))
+	done := nlmsg(unix.NLMSG_DONE, unix.NLM_F_MULTI, 7, u32(0))
+	for _, typ := range []uint16{unix.RTM_NEWLINK, unix.RTM_DELLINK} {
+		data := slices.Concat(route, nlmsg(typ, 0, 0, make([]byte, unix.SizeofIfInfomsg)), done)
+		evs, linked, ok, err := parse(data, 7)
+		if err != nil || !linked || !ok || len(evs) != 1 {
+			t.Fatalf("type %d: events %+v linked %v done %v: %v", typ, evs, linked, ok, err)
+		}
 	}
 }
