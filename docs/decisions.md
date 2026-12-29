@@ -15830,13 +15830,16 @@ the same code again.
   against the resolver's room (its capacity less the bindings the router
   holds, owned or not): those that release come first, fewest new bindings
   first, and one waits until the room for its new bindings, counting its
-  own release, exists. A gateway with more routes than one transaction
+  own release, exists; when none fits alone, the shortest run that fits
+  together shares one transaction. A gateway with more routes than one transaction
   needs its new bindings spare while it moves. Ids are allocated as units
   are scheduled; what the range cannot serve waits for the next round,
   after the round's unbinds release ids, and a round that releases nothing
   rereads the tables and reports the shortage. Size the range above the
   gateway count: with one spare id, N gateway moves take N rounds. A route
-  that changes gateway never falls back. A transaction holds at most 256
+  that changes gateway never falls back; a withdrawn route's traffic
+  follows the covering route until a new more-specific route of the next
+  phase lands, because withdrawing first is what makes room in a full FIB. A transaction holds at most 256
   operations and the retirements of the daemon's budget (half its reported
   RCU high water; an erase, an unbind or a replaced route each count one);
   confirmed batches stay confirmed, and a definite refusal rereads the
