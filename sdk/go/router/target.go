@@ -140,7 +140,9 @@ func (t Target) validate() error {
 			return fmt.Errorf("router: invalid interface %d", id)
 		}
 		for _, a := range addrs {
-			if !a.IsValid() || a.Addr().Is4In6() || (t.Mode == Destination && t.routeLimit(a.Addr().Is4()) == 0) {
+			// An address of a disabled family is allowed (a plugin may keep
+			// one); Check refuses routes of that family.
+			if !a.IsValid() || a.Addr().Is4In6() || a.Addr().Zone() != "" {
 				return fmt.Errorf("router: invalid interface %d address %s", id, a)
 			}
 		}
