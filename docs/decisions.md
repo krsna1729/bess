@@ -248,6 +248,7 @@ file is the reasoning.
 | D-228 | The route bridge resolves a gateway before it moves routes to it | accepted (2026-12-31) |
 | D-229 | Routing is tested with packets in this repository: the Go live tests, the bridge, and BESS against Linux and FRR on veths | accepted (2026-12-31) |
 | D-230 | A Router solicits a new neighbor at once, then every second, eight times | accepted (2026-12-31) |
+| D-231 | The Go route controller writes multipath routes as immutable, shared next-hop groups | accepted (2027-01-01) |
 
 
 ---
@@ -15932,6 +15933,9 @@ forgotten.
   before. Linux chose that gateway, and the bridge does not overrule it. The
   bridge also settles between a dump's reads and while a dump or a failed write
   backs off, so a table that changes during every dump does not prolong a wait.
+  A new route that waits because a shorter prefix covers it goes on waiting if
+  that prefix is withdrawn. Its packets are dropped until the wait ends; a
+  multipath route could have carried those of its resolved members meanwhile.
   A settle that fails is tried again after 100 ms, backing off to 10 s.
 - **The caller polls; the controller does not block.** A wait inside a write
   would hold up every other route. routebridge uses 2 s, which covers the
@@ -15943,7 +15947,8 @@ forgotten.
   resolved: routes wait for it as for a new one.
 - **No room, no wait.** Old and new gateways are bound together meanwhile.
   When the resolver or the id range cannot hold both, D-227's order applies
-  unchanged.
+  unchanged. In a shortage (D-231) only the routes without room do not
+  wait.
 - **Off by default** in the controller. A target names the action that reports
   its neighbors (`NeighborAction`, `get_neighbors` for a Router); a target
   without one never waits. The UPF appliances have none.
@@ -16042,3 +16047,71 @@ its binding would be found later than before.
 **Evidence.** `router_test` `UnsetNeighborTimingsProbeAtOnceAndEverySecond` and
 `AnUnsetProbeCeilingFollowsALongerInterval`: eight solicitations in the 8 s of
 an unanswered attempt, on the ticks above, and none between.
+
+## D-231 The Go route controller writes multipath routes as immutable, shared next-hop groups
+
+**Status:** accepted (2027-01-01). Supersedes in part D-227, which withdrew
+multipath routes.
+**Code:** `sdk/go/router` (`Route.Paths`, `Ownership.FirstGroup`),
+`sdk/go/routebridge`, `sdk/go/cmd/routebridge`.
+
+**Problem.** Linux and a routing daemon balance a prefix with several equal
+paths. The bridge withdrew it, so BESS sent all of its packets along the covering
+route, or dropped them. The Router has had groups since D-156; nothing that
+mirrors routes wrote them.
+
+**Decision.**
+- **A route names one neighbor or a weighted set.** The set is canonical:
+  repeats added, weights reduced by their common divisor, members ordered by
+  interface and address. A set of one is a plain route.
+- **Groups are immutable and shared by content.** A changed set is another
+  group. Its missing neighbors are bound, the group is written, the routes move,
+  the old group is erased with its last reference, and then the neighbors
+  nothing names are unbound. A transaction stages unbinds, binds, group writes,
+  routes, then group erases: the engine checks references on the final state and
+  resolver room in this order.
+- **Group ids are owned as next-hop ids are**: a range the deployment declares,
+  adopted after a restart, quarantined after an unknown outcome. No range is the
+  default, and then a multipath route is refused by `Check`.
+- **A set waits as one** (D-228): until every member is resolved or its wait is
+  over.
+- **Fixed member order.** Linux lists a returned next hop last, so its flows
+  change sides; here they return to the member they had.
+- **IPv4 multipath notifications are folded.** Linux adds, replaces and deletes
+  such a route whole, each time with every next hop. IPv6 siblings change one by
+  one and still ask for a dump.
+- **A shortage is not a failure.** What finds no group id, next-hop id or
+  resolver room is set aside and reported (`ShortageError`, `Status.Starved`);
+  it is planned again when something it can use is released. While set aside it
+  wants nothing: a binding or group only such routes want is released, and
+  offered to all of them in the same call. Everything else is
+  written, and the bridge goes on reading Linux at full speed. An id in
+  quarantine is not room: an installed route is never withdrawn for one.
+- **Groups outside the range keep their bindings.** A restart with a smaller
+  range, or none, leaves them and what they name, and counts them.
+
+**Rejected.** Editing a group in place: one write instead of one per route, but
+Linux reports each route anyway, and routes that share a set would have to change
+together. One group per route: a table of routes over two paths would need as
+many groups as routes. Writing `next_hop_state` for a neighbor that stops
+answering: health is a producer's (D-184), and Linux does not do it by default.
+
+**Consequences.** `router.Route` is no longer comparable with `==`. A set that
+changes with no spare group id is withdrawn while its group is replaced, and its
+packets follow the covering route; other routes are not affected. Routes with one
+neighbor produce the same transactions as before.
+
+**Evidence.** Unit: `sdk/go/router/group_test.go`, `sdk/go/routebridge/multipath_test.go`;
+one route joining or leaving a set costs one transaction of four operations and
+plans one key, beside 60 routes in 20 groups and beside 3,000 in 1,000. Before and
+after the change, 400 random sequences without groups and with room gave the same
+13,325 requests. While group ids, next-hop ids or the resolver run short, a
+plain route's gateway change takes at most 3.8 ms (`TestLiveAShortageDelaysNothing`);
+it took up to 10 s, also before groups. `TestACallLeavesNothingToDo` checks at
+random points of random sequences that a readback has nothing to write, but for
+the route D-228 leaves waiting when its covering prefix goes. Live:
+`TestLiveFoldingFollowsLinux` compares the folded table with a fresh dump after
+each of 1,500 changes. Packets: `live_routing_frr`
+spreads 64 destinations of each family over two BGP peers, withdraws one path and
+restores it with no packet lost, and finds every destination on its first path
+again.

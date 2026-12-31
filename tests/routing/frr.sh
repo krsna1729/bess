@@ -14,8 +14,9 @@
 #   - FRR on the router crashes and restarts, keeping its routes (zebra -K)
 #     until BGP is back and zebra has dropped what BGP did not confirm: no flow
 #     moves, no packet is lost;
-#   - two equal paths: Linux balances. The bridge withholds the prefix, so from
-#     BESS its packets take the covering route, which only host c announces.
+#   - two equal paths: both spread 64 destinations over them, each flow stays on
+#     one, and one path is withdrawn and returns with no packet lost. From BESS
+#     each flow then has its first path again; Linux may swap them.
 #
 # FRR is not fetched here: `tests/routing/frr-tree.sh fetch` does that once, with
 # docker or podman. Without it the test is skipped, or fails with
@@ -105,7 +106,7 @@ arm() { # arm <name>: the same packets and BGP events, whoever forwards
   python3 veth.py matrix "$HOSTS" "$WORK/$1.json"
   python3 bgp.py events "$HOSTS" "$WORK"
   python3 bgp.py restart "$HOSTS" "$WORK"
-  python3 bgp.py equal "$HOSTS" "$1"
+  python3 bgp.py equal "$HOSTS" "$WORK" "$1"
   ping_router "$1"
 }
 

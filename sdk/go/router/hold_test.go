@@ -47,7 +47,7 @@ func expect(t *testing.T, f *fakeRouter, res Result, err error, waiting int, rou
 // A moved route keeps its gateway until the new one answers, while the rest
 // of the same update is written; then it moves and the old one is released.
 func TestAMovedRouteWaitsForItsGateway(t *testing.T) {
-	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+	f, ctl := holding(t, 16, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	ctx := t.Context()
 	const a, b, c = "198.51.100.0/24", "203.0.113.0/24", "192.0.2.128/25"
 	// Nothing carries these packets yet: waiting would gain nothing.
@@ -84,7 +84,7 @@ func TestAMovedRouteWaitsForItsGateway(t *testing.T) {
 
 // A new route waits when a shorter prefix carries its packets.
 func TestACoveredRouteWaits(t *testing.T) {
-	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+	f, ctl := holding(t, 16, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	f.seed([]uint32{1}, nil, map[string]uint32{"1:0.0.0.0/0": 1})
 	ctx := t.Context()
 	if _, err := ctl.Resync(ctx); err != nil {
@@ -97,7 +97,7 @@ func TestACoveredRouteWaits(t *testing.T) {
 	res, err = ctl.Settle(ctx)
 	expect(t, f, res, err, 0, map[string]Neighbor{narrow: gw(1)})
 
-	f, ctl = holding(t, 16, Ownership{10, 30, []uint32{1}})
+	f, ctl = holding(t, 16, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	if res, err = ctl.Update(ctx, Change{Route: v4(1, wide, gw(1))}); err != nil || res.Waiting != 0 {
 		t.Fatal(res, err)
 	}
@@ -120,7 +120,7 @@ func TestAWaitEnds(t *testing.T) {
 		"no answer":   func(f *fakeRouter, _ *Controller) { f.deaf = true },
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+			f, ctl := holding(t, 16, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 			if _, err := ctl.Update(t.Context(), Change{Route: v4(1, p, gw(1))}); err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +131,7 @@ func TestAWaitEnds(t *testing.T) {
 			expect(t, f, res, err, 0, map[string]Neighbor{p: gw(2)})
 		})
 	}
-	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+	f, ctl := holding(t, 16, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	for i := range 3 { // the second and third change the held route's mind
 		if _, err := ctl.Update(t.Context(), Change{Route: v4(1, p, gw(1+i))}); err != nil {
 			t.Fatal(err)
@@ -151,8 +151,12 @@ func TestAWaitEnds(t *testing.T) {
 func TestAFullResolverOrRangeDoesNotWait(t *testing.T) {
 	const p = "198.51.100.0/24"
 	for name, make := range map[string]func() (*fakeRouter, *Controller){
-		"resolver": func() (*fakeRouter, *Controller) { return holding(t, 1, Ownership{10, 30, []uint32{1}}) },
-		"range":    func() (*fakeRouter, *Controller) { return holding(t, 16, Ownership{10, 10, []uint32{1}}) },
+		"resolver": func() (*fakeRouter, *Controller) {
+			return holding(t, 1, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
+		},
+		"range": func() (*fakeRouter, *Controller) {
+			return holding(t, 16, Ownership{FirstID: 10, LastID: 10, Domains: []uint32{1}})
+		},
 	} {
 		f, ctl := make()
 		if _, err := ctl.Update(t.Context(), Change{Route: v4(1, p, gw(1))}); err != nil {
@@ -166,7 +170,7 @@ func TestAFullResolverOrRangeDoesNotWait(t *testing.T) {
 // A lost answer to the bind neither loses the route nor its wait.
 func TestAnUncertainBindStillWaits(t *testing.T) {
 	const p = "198.51.100.0/24"
-	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+	f, ctl := holding(t, 16, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, p, gw(1))}); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +192,7 @@ func TestAnUncertainBindStillWaits(t *testing.T) {
 // An update beside held routes plans its own keys, not theirs.
 func TestAnUpdateDoesNotReplanHeldRoutes(t *testing.T) {
 	f, c := newFake(t, 64, 16, 1000, 8)
-	ctl := attach(t, f, c, Ownership{10, 30, []uint32{1}})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	ctl.HoldUnresolved(time.Hour)
 	routes := func(n Neighbor) (out []Route) {
 		for i := range 500 {
@@ -221,7 +225,8 @@ func TestAnUpdateDoesNotReplanHeldRoutes(t *testing.T) {
 // A new gateway that needs the room held routes take ends their wait.
 func TestHeldRoutesGiveUpTheirRoom(t *testing.T) {
 	const a, b = "198.51.100.0/24", "203.0.113.0/24"
-	for name, own := range map[string]Ownership{"resolver": {10, 30, []uint32{1}}, "range": {10, 11, []uint32{1}}} {
+	for name, own := range map[string]Ownership{
+		"resolver": {FirstID: 10, LastID: 30, Domains: []uint32{1}}, "range": {FirstID: 10, LastID: 11, Domains: []uint32{1}}} {
 		neighbors := uint32(16)
 		if name == "resolver" {
 			neighbors = 2
@@ -242,7 +247,7 @@ func TestAnAdoptedBindingIsAsked(t *testing.T) {
 	const p = "198.51.100.0/24"
 	f, c := newFake(t, 64, 16, 16, 8)
 	f.seed(nil, map[uint32]string{11: "192.0.2.11", 12: "192.0.2.12"}, map[string]uint32{"1:" + p: 11})
-	ctl := attach(t, f, c, Ownership{10, 30, []uint32{1}})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	ctl.HoldUnresolved(time.Hour)
 	res, err := ctl.Replace(t.Context(), []Route{v4(1, p, gw(2))})
 	expect(t, f, res, err, 1, map[string]Neighbor{p: gw(1)})
@@ -269,7 +274,7 @@ func TestHoldingConverges(t *testing.T) {
 		if roomy {
 			neighbors, last = 32, 60
 		}
-		f, ctl := holding(t, neighbors, Ownership{10, last, []uint32{1}})
+		f, ctl := holding(t, neighbors, Ownership{FirstID: 10, LastID: last, Domains: []uint32{1}})
 		want := map[string]Neighbor{}
 		for range 60 {
 			before := map[string]netip.Addr{}
@@ -346,7 +351,7 @@ func TestHoldingConverges(t *testing.T) {
 // A held route withdrawn while an earlier write's outcome is unknown is
 // forgotten, not settled later.
 func TestAWithdrawalDuringAnOutageEndsTheWait(t *testing.T) {
-	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+	f, ctl := holding(t, 16, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	ctx := t.Context()
 	const wide, narrow, other = "10.0.0.0/8", "10.1.0.0/16", "192.168.0.0/16"
 	if _, err := ctl.Update(ctx, Change{Route: v4(1, wide, gw(1))}); err != nil {
@@ -378,7 +383,7 @@ func TestAWithdrawalDuringAnOutageEndsTheWait(t *testing.T) {
 // Settle finishes what a failed one released.
 func TestSettleFinishesAFailedSettle(t *testing.T) {
 	const p = "198.51.100.0/24"
-	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+	f, ctl := holding(t, 16, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, p, gw(1))}); err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +402,7 @@ func TestSettleFinishesAFailedSettle(t *testing.T) {
 // A gateway bound when there was no room to wait is still not resolved.
 func TestAGatewayBoundWithoutRoomIsAsked(t *testing.T) {
 	const a, b, c = "198.51.100.0/24", "203.0.113.0/24", "192.168.0.0/16"
-	f, ctl := holding(t, 3, Ownership{10, 30, []uint32{1}})
+	f, ctl := holding(t, 3, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, a, gw(1))}); err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +417,7 @@ func TestAGatewayBoundWithoutRoomIsAsked(t *testing.T) {
 // A flush that finds a binding gone rereads before it writes to it.
 func TestALostBindingIsRereadBeforeTheWrite(t *testing.T) {
 	const a, b = "198.51.100.0/24", "203.0.113.0/24"
-	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+	f, ctl := holding(t, 16, Ownership{FirstID: 10, LastID: 30, Domains: []uint32{1}})
 	if _, err := ctl.Replace(t.Context(), []Route{v4(1, a, gw(1)), v4(1, b, gw(1))}); err != nil {
 		t.Fatal(err)
 	}

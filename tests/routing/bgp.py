@@ -5,7 +5,7 @@
   bgp.py events <hosts> <work>     paths and prefixes announced and withdrawn; a
                                          peer crashes and returns
   bgp.py restart <hosts> <work>    the router's FRR crashes and restarts
-  bgp.py equal <hosts> <arm>       a prefix both peers announce alike
+  bgp.py equal <hosts> <work> <arm>   a prefix both peers announce alike; b withdraws it and returns
 
 <work> holds the FRR instances r, b and c. Packets and hosts are
 veth.py's.
@@ -86,19 +86,41 @@ def kernel_routes():
     return out
 
 
-def equal(pids, arm):
-    routes, hosts = kernel_routes(), veth.Hosts(pids)
-    good = True
-    for v, (prefix, base) in EQUAL.items():
+def spread(pids):
+    """destination -> the host each of its 4 packets reached, for 64 destinations of each family."""
+    hosts, out = veth.Hosts(pids), {}
+    for v, (_, base) in EQUAL.items():
         for i in range(1, 65):
-            hosts.send((veth.ip4 if v == 4 else veth.ip6)(i, f'{base}{i}'))
-        got = [h for _, h, f in hosts.receive(0.5) if not veth.icmp_error(f)]
-        # Linux spreads the destinations; the covering route goes to c.
-        ok = {*got} == {'b', 'c'} if arm == 'linux' else {*got} == {'c'}
-        good &= veth.verdict(ok and len(got) == 64 and len(routes.get(prefix, [])) == 2,
-                             f'{prefix} via {routes.get(prefix)}: of 64 destinations {got.count("b")} reached b, '
-                             f'{got.count("c")} c')
+            for _ in range(4):
+                hosts.send((veth.ip4 if v == 4 else veth.ip6)(i, f'{base}{i}'))
+        for i, h, f in hosts.receive(0.5):
+            if not veth.icmp_error(f):
+                out.setdefault((v, f'{base}{i}'), []).append(h)
+    return out
+
+
+def equal(pids, work, arm):
+    """Two equal paths: flows spread over both, each stays on one, and b's go to c while b withdraws it.
+
+    Linux lists the returned path second, so its flows may change sides then; BESS's return to theirs."""
+    before, good = kernel_routes(), True
+    first = spread(pids)
+    for v, (prefix, _) in EQUAL.items():
+        got = [''.join(h) for (f, _), h in first.items() if f == v]
+        b, c = got.count('bbbb'), got.count('cccc')
+        good &= veth.verdict(b + c == 64 and min(b, c) >= 16 and len(before.get(prefix, [])) == 2,
+                             f'{prefix} via {before.get(prefix)}: of 64 destinations {b} stay on b, {c} on c')
     if not good:
+        sys.exit(1)
+    f = [(v, next(d for (w, d), h in first.items() if w == v and h[0] == host), want)
+         for v in EQUAL for host, want in ((('b', ('bcb', 'bc')), ('c', ('c', 'cb'))) if arm == 'linux' else
+                                           (('b', ('bcb',)), ('c', ('c',))))]
+    gone, back = ({v: f'{no}network {EQUAL[v][0]} route-map P0' for v in EQUAL} for no in ('no ', ''))
+    veth.judge(f, *veth.stream(pids, [x[:2] for x in f],
+                               [(0.5, [announce(work, 'b', gone)]), (2, [announce(work, 'b', back)])], 3.5, fast=1,
+                               until=lambda: kernel_routes() == before))
+    same = arm == 'linux' or veth.verdict(spread(pids) == first, 'both paths back: every destination has its first host')
+    if not same:
         sys.exit(1)
 
 

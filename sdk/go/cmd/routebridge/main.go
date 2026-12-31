@@ -56,6 +56,8 @@ func main() {
 		target  = flag.String("target", "", "file with a host-supplied router target (JSON); instead of -router")
 		first   = flag.Uint("first-id", 0, "first next-hop id this bridge owns across the whole router")
 		last    = flag.Uint("last-id", 0, "last owned next-hop id, inclusive")
+		group1  = flag.Uint("first-group", 0, "first next-hop group id this bridge owns across the whole router, for multipath routes (0: none, and a multipath route is withdrawn)")
+		groupN  = flag.Uint("last-group", 0, "last owned group id, inclusive: at most the router's max_groups; own one more than the distinct sets of next hops")
 		domain  = flag.Uint("domain", 0, "route domain this bridge is the only dynamic writer of")
 		table   = flag.Uint("table", 254, "Linux routing table to mirror")
 		resync  = flag.Duration("resync", 30*time.Second, "interval of router readback that repairs drift (0: none)")
@@ -76,6 +78,9 @@ func main() {
 	if *first == 0 || *first > *last || *last > 1<<32-1 || *domain > 1<<32-1 || *table == 0 || *table > 1<<32-1 {
 		fail(errors.New("invalid -first-id/-last-id, -domain or -table"))
 	}
+	if (*group1 == 0) != (*groupN == 0) || *group1 > *groupN || *groupN > 1<<32-1 {
+		fail(errors.New("invalid -first-group/-last-group"))
+	}
 	opts, err := dialOptions(*tlsCA, *tlsCert, *tlsKey)
 	if err != nil {
 		fail(err)
@@ -92,7 +97,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	own := router.Ownership{FirstID: uint32(*first), LastID: uint32(*last), Domains: []uint32{uint32(*domain)}}
+	own := router.Ownership{FirstID: uint32(*first), LastID: uint32(*last), Domains: []uint32{uint32(*domain)},
+		FirstGroup: uint32(*group1), LastGroup: uint32(*groupN)}
 	cfg := routebridge.Config{Table: uint32(*table), Domain: uint32(*domain), Interfaces: ifaces, Resync: *resync}
 	for {
 		err := run(ctx, client, *module, *target, own, cfg)

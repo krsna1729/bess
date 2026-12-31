@@ -65,7 +65,7 @@ bess_start() { # BESS takes over from the kernel
   bessd_start
   python3 veth.py graph "$WORK/graph.json"
   bessd_apply "$WORK/graph.json"
-  "$WORK/routebridge" -bess "$SERVER" -router rt -first-id 1 -last-id 32 \
+  "$WORK/routebridge" -bess "$SERVER" -router rt -first-id 1 -last-id 32 -first-group 1 -last-group 8 \
     -iface ra=1 -iface rb=2 -iface rc=3 -resync 1s >"$WORK/bridge.log" 2>&1 &
   BRIDGE_PID=$!
 }

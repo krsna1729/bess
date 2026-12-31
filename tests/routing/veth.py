@@ -59,6 +59,7 @@ def graph(out):
             {'name': 'other', 'mclass': 'Sink'},
             {'name': 'rt', 'mclass': 'Router', 'arg': {
                 'mode': 'ROUTE_MODE_DESTINATION', 'max_ipv4_routes': 64, 'max_ipv6_routes': 64,
+                'max_groups': 8,
                 # Late enough that a bridge which moves a route before its
                 # gateway resolved loses packets every time.
                 'neighbor_first_probe_ms': 300,
@@ -429,12 +430,13 @@ def verdict(ok, text):
 
 def judge(flows, seen, begun):
     """Each (version, address, hosts) flow: every packet arrived once, no ICMP
-    error came back, and it visited these hosts in order."""
+    error came back, and it visited these hosts in order (a tuple: one of these)."""
     good = True
     for (_, dst, want), s in zip(flows, seen):
         lost, extra = sum(not g for _, g in s), sum(len(g) > 1 for _, g in s)
         errors = sum(any(e for _, e in g) for _, g in s)
-        good &= verdict(not lost and not extra and not errors and path(s) == want,
+        wants = want if isinstance(want, tuple) else (want,)
+        good &= verdict(not lost and not extra and not errors and path(s) in wants,
                         f'{dst}: {len(s)} packets, {lost} lost, {extra} repeated, {errors} ICMP errors, '
                         f'hosts {path(s)} (want {want})')
         for t in (t for t, g in s if not g):

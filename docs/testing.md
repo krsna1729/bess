@@ -153,8 +153,9 @@ debugoptimized peaks are 111.1 MiB (`l2_fdb_test`), 111.3 MiB
 are removed below; these builds have not been recalibrated in -O1/release.
 The maintenance-loop retirement test now starts EAL too. Its local `-O1`,
 `x86-64-v3` peak was 130.1 MiB; release has not been recalibrated.
-The `live_routing_*` tests build the Go bridge; their peaks (2026-12-31, `-O1`)
-are with an empty Go build cache.
+The `live_routing_*` tests build the Go bridge; their peaks (2027-01-01, `-O1`)
+are with an empty Go build cache. `live_routing_sdk`'s is bessd's: its controller
+tests add three Routers, with their tables, to one daemon.
 The example projects' tests (`examples/*/meson.build`) declare theirs in
 their own `test()`.
 
@@ -174,7 +175,7 @@ their own `test()`.
 | `flow_bench` | 696 | - | 551.1 |
 | `route_bench` | 656 | - | 518.9 |
 | `classifier_cuckoo_scale_bench` | 648 | - | 516.0 |
-| `live_routing_sdk` | 632 | 503.6 | - |
+| `live_routing_sdk` | 944 | 749.7 | - |
 | `modules_exact_match_transaction_bench` | 600 | - | 475.1 |
 | `utils_memory_backing_bench` | 552 | - | 444.8 |
 | `live_strict_budget` | 528 | 420.0 | 422.4 |
@@ -182,13 +183,13 @@ their own `test()`.
 | `fib_bench` | 512 | - | 404.4 |
 | `modules_exact_match_update_bench` | 512 | - | 406.7 |
 | `object_table_bench` | 488 | - | 394.8 |
-| `live_routing_frr` | 456 | 364.8 | - |
+| `live_routing_frr` | 464 | 365.5 | - |
 | `modules_router_test` | 440 | 344.6 | 345.9 |
 | `live_routing_bridge` | 440 | 349.7 | - |
 | `live_bessctl` | 408 | 296.3 | 307.6 |
 | `route_router_transaction_test` | 408 | 322.8 | 323.0 |
 | `utils_dpdk_memory_test` | 600 | 314.3 | 314.5 |
-| `live_routing_veth` | 400 | 315.3 | - |
+| `live_routing_veth` | 432 | 339.7 | - |
 | `meter_bench` | 368 | - | 292.6 |
 | `bessctl_manifest_test` | 352 | 275.2 | 275.3 |
 | `control_api_v2_test` | 344 | 271.2 | 272.8 |

@@ -29,16 +29,21 @@ func descriptor(files *protoregistry.Files, name pr.FullName) (pr.MessageDescrip
 	return md, nil
 }
 
-// The three tables this package reads and writes, and their schema. Message
+// The tables this package reads and writes, and their schema. Message
 // types come from the daemon's schema, so no plugin's generated code is
 // linked in; the field numbers below are checked against it once.
 type codec struct {
 	hops, neighbors, routes bess.Resource
 	id, binding, key, value pr.MessageDescriptor
 	empty, statuses         pr.MessageDescriptor // the neighbor action's messages; nil without one
+
+	groups         bess.Resource // no name: the router has no such table
+	groupID, group pr.MessageDescriptor
 }
 
-func loadCodec(ctx context.Context, client *bess.Client, t Target) (*codec, error) {
+// loadCodec resolves the tables. A router without one of groups is an error
+// only to a caller that owns some.
+func loadCodec(ctx context.Context, client *bess.Client, t Target, groups bool) (*codec, error) {
 	resources, err := client.Resources(ctx, true)
 	if err != nil {
 		return nil, err
@@ -55,14 +60,23 @@ func loadCodec(ctx context.Context, client *bess.Client, t Target) (*codec, erro
 		return nil, err
 	}
 	var c codec
-	for _, s := range []struct {
+	type table struct {
 		dst               *bess.Resource
 		table, key, value string
-	}{
+	}
+	tables := []table{
 		{&c.hops, "next_hops", "bess.pb.RouterNextHopIdKey", "bess.pb.RouterNextHopValue"},
 		{&c.neighbors, "neighbors", "bess.pb.RouterNextHopIdKey", "bess.pb.RouterNeighborBinding"},
 		{&c.routes, "routes", "bess.pb.RouterRouteKey", "bess.pb.RouterRouteValue"},
-	} {
+	}
+	const groupKey, groupValue = "bess.pb.RouterGroupIdKey", "bess.pb.RouterGroupValue"
+	if r, ok := resources[t.name("groups")]; ok && r.KeyType == groupKey && r.ValueType == groupValue {
+		groups = true
+	}
+	if groups {
+		tables = append(tables, table{&c.groups, "groups", groupKey, groupValue})
+	}
+	for _, s := range tables {
 		name := t.name(s.table)
 		r, ok := resources[name]
 		if !ok || r.KeyType != s.key || r.ValueType != s.value ||
@@ -74,16 +88,22 @@ func loadCodec(ctx context.Context, client *bess.Client, t Target) (*codec, erro
 		}
 		*s.dst = r
 	}
-	for _, s := range []struct {
+	type message struct {
 		dst    *pr.MessageDescriptor
 		typ    string
 		fields []pr.Name
-	}{
+	}
+	messages := []message{
 		{&c.id, c.hops.KeyType, []pr.Name{"id"}},
 		{&c.binding, c.neighbors.ValueType, []pr.Name{"interface_id", "ipv4", "ipv6"}},
 		{&c.key, c.routes.KeyType, []pr.Name{"ipv4", "prefix_length", "domain", "ipv6"}},
 		{&c.value, c.routes.ValueType, []pr.Name{"next_hop_id", "group_id"}},
-	} {
+	}
+	if groups {
+		messages = append(messages, message{&c.groupID, c.groups.KeyType, []pr.Name{"id"}},
+			message{&c.group, c.groups.ValueType, []pr.Name{"member_ids", "standby_member_ids"}})
+	}
+	for _, s := range messages {
 		md, derr := descriptor(files, pr.FullName(s.typ))
 		if derr != nil {
 			return nil, derr
@@ -94,7 +114,7 @@ func loadCodec(ctx context.Context, client *bess.Client, t Target) (*codec, erro
 			if name == "ipv4" || name == "ipv6" {
 				kind = pr.StringKind
 			}
-			if f == nil || f.Name() != name || f.Kind() != kind || f.IsList() {
+			if f == nil || f.Name() != name || f.Kind() != kind || f.IsList() != (s.dst == &c.group) {
 				return nil, fmt.Errorf("router: incompatible %s.%s", s.typ, name)
 			}
 		}
@@ -160,6 +180,15 @@ func getUint(m *dynamicpb.Message, n pr.FieldNumber) uint32 {
 	return uint32(m.Get(m.Descriptor().Fields().ByNumber(n)).Uint())
 }
 
+func getUints(m *dynamicpb.Message, n pr.FieldNumber) []uint32 {
+	list := m.Get(m.Descriptor().Fields().ByNumber(n)).List()
+	out := make([]uint32, list.Len())
+	for i := range out {
+		out[i] = uint32(list.Get(i).Uint())
+	}
+	return out
+}
+
 func setUint(m *dynamicpb.Message, n pr.FieldNumber, v uint32) {
 	m.Set(m.Descriptor().Fields().ByNumber(n), pr.ValueOfUint32(v))
 }
@@ -194,9 +223,9 @@ func (c *codec) routeKey(k key) *dynamicpb.Message {
 	return m
 }
 
-func (c *codec) hopID(id uint32) *dynamicpb.Message {
-	m := dynamicpb.NewMessage(c.id)
-	setUint(m, 1, id)
+func idKey(md pr.MessageDescriptor, id ref) *dynamicpb.Message {
+	m := dynamicpb.NewMessage(md)
+	setUint(m, 1, id.id())
 	return m
 }
 
@@ -206,14 +235,30 @@ func (c *codec) append(tx *bess.Transaction, o op) error {
 		return tx.Erase(c.routes, c.routeKey(o.k))
 	case opUpsert:
 		v := dynamicpb.NewMessage(c.value)
-		setUint(v, 1, o.id)
+		field := pr.FieldNumber(1)
+		if o.id.group() {
+			field = 2
+		}
+		setUint(v, field, o.id.id())
 		return tx.Upsert(c.routes, c.routeKey(o.k), v)
+	case opGroup:
+		// A member repeated is a weight.
+		v := dynamicpb.NewMessage(c.group)
+		list := v.Mutable(c.group.Fields().ByNumber(1)).List()
+		for i, m := range o.s.members {
+			for range m.Weight {
+				list.Append(pr.ValueOfUint32(o.hops[i].id()))
+			}
+		}
+		return tx.Upsert(c.groups, idKey(c.groupID, o.id), v)
+	case opUngroup:
+		return tx.Erase(c.groups, idKey(c.groupID, o.id))
 	case opBind:
 		v := dynamicpb.NewMessage(c.binding)
 		setUint(v, 1, o.n.Interface)
 		setAddr(v, 2, 3, o.n.Address)
-		return tx.Upsert(c.neighbors, c.hopID(o.id), v)
+		return tx.Upsert(c.neighbors, idKey(c.id, o.id), v)
 	default:
-		return tx.Erase(c.neighbors, c.hopID(o.id))
+		return tx.Erase(c.neighbors, idKey(c.id, o.id))
 	}
 }
