@@ -166,6 +166,23 @@ if pkg_config_paths.length() > 0
   pkg_config_env.set('PKG_CONFIG_PATH', ':'.join(pkg_config_paths))
 endif
 
+# The pin (deps/dpdk.json) and no other DPDK: another version's headers may
+# still compile most of the tree, or all of it with other behavior. Asked of
+# pkg-config, as the flags below are: Meson keeps a dependency's version from
+# the first configure. DPDK's version is <year>.<month>.<minor>; a first
+# release's pin has no minor.
+dpdk_pin = fs.read('deps/dpdk.json').split('"version": "')[1].split('"')[0]
+dpdk_version = run_command(
+  pkg_config, '--modversion', 'libdpdk',
+  env: pkg_config_env,
+  check: true,
+).stdout().strip()
+if dpdk_version != dpdk_pin and dpdk_version != dpdk_pin + '.0'
+  error(('libdpdk is @0@, but deps/dpdk.json pins @1@: run ' +
+         'tools/bootstrap_dpdk.py and set pkg_config_path to the path it ' +
+         'prints.').format(dpdk_version, dpdk_pin))
+endif
+
 dpdk_compile_args = []
 # The same flags for bess-dev.pc, with an option and its operand joined
 # (-includerte_config.h): pkg.generate drops a repeated '-include' token.

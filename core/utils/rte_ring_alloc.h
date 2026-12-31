@@ -17,7 +17,7 @@
 #include <cstdlib>
 #include <string>
 
-// DPDK 25.11's rte_ring_elem.h lacks its own `extern "C"` (rte_ring.h
+// DPDK's rte_ring_elem.h lacks its own `extern "C"` (rte_ring.h
 // includes it before opening its block), so rte_ring_get_memsize_elem is
 // declared there with C++ linkage and does not link; this declares the C
 // function under another name (as handoff.cc does).

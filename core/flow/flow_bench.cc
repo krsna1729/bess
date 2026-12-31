@@ -33,9 +33,6 @@
 // Table sizes are bounded by this machine's RAM; see docs/flow-state.md for
 // the sizes run and the ones that were not.
 
-// rte_hash_rcu_qsbr_add is experimental in DPDK 25.11.
-#define ALLOW_EXPERIMENTAL_API 1
-
 #include <benchmark/benchmark.h>
 
 #include <pthread.h>

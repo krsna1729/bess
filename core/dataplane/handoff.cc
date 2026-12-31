@@ -9,7 +9,7 @@
 
 #include "utils/dpdk_memory.h"
 
-// DPDK 25.11's rte_ring_elem.h has no `extern "C"` of its own (rte_ring.h
+// DPDK's rte_ring_elem.h has no `extern "C"` of its own (rte_ring.h
 // includes it before opening its block), so the declaration seen from C++
 // names a C++-mangled function that the library does not define. The same C
 // function under another name:

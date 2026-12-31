@@ -117,7 +117,7 @@ class SpinGuard {
 // n) returning how many moved, and kItemBytes. Items are kItemBytes each; the
 // first 8 bytes are a pointer, the rest a context.
 
-// DPDK 25.11's rte_ring_elem.h lacks its own `extern "C"` (rte_ring.h includes
+// DPDK's rte_ring_elem.h lacks its own `extern "C"` (rte_ring.h includes
 // it before opening its block), so rte_ring_get_memsize_elem is declared with
 // C++ linkage and does not link. This declares the same C function under
 // another name.

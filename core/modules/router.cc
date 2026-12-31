@@ -32,7 +32,7 @@
 namespace dataplane = bess::dataplane;
 namespace route = bess::route;
 
-// DPDK 25.11's rte_ring_elem.h has no `extern "C"` of its own (rte_ring.h
+// DPDK's rte_ring_elem.h has no `extern "C"` of its own (rte_ring.h
 // includes it before opening its block), so its out-of-line functions name
 // C++-mangled symbols the library does not define; as handoff.cc and
 // packet_store.cc do, this reaches the C function under another name. The

@@ -218,7 +218,7 @@ struct HandoffPlacement {
 namespace detail {
 
 // The size of an `rte_ring` for `count` (a power of two) elements of `esize`
-// bytes, or negative. DPDK 25.11's rte_ring_elem.h lacks its own `extern "C"`,
+// bytes, or negative. DPDK's rte_ring_elem.h lacks its own `extern "C"`,
 // so rte_ring_get_memsize_elem has C++ linkage there and cannot be linked from
 // a header; handoff.cc reaches the C function.
 ssize_t RingMemsize(unsigned esize, unsigned count) noexcept;

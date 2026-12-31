@@ -43,7 +43,6 @@
 // Bytes per timer are reported as `bytes_per_timer` (engine memory only) and
 // `owner_bytes` (what the owner keeps per timer: the engine handle).
 
-// rte_timer is stable in DPDK 25.11; rte_hash is not used here.
 #include <benchmark/benchmark.h>
 
 #include <rte_cycles.h>
