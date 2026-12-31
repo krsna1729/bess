@@ -46,8 +46,8 @@ const MaxPending = 1 << 16
 const MaxBatch = 4096
 
 // ResolveWait is the longest a route keeps its old path while the router
-// resolves its new gateway: the router's default first solicitation (after a
-// second) and its answer fit.
+// resolves its new gateway: by default the router solicits it at once and
+// again after a second, and an answer to either fits.
 const ResolveWait = 2 * time.Second
 
 // settlePoll is the interval at which held routes are tried.

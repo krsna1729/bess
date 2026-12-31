@@ -112,23 +112,21 @@ class NeighborResolver {
   struct Timing {
     // Delay from Bind to the first solicitation. Zero solicits on the next
     // Poll.
-    uint64_t first_probe = 1000;
+    uint64_t first_probe = 0;
     // Retry backoff: probe_interval, 2*probe_interval, ... capped at
     // max_probe_interval.
     uint64_t probe_interval = 1000;
-    uint64_t max_probe_interval = 8000;
+    uint64_t max_probe_interval = 1000;
     // Solicitations per resolution attempt (1..). The attempt fails after the
     // last one, when its retry timer fires.
-    uint32_t max_probes = 3;
+    uint32_t max_probes = 8;
     // How long a resolved neighbor goes unconfirmed before it is solicited
     // again. It keeps forwarding on its MAC while that attempt runs and fails
     // only when the attempt does (max_probes without a reply). Zero disables
     // aging: a resolved neighbor stays resolved until a reply changes it or it
     // is unbound.
     uint64_t reachable_lifetime = 30000;
-    // How long an unreachable neighbor waits before another attempt; the
-    // default is the backoff ceiling, so a failed neighbor keeps being probed
-    // at that rate. Zero means no further attempt: it stays unreachable until
+    // How long an unreachable neighbor waits before another attempt. Zero means no further attempt: it stays unreachable until
     // a reply arrives or the caller removes and rebinds it.
     uint64_t unreachable_retry = 8000;
   };

@@ -2195,6 +2195,50 @@ TEST_F(RouterTest, NeighborTimingsAreMillisecondsFromTheBinding) {
   EXPECT_EQ(1u, h_.RunTask(rt, {0, 1})[1].size());
 }
 
+// With no timing set, a binding is solicited on the tick that takes it up and
+// every second after it, eight times; then it is unreachable.
+TEST_F(RouterTest, UnsetNeighborTimingsProbeAtOnceAndEverySecond) {
+  auto *rt = CreateResolver(ResolverArg(0));
+  ASSERT_NE(nullptr, rt);
+  Module *writer = MakeNeighborInterfaceWriter(2);
+  ASSERT_EQ(0, ModuleGraph::ConnectModules(writer, 0, rt, 0, true));
+  const auto state = [rt] {
+    return rt->router()->LookupNextHop(bess::route::NextHopId(1))->neighbor;
+  };
+  std::vector<uint64_t> probes;
+  for (uint64_t tick = 1; tick <= 8001; tick++) {
+    if (tick == 8001) {
+      EXPECT_EQ(bess::route::NeighborState::kIncomplete, state());
+    }
+    (void)bess::runtime::runtime().ticks().Run(std::chrono::milliseconds(1), tick);
+    if (!h_.RunTask(rt, {0, 1})[1].empty()) {
+      probes.push_back(tick);
+    }
+  }
+  EXPECT_EQ((std::vector<uint64_t>{1, 1001, 2001, 3001, 4001, 5001, 6001, 7001}),
+            probes);
+  EXPECT_EQ(bess::route::NeighborState::kUnreachable, state());
+}
+
+// A graph that sets only an interval above the default ceiling is accepted,
+// and retries at that interval.
+TEST_F(RouterTest, AnUnsetProbeCeilingFollowsALongerInterval) {
+  bess::pb::RouterArg arg = ResolverArg(0);
+  arg.set_neighbor_probe_interval_ms(2000);
+  auto *rt = CreateResolver(arg);
+  ASSERT_NE(nullptr, rt);
+  Module *writer = MakeNeighborInterfaceWriter(2);
+  ASSERT_EQ(0, ModuleGraph::ConnectModules(writer, 0, rt, 0, true));
+  std::vector<uint64_t> probes;
+  for (uint64_t tick = 1; tick <= 5000; tick++) {
+    (void)bess::runtime::runtime().ticks().Run(std::chrono::milliseconds(1), tick);
+    if (!h_.RunTask(rt, {0, 1})[1].empty()) {
+      probes.push_back(tick);
+    }
+  }
+  EXPECT_EQ((std::vector<uint64_t>{1, 2001, 4001}), probes);
+}
+
 // Zero has one meaning per timing field: immediate for the first probe,
 // "never" for the lifetimes, and refused where it has no sensible meaning.
 TEST_F(RouterTest, NeighborTimingZerosAreRefusedWhereMeaningless) {

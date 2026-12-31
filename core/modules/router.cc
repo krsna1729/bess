@@ -470,13 +470,14 @@ CommandResponse Router::Init(const bess::pb::RouterArg &arg) {
     };
     const uint64_t first_probe_ms =
         ms_of(arg.has_neighbor_first_probe_ms(), arg.neighbor_first_probe_ms(),
-              1000, true, "neighbor_first_probe_ms");
+              0, true, "neighbor_first_probe_ms");
     const uint64_t probe_interval_ms = ms_of(
         arg.has_neighbor_probe_interval_ms(), arg.neighbor_probe_interval_ms(),
         1000, false, "neighbor_probe_interval_ms");
     const uint64_t max_probe_interval_ms =
         ms_of(arg.has_neighbor_max_probe_interval_ms(),
-              arg.neighbor_max_probe_interval_ms(), 8000, false,
+              arg.neighbor_max_probe_interval_ms(),
+              std::max<uint64_t>(1000, probe_interval_ms), false,
               "neighbor_max_probe_interval_ms");
     const uint64_t reachable_lifetime_ms =
         ms_of(arg.has_neighbor_reachable_lifetime_ms(),
@@ -502,7 +503,7 @@ CommandResponse Router::Init(const bess::pb::RouterArg &arg) {
     const uint64_t reachable_lifetime = to_ticks(reachable_lifetime_ms);
     const uint64_t unreachable_retry = to_ticks(unreachable_retry_ms);
     const uint64_t max_probes =
-        arg.has_neighbor_max_probes() ? arg.neighbor_max_probes() : 3;
+        arg.has_neighbor_max_probes() ? arg.neighbor_max_probes() : 8;
     if (max_probes == 0 || max_probes > std::numeric_limits<uint32_t>::max()) {
       return CommandFailure(EINVAL, "neighbor_max_probes is out of range");
     }

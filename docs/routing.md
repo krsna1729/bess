@@ -307,11 +307,9 @@ another way (its old gateway, or a covering route) wait for that, for a bounded 
 is written; the caller calls `Settle` while `Result.Waiting` is not zero. routebridge does this for up to 2 s
 (D-228).
 
-The wait covers the default first solicitation, sent `neighbor_first_probe_ms` (1000) after the binding. Where
-a route cannot wait (no other way, no room for both gateways, or a target that names no neighbor action), it
-drops packets for that long; set the field to 0 there. Then also set `neighbor_max_probe_interval_ms: 1000` and
-`neighbor_max_probes: 8`: three probes from 0 end after 3 s, and a gateway that comes up a little later waits
-for the next attempt.
+The router solicits a new gateway at once and then every second for 8 s (D-230), so the wait covers a gateway
+that answers the first or second time. Where a route cannot wait (no other way, no room for both gateways, or a
+target that names no neighbor action), it drops packets until the gateway answers.
 
 ### Ownership
 

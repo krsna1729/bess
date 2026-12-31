@@ -247,6 +247,7 @@ file is the reasoning.
 | D-227 | Go router controller and Linux route bridge in the SDK module | accepted (2026-12-29) |
 | D-228 | The route bridge resolves a gateway before it moves routes to it | accepted (2026-12-31) |
 | D-229 | Routing is tested with packets in this repository: the Go live tests, the bridge, and BESS against Linux and FRR on veths | accepted (2026-12-31) |
+| D-230 | A Router solicits a new neighbor at once, then every second, eight times | accepted (2026-12-31) |
 
 
 ---
@@ -15912,7 +15913,8 @@ CI since D-229.
 
 **Problem.** The controller bound a new gateway and pointed the route at it in
 one transaction, so the route dropped its packets until ARP or ND answered:
-1,057 ms with the Router's default `neighbor_first_probe_ms`, up to 4 ms with
+1,057 ms with the Router's then default `neighbor_first_probe_ms` (1000, until
+D-230), up to 4 ms with
 0 (on the network of `tests/routing/veth.sh`). The old gateway still worked. A gateway used
 before is no better off: it is unbound with its last route, and its MAC
 forgotten.
@@ -15995,3 +15997,41 @@ here. A container per host: it needs root or a second engine in every lane.
 
 **Consequences.** A consumer tests only what it adds: its own target
 descriptions and the host that runs the bridge.
+
+## D-230 A Router solicits a new neighbor at once, then every second, eight times
+
+**Status:** accepted (2026-12-31).
+**Code:** `core/modules/router.cc`, `core/route/neighbor_resolver.h`.
+
+**Problem.** An unset `neighbor_first_probe_ms` meant 1000: a new next hop
+dropped its packets for a second before the router first asked for its MAC. On
+veths a route moved to a new gateway lost them for 1,057 ms, and for up to 4 ms
+with 0 (D-228). Nothing used the second. Every graph that moves routes had to
+set the field, and with it the other two: three probes that start at 0 and
+back off end after 1 s, 3 s and 7 s, and a gateway that comes up between them
+waits for the next.
+
+**Decision.** Unset, the first solicitation leaves on the tick that takes the
+binding up (0), retries come every second (ceiling 1000), and an attempt has
+eight solicitations. An unset ceiling is the probe interval when that is
+longer, so a graph that sets only a longer interval is not refused.
+`neighbor_unreachable_retry_ms` (8000) and the reachable lifetime stay.
+
+**Rejected.** Changing the first probe alone: a gateway that comes up 3 s after
+its binding would be found later than before.
+
+**Consequences.** Still one solicitation a second at most for a binding, the
+limit RFC 1122 (2.3.2.1) recommends for ARP. A gateway
+unbound and bound again is solicited at once each time, which the old delay
+prevented: there the rate is that of the control plane's transactions. A neighbor that never answers is
+unreachable 8 s after its binding, as before, and is then solicited eight times
+in 16 s rather than three times in 15 s. A resolved neighbor that stops
+answering fails 8 s after its lifetime ends, not 7 s. A graph that applies many
+bindings solicits them together, as before, at most 64 a tick. The packet path
+does not change: a packet for an unresolved hop is dropped and counted, never a
+reason to solicit. The maintenance tick decides, and a task that sleeps when its
+ring is empty sends at most 32 frames a run, so no further rate limit is needed.
+
+**Evidence.** `router_test` `UnsetNeighborTimingsProbeAtOnceAndEverySecond` and
+`AnUnsetProbeCeilingFollowsALongerInterval`: eight solicitations in the 8 s of
+an unanswered attempt, on the ticks above, and none between.
