@@ -276,7 +276,8 @@ the SDK module write such routes into a running router without changing its grap
 
 - `sdk/go/router` installs a desired set of `(domain, prefix) → neighbor` routes. It binds each gateway to a
   next-hop id from a range the caller owns (`<module>/neighbors`), points the route at it (`<module>/routes`),
-  and unbinds a gateway when no route needs it. `Discover` describes a `Router` module from its Init argument;
+  and unbinds a gateway when no route needs it. A route may name several weighted neighbors (`Route.Paths`);
+  it then forwards through a next-hop group (`<module>/groups`, D-231). `Discover` describes a `Router` module from its Init argument;
   a plugin's router is described by its host as a `router.Target` (its module, table prefix, limits and
   interfaces), because table names cannot tell its conventions apart.
 - `sdk/go/routebridge` mirrors one Linux routing table into one domain through that controller, and
@@ -285,10 +286,12 @@ the SDK module write such routes into a running router without changing its grap
 ### What routebridge installs
 
 Per prefix, the route Linux would use: the lowest metric. It installs a route with one gateway, or an on-link
-host route (`/32`, `/128`), on a mapped interface that has an address of the route's family in the router.
+host route (`/32`, `/128`), on a mapped interface that has an address of the route's family in the router, and a
+multipath route when every live next hop is such a gateway (below).
 Otherwise it withdraws the prefix, so the router falls back to a covering route:
 
-- ECMP and multipath routes (they need a group, which the controller does not write);
+- multipath routes when the bridge owns no group ids, or with a next hop it cannot express;
+- two separate IPv4 routes of one metric (Linux uses only one of them);
 - blackhole, unreachable and other non-unicast routes;
 - connected prefixes without a gateway (the router binds one neighbor per route, not a whole subnet);
 - interfaces absent from the mapping.
@@ -297,8 +300,26 @@ Routes with a nonzero TOS, routes in other tables, rules and VRF policy are not 
 
 ```sh
 routebridge -bess /run/bessd/control.sock -router rt -domain 1 \
-  -first-id 1024 -last-id 2047 -iface eth0=1 -iface eth1=2
+  -first-id 1024 -last-id 2047 -first-group 1 -last-group 64 -iface eth0=1 -iface eth1=2
 ```
+
+### Equal-cost multipath
+
+With a range of group ids (`-first-group`, `-last-group`; `Ownership.FirstGroup`, `LastGroup`; within the Router's
+`max_groups`) a multipath route is installed as a group of its live next hops, for both families, whether Linux
+holds the next hops in the route or in a nexthop object. Without a range it is withdrawn.
+
+- **Weights** are divided by their greatest common divisor and may then total 64, the slots of a group. A route
+  above that is withdrawn.
+- **Groups are shared** by every route with the same next hops and weights, and never edited: a changed set is
+  written as another group, its routes move, and the old group is erased. Own one group id more than there are
+  distinct sets; without the spare a changed set falls back to its covering route while its group is replaced.
+- **A flow stays on one next hop.** The Router hashes the flow (`flow_hash`), not as Linux does, so it may choose
+  another path than Linux would. Members are kept in a fixed order: when a withdrawn next hop returns, its flows
+  return to it and the others stay.
+- **A changed set waits** like a changed gateway (below), until every one of its next hops is resolved.
+- **The bridge follows routes, not neighbors.** A next hop that stops answering keeps its share, as in Linux by
+  default, until the route changes or `<router>/next_hop_state` marks it down (D-184).
 
 ### New gateways
 
@@ -336,7 +357,8 @@ range is adopted as the controller's; keep the graph's bindings outside it.
   sources.
 - `live_routing_frr` does the same with FRR choosing the routes by BGP, the IPv6 ones through link-local
   gateways: paths and prefixes come and go, a peer crashes and returns, the router's FRR crashes and restarts.
-  A prefix with two equal paths is balanced by Linux and withheld by the bridge.
+  A prefix with two equal paths is spread over both, each flow on one, and loses nothing while one path is
+  withdrawn and returns.
 - `live_routing_bridge` checks the tables: collisions with the graph's defaults, a graph reapply, a restart.
 - `live_routing_sdk` runs the Go packages' live tests.
 
@@ -345,7 +367,7 @@ range is adopted as the controller's; keep the graph's bindings outside it.
 - `docs/neighbor-resolution.md` — the resolver: state machine, identity, publication and what Vif keeps.
 - `docs/dataplane-tables.md` — the tables themselves, their capacities and their update costs.
 - `docs/decisions.md` — D-046 (domains), D-111 (the LPM resource), D-132 (the FIB backends), D-153 (address
-  writes), D-155 (routing by destination), D-156 (groups), D-157 (the shared chain), D-158 (lazy domains),
+  writes), D-155 (routing by destination), D-156 (groups, written from Go: D-231), D-157 (the shared chain), D-158 (lazy domains),
   D-160 (a hop that forwards nowhere), D-175 (IPv4 neighbor resolution), D-176 (IPv6 ND on the same resolver),
   D-178 (connected/local route derivation and local delivery), D-183 (IPv6 routing, families, the Router's own
   neighbor resolution), D-184 (path health: availability, active/standby).
