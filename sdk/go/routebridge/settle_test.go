@@ -5,17 +5,18 @@ package routebridge
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/krsna1729/bess/sdk/go/router"
 )
 
-// Held routes are settled while a write or a dump backs off, and a failure
-// leaves the rest to the retry.
+// Held routes are settled while a write or a dump backs off, and a failed
+// settle is tried again, less often.
 func TestABackoffSettlesHeldRoutes(t *testing.T) {
 	calls := 0
-	b := &Bridge{held: true, ready: make(chan struct{})}
+	b := &Bridge{held: true, ready: make(chan struct{}), log: slog.New(slog.DiscardHandler)}
 	b.settle = func(context.Context) (router.Result, error) {
 		if calls++; calls == 3 {
 			return router.Result{}, nil
@@ -30,11 +31,16 @@ func TestABackoffSettlesHeldRoutes(t *testing.T) {
 	calls, b.held = 0, true
 	b.settle = func(context.Context) (router.Result, error) {
 		calls++
-		return router.Result{Waiting: 1}, errors.New("refused")
+		return router.Result{}, errors.New("refused")
 	}
 	b.pause(t.Context(), time.Now().Add(10*settlePoll))
 	if calls != 1 || !b.held {
 		t.Fatalf("%d settles after a failure, held %v", calls, b.held)
+	}
+	b.settle = func(context.Context) (router.Result, error) { return router.Result{}, nil }
+	b.pause(t.Context(), time.Now().Add(15*settlePoll))
+	if b.held || b.fails != 0 {
+		t.Fatalf("not settled after the failure: held %v, %d failures", b.held, b.fails)
 	}
 }
 

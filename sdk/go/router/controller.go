@@ -247,7 +247,9 @@ func (c *Controller) Settle(ctx context.Context) (Result, error) {
 			c.release(k)
 		}
 	}
-	if !ended {
+	// What an earlier call could not finish is due as well.
+	unfinished := c.pending != nil || c.reload || len(c.dirty) != 0 || len(c.dirtyHops) != 0
+	if !ended && !unfinished {
 		return Result{Waiting: len(c.held), Collisions: len(c.collided)}, nil
 	}
 	return c.flush(ctx)
@@ -531,6 +533,7 @@ func (c *Controller) set(k key, n Neighbor, ok bool) {
 		if ok && old == n {
 			return
 		}
+		c.release(k) // it waited for old
 		if !c.collided[k] {
 			c.hop(old).want--
 			c.dirtyHops[old] = true
@@ -605,11 +608,11 @@ func (c *Controller) Resync(ctx context.Context) (Result, error) {
 	defer c.mu.Unlock()
 	if c.pending != nil {
 		if err := c.resolve(ctx); err != nil {
-			return Result{}, err
+			return Result{Waiting: len(c.held), Collisions: len(c.collided)}, err
 		}
 	}
 	if err := c.load(ctx); err != nil {
-		return Result{}, err
+		return Result{Waiting: len(c.held), Collisions: len(c.collided)}, err
 	}
 	return c.flush(ctx)
 }
@@ -657,7 +660,13 @@ func (c *Controller) allocate() (uint32, error) {
 // changes gateway moves in one transaction and never falls back. With
 // HoldUnresolved, a route whose new gateway is not resolved waits between the
 // phases: its gateway is bound, and Settle plans it again.
-func (c *Controller) flush(ctx context.Context) (res Result, err error) {
+func (c *Controller) flush(ctx context.Context) (Result, error) {
+	return c.plan(ctx, true, true)
+}
+
+// plan is one flush. hold lets routes wait for a gateway; reread lets it start
+// over, once, when the router turns out to have lost a binding.
+func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, err error) {
 	res.Collisions = len(c.collided)
 	defer func() {
 		res.Waiting = len(c.held)
@@ -714,19 +723,21 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 		return res, err
 	}
 
-	keys, fits, err := c.holdBack(ctx, keys, &res)
-	if err != nil {
-		return res, err
-	}
-	if !fits && len(c.held) != 0 {
-		// Held routes keep two gateways bound each: plan again with none.
-		for k := range c.held {
-			c.release(k)
+	fits := true
+	if hold {
+		if keys, fits, err = c.holdBack(ctx, keys, &res); err != nil {
+			return res, err
 		}
-		hold := c.hold
-		c.hold = 0
-		again, ferr := c.flush(ctx)
-		c.hold = hold
+	}
+	noRoom := !fits && len(c.held) != 0
+	if noRoom || (reread && c.reload) {
+		if noRoom {
+			// Held routes keep two gateways bound each: plan again with none.
+			for k := range c.held {
+				c.release(k)
+			}
+		}
+		again, ferr := c.plan(ctx, !noRoom, false)
 		again.Upserted += res.Upserted
 		again.Erased += res.Erased
 		again.Bound += res.Bound

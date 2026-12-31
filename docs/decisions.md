@@ -15928,6 +15928,7 @@ forgotten.
   before. Linux chose that gateway, and the bridge does not overrule it. The
   bridge also settles between a dump's reads and while a dump or a failed write
   backs off, so a table that changes during every dump does not prolong a wait.
+  A settle that fails is tried again after 100 ms, backing off to 10 s.
 - **The caller polls; the controller does not block.** A wait inside a write
   would hold up every other route. routebridge uses 2 s, which covers the
   default first solicitation, and tries every 10 ms while routes are held.

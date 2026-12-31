@@ -278,7 +278,7 @@ func TestHoldingConverges(t *testing.T) {
 			}
 			faulty := !roomy && r.IntN(12) == 0
 			if faulty {
-				f.late = 1
+				f.late, f.fails = 1, r.IntN(6) // the outcome may stay unknown for calls
 			}
 			var err error
 			switch r.IntN(8) {
@@ -319,7 +319,7 @@ func TestHoldingConverges(t *testing.T) {
 		for i := range 6 {
 			f.answer(gw(i), 1)
 		}
-		f.late = 0
+		f.late, f.fails = 0, 0
 		var err error
 		for range 4 { // an uncertain send resolves, then rereads
 			_, err = ctl.Resync(t.Context())
@@ -341,4 +341,93 @@ func TestHoldingConverges(t *testing.T) {
 			t.Fatalf("seed %d: bound %v for %d gateways", seed, f.bound, len(used))
 		}
 	}
+}
+
+// A held route withdrawn while an earlier write's outcome is unknown is
+// forgotten, not settled later.
+func TestAWithdrawalDuringAnOutageEndsTheWait(t *testing.T) {
+	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+	ctx := t.Context()
+	const wide, narrow, other = "10.0.0.0/8", "10.1.0.0/16", "192.168.0.0/16"
+	if _, err := ctl.Update(ctx, Change{Route: v4(1, wide, gw(1))}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ctl.Update(ctx, Change{Route: v4(1, narrow, gw(2))})
+	expect(t, f, res, err, 1, map[string]Neighbor{wide: gw(1), narrow: {}})
+	f.lose, f.fails = 1, 100
+	if _, err = ctl.Update(ctx, Change{Route: v4(1, other, gw(3))}); err == nil {
+		t.Fatal("the outcome was known")
+	}
+	left := []Route{v4(1, wide, gw(1)), v4(1, other, gw(3))}
+	if _, err = ctl.Replace(ctx, left); err == nil {
+		t.Fatal("the outcome was known")
+	}
+	if res, err = ctl.Resync(ctx); err == nil || res.Waiting != len(ctl.held) {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	f.lose, f.fails = 0, 0
+	res, err = ctl.Replace(ctx, left)
+	expect(t, f, res, err, 0, map[string]Neighbor{wide: gw(1), narrow: {}, other: gw(3)})
+	res, err = ctl.Settle(ctx)
+	expect(t, f, res, err, 0, nil)
+	if len(f.bound) != 2 {
+		t.Fatalf("bound %v", f.bound)
+	}
+}
+
+// Settle finishes what a failed one released.
+func TestSettleFinishesAFailedSettle(t *testing.T) {
+	const p = "198.51.100.0/24"
+	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, p, gw(1))}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ctl.Update(t.Context(), Change{Route: v4(1, p, gw(2))})
+	expect(t, f, res, err, 1, map[string]Neighbor{p: gw(1)})
+	f.answer(gw(2), 1)
+	f.late, f.fails = 1, 100
+	if _, err = ctl.Settle(t.Context()); err == nil {
+		t.Fatal("the outcome was known")
+	}
+	f.late, f.fails = 0, 0
+	res, err = ctl.Settle(t.Context())
+	expect(t, f, res, err, 0, map[string]Neighbor{p: gw(2)})
+}
+
+// A gateway bound when there was no room to wait is still not resolved.
+func TestAGatewayBoundWithoutRoomIsAsked(t *testing.T) {
+	const a, b, c = "198.51.100.0/24", "203.0.113.0/24", "192.168.0.0/16"
+	f, ctl := holding(t, 3, Ownership{10, 30, []uint32{1}})
+	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, a, gw(1))}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ctl.Update(t.Context(), Change{Route: v4(1, a, gw(2))})
+	expect(t, f, res, err, 1, map[string]Neighbor{a: gw(1)})
+	res, err = ctl.Update(t.Context(), Change{Route: v4(1, b, gw(3))}, Change{Route: v4(1, c, gw(4))})
+	expect(t, f, res, err, 0, map[string]Neighbor{a: gw(2), b: gw(3), c: gw(4)})
+	res, err = ctl.Update(t.Context(), Change{Route: v4(1, b, gw(4))})
+	expect(t, f, res, err, 1, map[string]Neighbor{b: gw(3)})
+}
+
+// A flush that finds a binding gone rereads before it writes to it.
+func TestALostBindingIsRereadBeforeTheWrite(t *testing.T) {
+	const a, b = "198.51.100.0/24", "203.0.113.0/24"
+	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
+	if _, err := ctl.Replace(t.Context(), []Route{v4(1, a, gw(1)), v4(1, b, gw(1))}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ctl.Update(t.Context(), Change{Route: v4(1, a, gw(2))})
+	expect(t, f, res, err, 1, map[string]Neighbor{a: gw(1)})
+	f.mu.Lock()
+	for id, n := range f.bound {
+		if n.Address == gw(2).Address {
+			delete(f.bound, id)
+		}
+	}
+	f.mu.Unlock()
+	res, err = ctl.Update(t.Context(), Change{Route: v4(1, b, gw(2))})
+	expect(t, f, res, err, 2, map[string]Neighbor{a: gw(1), b: gw(1)})
+	f.answer(gw(2), 1)
+	res, err = ctl.Settle(t.Context())
+	expect(t, f, res, err, 0, map[string]Neighbor{a: gw(2), b: gw(2)})
 }
