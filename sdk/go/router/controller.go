@@ -229,7 +229,9 @@ func (c *Controller) HoldUnresolved(d time.Duration) {
 }
 
 // Settle writes held routes whose gateway has resolved since, or whose wait
-// is over. Call it while Result.Waiting is not zero. scale: one read of the
+// is over, and finishes what a failed call left. Call it while Result.Waiting
+// is not zero; before the first Replace it withdraws every adopted route, as
+// Update does. scale: one read of the
 // router's neighbors, and O(routes held for a gateway) when it settled.
 func (c *Controller) Settle(ctx context.Context) (Result, error) {
 	c.mu.Lock()

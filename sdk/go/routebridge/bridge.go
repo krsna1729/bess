@@ -177,10 +177,13 @@ func (b *Bridge) Run(ctx context.Context) error {
 	var retry time.Time
 	for ctx.Err() == nil {
 		if !retry.IsZero() {
-			b.pause(ctx, retry)
+			err := b.pause(ctx, retry)
 			retry = time.Time{}
 			if ctx.Err() != nil {
 				continue
+			}
+			if err != nil {
+				return err
 			}
 		}
 		var err error
@@ -253,6 +256,9 @@ func (b *Bridge) Run(ctx context.Context) error {
 // ones, or what a failed call left unwritten.
 func (b *Bridge) wrote(res router.Result, err error) error {
 	b.held = res.Waiting != 0 || err != nil
+	if err == nil {
+		b.next, b.fails = time.Time{}, 0 // the failures before are over
+	}
 	return err
 }
 
@@ -270,17 +276,28 @@ func (b *Bridge) trySettle(ctx context.Context) error {
 		b.fails++
 		return err
 	}
-	b.next, b.fails = time.Now().Add(settlePoll), 0
+	b.next = time.Now().Add(settlePoll)
 	b.announce()
 	return nil
 }
 
+// settleAside is trySettle beside other work, which a failure must not end: a
+// dump may bring the table that cures it. It returns only what ends Run.
+func (b *Bridge) settleAside(ctx context.Context) error {
+	err := b.trySettle(ctx)
+	if err == nil || ctx.Err() != nil || errors.Is(err, router.ErrStaleTarget) {
+		return err
+	}
+	b.fail(err)
+	return nil
+}
+
 // pause waits until t, settling held routes meanwhile.
-func (b *Bridge) pause(ctx context.Context, t time.Time) {
+func (b *Bridge) pause(ctx context.Context, t time.Time) error {
 	for ctx.Err() == nil {
 		left := time.Until(t)
 		if left <= 0 {
-			return
+			return nil
 		}
 		if b.held {
 			left = min(left, max(time.Until(b.next), settlePoll))
@@ -289,10 +306,11 @@ func (b *Bridge) pause(ctx context.Context, t time.Time) {
 		case <-ctx.Done():
 		case <-time.After(left):
 		}
-		if err := b.trySettle(ctx); err != nil && ctx.Err() == nil {
-			b.fail(err)
+		if err := b.settleAside(ctx); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 // poll is how many milliseconds to wait for a notification.
@@ -380,12 +398,8 @@ func (b *Bridge) snapshot(ctx context.Context, s *socket) (*table, map[int]uint3
 	var last netip.Addr                  // the address the latest dump datagram ended at
 	announced := map[netip.Prefix]bool{} // IPv6 mirrored prefixes added meanwhile
 	for done := false; !done; {
-		// A failure must not end the dump: the table it brings may be the cure.
-		if serr := b.trySettle(ctx); serr != nil {
-			if ctx.Err() != nil {
-				return nil, nil, serr
-			}
-			b.fail(serr)
+		if serr := b.settleAside(ctx); serr != nil {
+			return nil, nil, serr
 		}
 		data, rerr := s.read()
 		if errors.Is(rerr, errNoBuffers) {
