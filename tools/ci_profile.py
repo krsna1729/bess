@@ -770,14 +770,14 @@ STEPS = [
 ]
 
 # Report-only live performance (tests/perf/live_perf, D-092, D-138): the
-# lane's own build, one round of every F and M test on two runner CPUs, saved
-# for the workflow to upload. A shared runner is no isolated machine, so the
-# result is a trend to compare between runs (the artifacts), never a gate. Not
-# in `all`.
+# lane's own build, one round of every F and M test and of the route-churn rows
+# on the 1k tables on two runner CPUs, saved for the workflow to upload. A
+# shared runner is no isolated machine, so the result is a trend to compare
+# between runs (the artifacts), never a gate. Not in `all`.
 def step_live_perf(s):
     out = s.build_dir / 'live-perf.json'
     cmd = [s.build_dir / 'tests' / 'perf' / 'live_perf', '--build', 'current',
-           '--rounds', '1', '--cpu', '2,3', '--save', out]
+           '--tests', 'F,M,C.v4.1k,C.v6.1k', '--rounds', '1', '--cpu', '2,3', '--save', out]
     env = dict(s.env_with_dpdk(), BESS_DPDK_LIB=str(s.dpdk_libdir()))
     if s.dry_run:
         print('+ ' + ' '.join(str(c) for c in cmd))
