@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -152,9 +153,10 @@ type Controller struct {
 	examined   int  // units phase two examined, so tests count planning work
 	bound      int  // bindings in the router, owned or not, as last read and confirmed
 
-	hold      time.Duration     // 0: routes never wait for a gateway
-	waiting   int               // routes the last flush held
-	waitingOn map[Neighbor]bool // and the neighbors they wait for
+	hold    time.Duration             // 0: routes never wait for a gateway
+	held    map[key]Neighbor          // routes waiting, and for which gateway; not dirty
+	heldFor map[Neighbor]map[key]bool // the same, by gateway
+	planned int                       // keys flushes planned, so tests count the work
 }
 
 // Attach reads the target's tables in one snapshot and adopts the owned
@@ -199,7 +201,8 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 	t.Interfaces = cloneInterfaces(t.Interfaces)
 	ctl := &Controller{client: client, target: t, own: own, domains: domains, c: c, budget: budget,
 		desired: map[key]Neighbor{}, collided: map[key]bool{}, reserved: map[uint32]bool{},
-		quarantine: map[uint32]bool{}, dirty: map[key]bool{}, dirtyHops: map[Neighbor]bool{}}
+		quarantine: map[uint32]bool{}, dirty: map[key]bool{}, dirtyHops: map[Neighbor]bool{},
+		held: map[key]Neighbor{}, heldFor: map[Neighbor]map[key]bool{}}
 	if err := ctl.load(ctx); err != nil {
 		return nil, err
 	}
@@ -220,18 +223,68 @@ func (c *Controller) HoldUnresolved(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.hold = max(d, 0)
+	for _, h := range c.hops {
+		c.suspect(h)
+	}
 }
 
 // Settle writes held routes whose gateway has resolved since, or whose wait
 // is over. Call it while Result.Waiting is not zero. scale: one read of the
-// router's neighbors, and O(held routes) only when one of them settled.
+// router's neighbors, and O(routes held for a gateway) when it settled.
 func (c *Controller) Settle(ctx context.Context) (Result, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.waiting != 0 && c.pending == nil && !c.reload && !c.settled(ctx, c.waitingOn) {
-		return Result{Waiting: c.waiting, Collisions: len(c.collided)}, nil
+	if len(c.held) != 0 {
+		c.ask(ctx, slices.Collect(maps.Keys(c.heldFor)))
+	}
+	ended, now := false, time.Now()
+	for n, keys := range c.heldFor {
+		if c.hops[n].unsettled(now) {
+			continue
+		}
+		ended = true
+		for k := range keys {
+			c.release(k)
+		}
+	}
+	if !ended {
+		return Result{Waiting: len(c.held), Collisions: len(c.collided)}, nil
 	}
 	return c.flush(ctx)
+}
+
+// holdRoute keeps k out of planning until its gateway settles or its desired
+// neighbor changes.
+func (c *Controller) holdRoute(k key, n Neighbor) {
+	c.held[k] = n
+	if c.heldFor[n] == nil {
+		c.heldFor[n] = map[key]bool{}
+	}
+	c.heldFor[n][k] = true
+}
+
+// release plans k again, with the gateway it leaves if it moves.
+func (c *Controller) release(k key) {
+	n, ok := c.held[k]
+	if !ok {
+		return
+	}
+	delete(c.held, k)
+	if delete(c.heldFor[n], k); len(c.heldFor[n]) == 0 {
+		delete(c.heldFor, n)
+	}
+	c.dirty[k], c.dirtyHops[n] = true, true
+	if id, ok := c.applied[k]; ok {
+		c.dirtyHops[c.ids[id]] = true
+	}
+}
+
+// suspect makes routes wait for a binding this controller did not see
+// resolve: an adopted one that no route uses.
+func (c *Controller) suspect(h *hop) {
+	if c.hold != 0 && h.id != 0 && c.refs[h.id] == 0 {
+		h.until = time.Now().Add(c.hold)
+	}
 }
 
 func (c *Controller) owns(id uint32) bool { return id >= c.own.FirstID && id <= c.own.LastID }
@@ -361,12 +414,17 @@ func (c *Controller) load(ctx context.Context) error {
 			strays[id] = true
 		}
 	}
+	before := c.hops
+	c.applied, c.foreign, c.hops, c.ids, c.refs, c.strays = applied, foreign, hops, ids, refs, strays
 	for n, h := range hops {
-		if old := c.hops[n]; old != nil && old.id == h.id {
+		if old := before[n]; old != nil && old.id != 0 {
 			h.until = old.until // a readback does not end a wait
+		} else {
+			c.suspect(h)
 		}
 	}
-	c.applied, c.foreign, c.hops, c.ids, c.refs, c.strays = applied, foreign, hops, ids, refs, strays
+	clear(c.held) // markAll plans every route
+	clear(c.heldFor)
 	c.cursor = c.own.FirstID
 	if maxID != 0 && maxID < c.own.LastID {
 		c.cursor = maxID + 1 // the longest grace before an id is reused
@@ -560,7 +618,7 @@ func (c *Controller) Resync(ctx context.Context) (Result, error) {
 func (c *Controller) Status() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s := Status{Routes: len(c.applied), Neighbors: len(c.ids), Quarantined: len(c.quarantine), Waiting: c.waiting}
+	s := Status{Routes: len(c.applied), Neighbors: len(c.ids), Quarantined: len(c.quarantine), Waiting: len(c.held)}
 	if c.pending != nil {
 		s.Uncertain = c.pending.requestID
 	}
@@ -598,11 +656,11 @@ func (c *Controller) allocate() (uint32, error) {
 // then binds, upserts and the unbinds those leave unreferenced. A route that
 // changes gateway moves in one transaction and never falls back. With
 // HoldUnresolved, a route whose new gateway is not resolved waits between the
-// phases: its gateway is bound, and it stays dirty for Settle.
+// phases: its gateway is bound, and Settle plans it again.
 func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 	res.Collisions = len(c.collided)
-	c.waiting, c.waitingOn = 0, nil
 	defer func() {
+		res.Waiting = len(c.held)
 		// A refused or unsent establishment frees its ids at once.
 		for id := range c.reserved {
 			if c.pending == nil || !slices.ContainsFunc(c.pending.ops, func(o op) bool { return o.kind == opBind && o.id == id }) {
@@ -621,6 +679,9 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 			return res, err
 		}
 	}
+	for k := range c.dirty {
+		c.release(k) // what it waited for may have changed
+	}
 	keys := make([]key, 0, len(c.dirty))
 	for k := range c.dirty {
 		keys = append(keys, k)
@@ -633,6 +694,8 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 	slices.SortFunc(neighbors, func(a, b Neighbor) int {
 		return cmp.Or(cmp.Compare(a.Interface, b.Interface), a.Address.Compare(b.Address))
 	})
+
+	c.planned += len(keys)
 
 	delta := map[uint32]int{}
 	var ops []op
@@ -651,9 +714,25 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 		return res, err
 	}
 
-	keys, held, err := c.holdBack(ctx, keys, &res)
+	keys, fits, err := c.holdBack(ctx, keys, &res)
 	if err != nil {
 		return res, err
+	}
+	if !fits && len(c.held) != 0 {
+		// Held routes keep two gateways bound each: plan again with none.
+		for k := range c.held {
+			c.release(k)
+		}
+		hold := c.hold
+		c.hold = 0
+		again, ferr := c.flush(ctx)
+		c.hold = hold
+		again.Upserted += res.Upserted
+		again.Erased += res.Erased
+		again.Bound += res.Bound
+		again.Unbound += res.Unbound
+		again.Transactions += res.Transactions
+		return again, ferr
 	}
 
 	// Phase two in rounds. A round schedules what the resolver and the id
@@ -699,36 +778,23 @@ func (c *Controller) flush(ctx context.Context) (res Result, err error) {
 	nk, nh := len(c.dirty), len(c.dirtyHops)
 	c.prune()
 	c.dirty, c.dirtyHops = reset(c.dirty, nk), reset(c.dirtyHops, nh)
-	for _, k := range held {
-		// Dirty until it moves, and so is the gateway it then leaves.
-		n := c.desired[k]
-		c.dirty[k], c.dirtyHops[n] = true, true
-		if id, ok := c.applied[k]; ok {
-			c.dirtyHops[c.ids[id]] = true
-		}
-		if c.waitingOn == nil {
-			c.waitingOn = map[Neighbor]bool{}
-		}
-		c.waitingOn[n] = true
-	}
-	c.waiting, res.Waiting = len(held), len(held)
 	return res, nil
 }
 
 // holdBack splits phase two's keys into those to write now and those held
-// for an unresolved gateway, and binds the held ones' gateways. scale:
-// O(keys); a covering prefix is found in at most 128 lookups, only for a new
-// route to an unresolved gateway.
-func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now, held []key, err error) {
+// for an unresolved gateway, and binds the held ones' gateways. fits is false
+// when the resolver or the id range has no room for every new gateway beside
+// the old ones: nothing may wait then, since schedule frees as it binds.
+// scale: O(keys); a covering prefix is found in at most 128 lookups, only for
+// a new route to an unresolved gateway.
+func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now []key, fits bool, err error) {
 	if c.hold == 0 || c.target.NeighborAction == "" {
-		return keys, nil, nil
+		return keys, true, nil
 	}
 	start := time.Now()
-	unsettled := func(h *hop) bool { return h.id == 0 || start.Before(h.until) }
-	fresh := map[Neighbor]bool{}
-	var binds []Neighbor
+	fresh, known := map[Neighbor]bool{}, map[Neighbor]bool{}
+	var binds, bound []Neighbor
 	waits := map[key]bool{}
-	known := map[Neighbor]bool{}
 	for _, k := range keys {
 		if !c.wanted(k) {
 			continue
@@ -736,54 +802,62 @@ func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now
 		n := c.desired[k]
 		h := c.hops[n]
 		old, moved := c.applied[k]
-		if (moved && old == h.id) || !unsettled(h) {
-			continue
-		}
 		if h.id == 0 && !fresh[n] {
 			fresh[n] = true
 			binds = append(binds, n)
 		}
-		if moved || c.covered(k) {
-			waits[k] = true
-			if h.id != 0 {
-				known[n] = true
-			}
+		if (moved && old == h.id) || !h.unsettled(start) || (!moved && !c.covered(k)) {
+			continue
+		}
+		waits[k] = true
+		if h.id != 0 && !known[n] {
+			known[n] = true
+			bound = append(bound, n)
 		}
 	}
-	if len(waits) == 0 {
-		return keys, nil, nil
+	if len(binds) > int(c.target.MaxNeighbors)-c.bound || len(binds) > c.freeIDs() {
+		return keys, false, nil
 	}
-	// Every new gateway is bound beside the old ones or none is: a full
-	// resolver or id range needs schedule's order, which frees as it binds.
-	if len(binds) > int(c.target.MaxNeighbors)-c.bound {
-		return keys, nil, nil
+	if len(waits) == 0 {
+		return keys, true, nil
 	}
 	ops := make([]op, 0, len(binds))
 	for _, n := range binds {
 		id, aerr := c.allocate()
 		if aerr != nil {
-			for _, o := range ops {
-				delete(c.reserved, o.id)
-			}
-			return keys, nil, nil
+			return nil, true, aerr
 		}
 		ops = append(ops, op{kind: opBind, id: id, n: n})
 	}
 	if err = c.commit(ctx, slices.Collect(slices.Chunk(ops, MaxOps)), res); err != nil {
-		return nil, nil, err
+		return nil, true, err
 	}
-	if len(known) != 0 {
-		c.settled(ctx, known)
+	if len(bound) != 0 {
+		c.ask(ctx, bound)
 	}
 	start = time.Now()
 	for _, k := range keys {
-		if waits[k] && unsettled(c.hops[c.desired[k]]) {
-			held = append(held, k)
+		if n := c.desired[k]; waits[k] && c.hops[n].unsettled(start) {
+			c.holdRoute(k, n)
 		} else {
 			now = append(now, k)
 		}
 	}
-	return now, held, nil
+	return now, true, nil
+}
+
+// unsettled: not bound yet, or bound and not known to be resolved.
+func (h *hop) unsettled(now time.Time) bool { return h.id == 0 || now.Before(h.until) }
+
+// freeIDs counts the owned ids allocate can still hand out. scale: O(quarantine).
+func (c *Controller) freeIDs() int {
+	n := int(c.own.LastID-c.own.FirstID) + 1 - len(c.ids) - len(c.reserved)
+	for id := range c.quarantine {
+		if _, bound := c.ids[id]; !bound {
+			n--
+		}
+	}
+	return n
 }
 
 // covered reports whether an installed shorter prefix carries k's packets.
@@ -797,22 +871,22 @@ func (c *Controller) covered(k key) bool {
 	return false
 }
 
-// settled ends the wait for every neighbor in on that the router has
-// resolved or found unreachable, or whose time is over, and reports whether
-// one ended. A failed read ends them all: the routes are then written as
-// without HoldUnresolved, and the write reports what is wrong.
-func (c *Controller) settled(ctx context.Context, on map[Neighbor]bool) bool {
-	done, err := c.c.settledIDs(ctx, c.client, c.target)
-	ended, now := false, time.Now()
-	for n := range on {
-		if h := c.hops[n]; h == nil || err != nil || done[h.id] || !now.Before(h.until) {
-			ended = true
-			if h != nil {
-				h.until = time.Time{}
-			}
+// ask ends the wait of each neighbor in on that the router has resolved or
+// found unreachable. A failed read ends every wait: the routes are then
+// written as without HoldUnresolved, and the write reports what is wrong. A
+// binding the router no longer has ends it too, after a reread.
+func (c *Controller) ask(ctx context.Context, on []Neighbor) {
+	states, err := c.c.neighborStates(ctx, c.client, c.target)
+	for _, n := range on {
+		h := c.hops[n]
+		done, bound := states[h.id]
+		if err == nil && !bound {
+			c.reload = true
+		}
+		if err != nil || !bound || done {
+			h.until = time.Time{}
 		}
 	}
-	return ended
 }
 
 // reset empties m. A map keeps the buckets of its largest size, and a clear

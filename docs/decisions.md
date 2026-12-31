@@ -15925,10 +15925,17 @@ forgotten.
   waiting gains nothing.
 - **A wait is bounded.** It ends when the gateway is found unreachable, after
   `d`, or when the router cannot be asked; the route is then written as
-  before. Linux chose that gateway, and the bridge does not overrule it.
+  before. Linux chose that gateway, and the bridge does not overrule it. The
+  bridge also settles between a dump's reads and while a dump or a failed write
+  backs off, so a table that changes during every dump does not prolong a wait.
 - **The caller polls; the controller does not block.** A wait inside a write
   would hold up every other route. routebridge uses 2 s, which covers the
   default first solicitation, and tries every 10 ms while routes are held.
+- **Held routes are set aside.** They are planned again when their gateway
+  settles or their own desired state changes, so an update beside them costs
+  its own changes. A resync plans every route, held ones included.
+- **An adopted binding is asked about.** One that no route uses may never have
+  resolved: routes wait for it as for a new one.
 - **No room, no wait.** Old and new gateways are bound together meanwhile.
   When the resolver or the id range cannot hold both, D-227's order applies
   unchanged.
@@ -15948,6 +15955,7 @@ gap are dropped.
 
 **Evidence.** `sdk/go/router/hold_test.go` (fake daemon): what waits, what does
 not, every end of a wait, one read and no write per unanswered try, a full
-resolver and range, a lost answer. On `ci/route-veth.sh`'s topology a route
+resolver and range, a lost answer, one key planned for one change beside 500
+held routes, and 300 random sequences that end in the desired table. On `ci/route-veth.sh`'s topology a route
 moved to a new gateway lost no packet in three runs with
 `neighbor_first_probe_ms` 0 and two with the default.

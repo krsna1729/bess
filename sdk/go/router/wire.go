@@ -84,9 +84,9 @@ func loadCodec(ctx context.Context, client *bess.Client, t Target) (*codec, erro
 		{&c.key, c.routes.KeyType, []pr.Name{"ipv4", "prefix_length", "domain", "ipv6"}},
 		{&c.value, c.routes.ValueType, []pr.Name{"next_hop_id", "group_id"}},
 	} {
-		md, err := descriptor(files, pr.FullName(s.typ))
-		if err != nil {
-			return nil, err
+		md, derr := descriptor(files, pr.FullName(s.typ))
+		if derr != nil {
+			return nil, derr
 		}
 		for i, name := range s.fields {
 			f := md.Fields().ByNumber(pr.FieldNumber(i + 1))
@@ -121,11 +121,11 @@ func loadCodec(ctx context.Context, client *bess.Client, t Target) (*codec, erro
 	return &c, nil
 }
 
-// settledIDs reads which bound ids need no more waiting: resolved (1) or
-// unreachable (3), not incomplete (2). The router publishes a resolved
+// neighborStates reads every bound id, and whether it needs no more waiting:
+// resolved (1) or unreachable (3), not incomplete (2). The router publishes a resolved
 // neighbor's hop in the tick that resolves it, unless the engine is busy.
 // scale: O(bindings in the router).
-func (c *codec) settledIDs(ctx context.Context, client *bess.Client, t Target) (map[uint32]bool, error) {
+func (c *codec) neighborStates(ctx context.Context, client *bess.Client, t Target) (map[uint32]bool, error) {
 	a, err := client.InvokeAction(ctx, t.Module, t.NeighborAction, dynamicpb.NewMessage(c.empty))
 	if err != nil {
 		return nil, err
@@ -139,9 +139,8 @@ func (c *codec) settledIDs(ctx context.Context, client *bess.Client, t Target) (
 	for i := range list.Len() {
 		s := list.Get(i).Message()
 		f := s.Descriptor().Fields()
-		if st := s.Get(f.ByNumber(5)).Enum(); st == 1 || st == 3 {
-			out[uint32(s.Get(f.ByNumber(1)).Uint())] = true
-		}
+		st := s.Get(f.ByNumber(5)).Enum()
+		out[uint32(s.Get(f.ByNumber(1)).Uint())] = st == 1 || st == 3
 	}
 	return out, nil
 }

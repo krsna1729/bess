@@ -4,6 +4,8 @@ package router
 
 import (
 	"context"
+	"fmt"
+	"math/rand/v2"
 	"net/netip"
 	"testing"
 	"time"
@@ -80,8 +82,7 @@ func TestAMovedRouteWaitsForItsGateway(t *testing.T) {
 	}
 }
 
-// A new route waits only while a shorter prefix carries its packets, and no
-// longer than that prefix exists.
+// A new route waits when a shorter prefix carries its packets.
 func TestACoveredRouteWaits(t *testing.T) {
 	f, ctl := holding(t, 16, Ownership{10, 30, []uint32{1}})
 	f.seed([]uint32{1}, nil, map[string]uint32{"1:0.0.0.0/0": 1})
@@ -103,7 +104,10 @@ func TestACoveredRouteWaits(t *testing.T) {
 	res, err = ctl.Update(ctx, Change{Route: v4(1, narrow, gw(2))})
 	expect(t, f, res, err, 1, map[string]Neighbor{narrow: {}})
 	res, err = ctl.Update(ctx, Change{Route: v4(1, wide, gw(1)), Withdraw: true})
-	expect(t, f, res, err, 0, map[string]Neighbor{wide: {}, narrow: gw(2)})
+	expect(t, f, res, err, 1, map[string]Neighbor{wide: {}, narrow: {}}) // dropped either way
+	f.answer(gw(2), 1)
+	res, err = ctl.Settle(ctx)
+	expect(t, f, res, err, 0, map[string]Neighbor{narrow: gw(2)})
 }
 
 // The wait ends without an answer: on unreachable, on time, and when the
@@ -171,12 +175,170 @@ func TestAnUncertainBindStillWaits(t *testing.T) {
 		t.Fatal("the answer was not lost")
 	}
 	f.fails = 0
-	res, err := ctl.Settle(t.Context())
+	res, err := ctl.Update(t.Context())
 	expect(t, f, res, err, 1, map[string]Neighbor{p: gw(1)})
 	f.answer(gw(2), 1)
 	res, err = ctl.Settle(t.Context())
 	expect(t, f, res, err, 0, map[string]Neighbor{p: gw(2)})
 	if len(f.bound) != 1 {
 		t.Fatalf("bound %v", f.bound)
+	}
+}
+
+// An update beside held routes plans its own keys, not theirs.
+func TestAnUpdateDoesNotReplanHeldRoutes(t *testing.T) {
+	f, c := newFake(t, 64, 16, 1000, 8)
+	ctl := attach(t, f, c, Ownership{10, 30, []uint32{1}})
+	ctl.HoldUnresolved(time.Hour)
+	routes := func(n Neighbor) (out []Route) {
+		for i := range 500 {
+			out = append(out, v4(1, fmt.Sprintf("10.%d.%d.0/24", i/250, i%250), n))
+		}
+		return out
+	}
+	if _, err := ctl.Replace(t.Context(), routes(gw(1))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ctl.Replace(t.Context(), routes(gw(2)))
+	expect(t, f, res, err, 500, nil)
+	before := ctl.planned
+	res, err = ctl.Update(t.Context(), Change{Route: v4(1, "192.168.0.0/24", gw(3))})
+	expect(t, f, res, err, 500, map[string]Neighbor{"192.168.0.0/24": gw(3)})
+	if n := ctl.planned - before; n != 1 {
+		t.Fatalf("planned %d keys for one change beside 500 held", n)
+	}
+	// Another route to the same gateway, once it resolved, must not strand them.
+	f.answer(gw(2), 1)
+	res, err = ctl.Update(t.Context(), Change{Route: v4(1, "192.168.0.0/24", gw(2))})
+	expect(t, f, res, err, 500, map[string]Neighbor{"192.168.0.0/24": gw(2)})
+	res, err = ctl.Settle(t.Context())
+	expect(t, f, res, err, 0, map[string]Neighbor{"10.0.7.0/24": gw(2)})
+	if len(f.bound) != 1 {
+		t.Fatalf("bound %v", f.bound)
+	}
+}
+
+// A new gateway that needs the room held routes take ends their wait.
+func TestHeldRoutesGiveUpTheirRoom(t *testing.T) {
+	const a, b = "198.51.100.0/24", "203.0.113.0/24"
+	for name, own := range map[string]Ownership{"resolver": {10, 30, []uint32{1}}, "range": {10, 11, []uint32{1}}} {
+		neighbors := uint32(16)
+		if name == "resolver" {
+			neighbors = 2
+		}
+		f, ctl := holding(t, neighbors, own)
+		if _, err := ctl.Update(t.Context(), Change{Route: v4(1, a, gw(1))}); err != nil {
+			t.Fatal(name, err)
+		}
+		res, err := ctl.Update(t.Context(), Change{Route: v4(1, a, gw(2))})
+		expect(t, f, res, err, 1, map[string]Neighbor{a: gw(1)})
+		res, err = ctl.Update(t.Context(), Change{Route: v4(1, b, gw(3))})
+		expect(t, f, res, err, 0, map[string]Neighbor{a: gw(2), b: gw(3)})
+	}
+}
+
+// A binding found at attach, or after a late send, is not taken for resolved.
+func TestAnAdoptedBindingIsAsked(t *testing.T) {
+	const p = "198.51.100.0/24"
+	f, c := newFake(t, 64, 16, 16, 8)
+	f.seed(nil, map[uint32]string{11: "192.0.2.11", 12: "192.0.2.12"}, map[string]uint32{"1:" + p: 11})
+	ctl := attach(t, f, c, Ownership{10, 30, []uint32{1}})
+	ctl.HoldUnresolved(time.Hour)
+	res, err := ctl.Replace(t.Context(), []Route{v4(1, p, gw(2))})
+	expect(t, f, res, err, 1, map[string]Neighbor{p: gw(1)})
+	// Its binding vanishes: the controller rereads and binds it again.
+	f.mu.Lock()
+	delete(f.bound, 12)
+	f.mu.Unlock()
+	res, err = ctl.Settle(t.Context())
+	expect(t, f, res, err, 1, map[string]Neighbor{p: gw(1)})
+	f.answer(gw(2), 1)
+	res, err = ctl.Settle(t.Context())
+	expect(t, f, res, err, 0, map[string]Neighbor{p: gw(2)})
+}
+
+// Random changes, answers, lost sends and readbacks: no route with another
+// way moves to an unresolved gateway while there is room, and once every
+// gateway has answered the router holds exactly what was asked for.
+func TestHoldingConverges(t *testing.T) {
+	prefixes := []string{"10.0.0.0/8", "10.1.0.0/16", "10.1.1.0/24", "10.2.0.0/16", "192.168.0.0/16", "192.168.7.0/24"}
+	for seed := range uint64(300) {
+		r := rand.New(rand.NewPCG(seed, 1))
+		roomy := seed%2 == 0
+		neighbors, last := uint32(3+r.IntN(4)), uint32(12+r.IntN(6))
+		if roomy {
+			neighbors, last = 32, 60
+		}
+		f, ctl := holding(t, neighbors, Ownership{10, last, []uint32{1}})
+		want := map[string]Neighbor{}
+		for range 60 {
+			before := map[string]netip.Addr{}
+			for _, p := range prefixes {
+				before[p] = f.via(p)
+			}
+			faulty := !roomy && r.IntN(12) == 0
+			if faulty {
+				f.late = 1
+			}
+			var err error
+			switch r.IntN(8) {
+			case 0:
+				_, err = ctl.Resync(t.Context())
+			case 1, 2:
+				f.answer(gw(r.IntN(6)), 1+r.IntN(2))
+				_, err = ctl.Settle(t.Context())
+			default:
+				var changes []Change
+				for range 1 + r.IntN(3) {
+					p, n := prefixes[r.IntN(len(prefixes))], gw(r.IntN(3))
+					if r.IntN(4) == 0 {
+						delete(want, p)
+						changes = append(changes, Change{Route: v4(1, p, n), Withdraw: true})
+					} else {
+						want[p] = n
+						changes = append(changes, Change{Route: v4(1, p, n)})
+					}
+				}
+				_, err = ctl.Update(t.Context(), changes...)
+			}
+			if faulty {
+				f.late = 0
+				f.release()
+			} else if err != nil && roomy {
+				t.Fatalf("seed %d: %v", seed, err)
+			}
+			for _, p := range prefixes {
+				if now := f.via(p); roomy && before[p].IsValid() && now.IsValid() && now != before[p] && f.states[now] != 1 {
+					// Resolved once is enough: it may be answered incomplete since.
+					if h := ctl.hops[Neighbor{1, now}]; h == nil || time.Now().Before(h.until) {
+						t.Fatalf("seed %d: %s moved to unresolved %v", seed, p, now)
+					}
+				}
+			}
+		}
+		for i := range 6 {
+			f.answer(gw(i), 1)
+		}
+		f.late = 0
+		var err error
+		for range 4 { // an uncertain send resolves, then rereads
+			_, err = ctl.Resync(t.Context())
+		}
+		res, serr := ctl.Settle(t.Context())
+		if err != nil || serr != nil || res.Waiting != 0 || len(ctl.heldFor) != 0 {
+			t.Fatalf("seed %d: %+v, %v, %v", seed, res, err, serr)
+		}
+		used := map[Neighbor]bool{}
+		for _, p := range prefixes {
+			if f.via(p) != want[p].Address {
+				t.Fatalf("seed %d: %s goes to %v, want %v", seed, p, f.via(p), want[p].Address)
+			}
+			if n, ok := want[p]; ok {
+				used[n] = true
+			}
+		}
+		if len(f.bound) != len(used) {
+			t.Fatalf("seed %d: bound %v for %d gateways", seed, f.bound, len(used))
+		}
 	}
 }

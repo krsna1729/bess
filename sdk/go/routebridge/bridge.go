@@ -83,7 +83,10 @@ type Bridge struct {
 	links  map[int]uint32 // ifindex -> router interface
 	wanted map[netip.Prefix]router.Neighbor
 	carry  []event // decoded beyond MaxBatch, for the next update
-	held   bool    // the controller holds routes for a gateway: call Settle
+	held   bool    // the controller holds routes for a gateway: call settle
+	settle func(context.Context) (router.Result, error)
+	tried  time.Time // the last settle
+	first  time.Time // the first complete table was written
 
 	mu     sync.Mutex
 	status Status
@@ -133,10 +136,11 @@ func New(ctl *router.Controller, cfg Config) (*Bridge, error) {
 		log = slog.Default()
 	}
 	ctl.HoldUnresolved(ResolveWait)
-	return &Bridge{cfg: cfg, ctl: ctl, check: ctl.Check, log: log, ready: make(chan struct{})}, nil
+	return &Bridge{cfg: cfg, ctl: ctl, check: ctl.Check, log: log, ready: make(chan struct{}), settle: ctl.Settle}, nil
 }
 
-// Ready is closed once the router holds the first complete table.
+// Ready is closed once the router holds the first complete table: at most
+// ResolveWait after it was written, routes held for a gateway included.
 func (b *Bridge) Ready() <-chan struct{} { return b.ready }
 
 // Status reports the last observation.
@@ -172,12 +176,11 @@ func (b *Bridge) Run(ctx context.Context) error {
 	var retry time.Time
 	for ctx.Err() == nil {
 		if !retry.IsZero() {
-			select {
-			case <-ctx.Done():
-				continue
-			case <-time.After(time.Until(retry)):
-			}
+			b.pause(ctx, retry)
 			retry = time.Time{}
+			if ctx.Err() != nil {
+				continue
+			}
 		}
 		var err error
 		wrote := true
@@ -201,7 +204,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			}
 			restarts = 0
 			dump = err != nil
-		} else {
+		} else if err = b.trySettle(ctx); err == nil {
 			fired := false
 			if !drainFirst {
 				select {
@@ -215,11 +218,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 				err = b.wrote(b.ctl.Resync(ctx))
 			} else {
 				if len(b.carry) == 0 {
-					timeout := 100
-					if b.held {
-						timeout = int(settlePoll / time.Millisecond)
-					}
-					if werr := s.wait(timeout); werr != nil {
+					if werr := s.wait(b.poll()); werr != nil {
 						return fmt.Errorf("%w poll: %v", errSocket, werr)
 					}
 				}
@@ -251,8 +250,64 @@ func (b *Bridge) Run(ctx context.Context) error {
 
 // wrote notes whether the controller holds routes after a call.
 func (b *Bridge) wrote(res router.Result, err error) error {
-	b.held = err == nil && res.Waiting != 0
+	b.held = res.Waiting != 0
 	return err
+}
+
+// trySettle moves held routes whose wait is over, at most every settlePoll.
+// It needs no current mirror, so a dump that restarts, or a write that backs
+// off, does not prolong a wait.
+func (b *Bridge) trySettle(ctx context.Context) error {
+	if !b.held || time.Since(b.tried) < settlePoll {
+		return nil
+	}
+	b.tried = time.Now()
+	err := b.wrote(b.settle(ctx))
+	if err == nil {
+		b.announce()
+	}
+	return err
+}
+
+// pause waits until t, settling held routes meanwhile; a failure stops that,
+// for the retry that follows reports it.
+func (b *Bridge) pause(ctx context.Context, t time.Time) {
+	for failed := false; ctx.Err() == nil; {
+		left := time.Until(t)
+		if left <= 0 {
+			return
+		}
+		if b.held && !failed {
+			left = min(left, settlePoll)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(left):
+		}
+		if !failed {
+			failed = b.trySettle(ctx) != nil
+		}
+	}
+}
+
+// poll is how many milliseconds to wait for a notification.
+func (b *Bridge) poll() int {
+	if b.held {
+		return int(settlePoll / time.Millisecond)
+	}
+	return 100
+}
+
+// announce closes ready when the first table is in the router.
+func (b *Bridge) announce() {
+	if b.first.IsZero() || (b.held && time.Since(b.first) < ResolveWait) {
+		return
+	}
+	select {
+	case <-b.ready:
+	default:
+		close(b.ready)
+	}
 }
 
 var errSocket = errors.New("routebridge: netlink")
@@ -262,13 +317,10 @@ func (b *Bridge) succeed() {
 	b.status.LastSync, b.status.LastError = time.Now(), ""
 	b.status.Installed = len(b.wanted)
 	b.mu.Unlock()
-	select {
-	case <-b.ready:
-	default:
-		if b.rib != nil && !b.held {
-			close(b.ready)
-		}
+	if b.rib != nil && b.first.IsZero() {
+		b.first = time.Now()
 	}
+	b.announce()
 }
 
 func (b *Bridge) fail(err error) {
@@ -323,6 +375,9 @@ func (b *Bridge) snapshot(ctx context.Context, s *socket) (*table, map[int]uint3
 	var last netip.Addr                  // the address the latest dump datagram ended at
 	announced := map[netip.Prefix]bool{} // IPv6 mirrored prefixes added meanwhile
 	for done := false; !done; {
+		if serr := b.trySettle(ctx); serr != nil {
+			return nil, nil, serr
+		}
 		data, rerr := s.read()
 		if errors.Is(rerr, errNoBuffers) {
 			return nil, nil, errIncomplete
@@ -334,7 +389,7 @@ func (b *Bridge) snapshot(ctx context.Context, s *socket) (*table, map[int]uint3
 			if cerr := ctx.Err(); cerr != nil {
 				return nil, nil, cerr
 			}
-			if werr := s.wait(100); werr != nil {
+			if werr := s.wait(b.poll()); werr != nil {
 				return nil, nil, fmt.Errorf("%w: %v", errSocket, werr)
 			}
 			continue
@@ -415,13 +470,10 @@ func (b *Bridge) drain(ctx context.Context, s *socket) (dump, wrote bool, err er
 	if ambiguous {
 		return true, false, nil
 	}
-	switch {
-	case len(changes) != 0:
-		return false, true, b.wrote(b.ctl.Update(ctx, changes...))
-	case b.held:
-		return false, true, b.wrote(b.ctl.Settle(ctx))
+	if len(changes) == 0 {
+		return false, false, nil
 	}
-	return false, false, nil
+	return false, true, b.wrote(b.ctl.Update(ctx, changes...))
 }
 
 // changes folds events into the mirror and returns what the router must
