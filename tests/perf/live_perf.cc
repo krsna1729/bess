@@ -1643,7 +1643,8 @@ class RouteChurn {
 // With the workers paused and every change undone. The packets so far: each
 // left the router, by a gate the changes allow, and changes that move packets
 // to another gate moved some. Then the packets of a further 50 ms: each left by
-// the original gate, so every change took effect both ways.
+// the original gate, so no route in use was left withdrawn or moved. Gates do
+// not show what a mac or idle change did.
 void CheckForwarding(bess::sdk::Client &client, Change change) {
   const double sent = OutPackets(client, {"src"});
   const double fallback = OutPackets(client, {"rt"}, 0);
@@ -2142,6 +2143,9 @@ int Main(int argc, char **argv) {
       continue;
     }
     tests.push_back(t);
+  }
+  if (tests.empty() && skipped_plugin == 0) {
+    throw std::runtime_error("--tests " + tests_arg + " names no test (see --list)");
   }
   if (skipped_plugin > 0) {
     std::fprintf(stderr, "note: %d test(s) skipped (they need --plugin DIR)\n", skipped_plugin);
