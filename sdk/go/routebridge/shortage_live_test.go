@@ -6,6 +6,8 @@ package routebridge
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"net/netip"
 	"strings"
 	"testing"
@@ -181,6 +183,48 @@ func TestLiveGroupsLeftBehind(t *testing.T) {
 	l.eventually("the range owned again", br, map[string]string{q: b})
 }
 
+// quiet checks that for half a second no transaction is sent on l's client and
+// the router's tables stay as they are. The daemon's resource generation would
+// not do: it counts every Router's writes, and each gateway that does not
+// answer, also one an earlier test left bound, is a write of its own Router
+// about every 8 s, as it becomes unreachable and is tried again.
+func (l *liveGroups) quiet(when string) {
+	l.t.Helper()
+	before, sent := l.contents(), l.sent.Load()
+	time.Sleep(500 * time.Millisecond)
+	after, n := l.contents(), l.sent.Load()-sent
+	if n == 0 && maps.Equal(before, after) {
+		return
+	}
+	l.t.Errorf("%d transactions sent in half a second %s", n, when)
+	for k, v := range before {
+		if after[k] != v {
+			l.t.Logf("- %s: %s", k, v)
+		}
+	}
+	for k, v := range after {
+		if before[k] != v {
+			l.t.Logf("+ %s: %s", k, v)
+		}
+	}
+}
+
+// contents is every entry of the router's tables by table and key.
+func (l *liveGroups) contents() map[string]string {
+	l.t.Helper()
+	snap, err := l.c.Pipeline(l.t.Context(), bess.WithResources(l.name+"/routes", l.name+"/neighbors", l.name+"/groups"))
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, r := range snap.Pipeline.GetResources() {
+		for _, e := range r.GetEntries() {
+			out[fmt.Sprint(r.GetName(), " ", l.fields(e.GetKey()))] = fmt.Sprint(l.fields(e.GetValue()))
+		}
+	}
+	return out
+}
+
 // A multipath route starving over the gateway that another route waits for does
 // not take it away: the wait ends with its time, and nothing is written
 // meanwhile or after.
@@ -211,27 +255,12 @@ func TestLiveAWaitEndsBesideAShortage(t *testing.T) {
 			t.Fatalf("status %+v", br.Status())
 		}
 	}
-	version := func() uint64 {
-		snap, err := l.c.Pipeline(t.Context(), bess.WithResources("wait/routes"))
-		if err == nil && snap.Version.ResourceGeneration == nil {
-			t.Fatal("the daemon does not count its transactions")
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		return *snap.Version.ResourceGeneration
-	}
 	time.Sleep(100 * time.Millisecond)
-	before := version()
-	time.Sleep(500 * time.Millisecond)
-	if n := version() - before; n != 0 {
-		t.Errorf("%d transactions in half a second of waiting", n)
-	}
+	l.quiet("of waiting")
 	t.Logf("the wait ended after %v more", l.within(ResolveWait+time.Second, q, seven))
 	time.Sleep(200 * time.Millisecond)
-	before = version()
-	time.Sleep(500 * time.Millisecond)
-	if n := version() - before; n != 0 || br.Status().Router.Waiting != 0 || br.Status().LastError != "" {
-		t.Errorf("%d transactions after the wait, status %+v", n, br.Status())
+	l.quiet("after the wait")
+	if s := br.Status(); s.Router.Waiting != 0 || s.LastError != "" {
+		t.Errorf("status %+v", s)
 	}
 }

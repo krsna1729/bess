@@ -16,9 +16,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -55,6 +57,7 @@ type liveGroups struct {
 	t     *testing.T
 	name  string
 	c     *bess.Client
+	sent  atomic.Int64 // transactions sent on c, applied or not
 	types func(string) *dynamicpb.Message
 }
 
@@ -64,7 +67,13 @@ func newLiveGroups(t *testing.T, name string) *liveGroups {
 	if addr == "" || os.Getenv("ROUTEBRIDGE_NETNS") != "1" {
 		t.Skip("needs a disposable network namespace (ROUTEBRIDGE_NETNS=1) and an idle bessd (BESS_ROUTER_LIVE)")
 	}
-	c, err := bess.Dial(addr)
+	l := &liveGroups{t: t, name: name}
+	c, err := bess.Dial(addr, grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		if method == pb.Control_ApplyTransaction_FullMethodName {
+			l.sent.Add(1)
+		}
+		return invoke(ctx, method, req, reply, cc, opts...)
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,13 +86,13 @@ func newLiveGroups(t *testing.T, name string) *liveGroups {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &liveGroups{t: t, name: name, c: c, types: func(name string) *dynamicpb.Message {
+	l.c, l.types = c, func(name string) *dynamicpb.Message {
 		d, err := files.FindDescriptorByName(pr.FullName(name))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return dynamicpb.NewMessage(d.(pr.MessageDescriptor))
-	}}
+	}
 	arg := l.types("bess.pb.RouterArg")
 	if err := protojson.Unmarshal([]byte(`{"mode":"ROUTE_MODE_DESTINATION","max_next_hops":"64","max_domains":"2","max_groups":"8","max_neighbors":"12",
 		"max_ipv4_routes":"16","max_ipv6_routes":"16","interfaces":[
