@@ -24,13 +24,22 @@ type linuxRoute struct {
 	Type      uint8
 	TOS       uint8
 	Multipath bool
-	NH        uint32 // RTA_NH_ID: a nexthop object, whose deletion flushes the route silently
-	alias     string // what else tells two routes of one metric apart; scale: bounded by one netlink message
-	Source    bool   // matches some sources only (rtm_src_len, RTA_SRC)
-	Dead      bool   // RTNH_F_DEAD: Linux keeps the route and forwards around it
+	Hops      []nextHop // of a multipath route, dead ones left out
+	NH        uint32    // RTA_NH_ID: a nexthop object, whose deletion flushes the route silently
+	alias     string    // what else tells two routes of one metric apart; scale: bounded by one netlink message
+	Source    bool      // matches some sources only (rtm_src_len, RTA_SRC)
+	Dead      bool      // RTNH_F_DEAD: Linux keeps the route and forwards around it
 	// Unrepresentable: a gateway of another family (RTA_VIA), an
-	// encapsulation (RTA_ENCAP) or a rewritten destination (RTA_NEWDST).
+	// encapsulation (RTA_ENCAP) or a rewritten destination (RTA_NEWDST), of
+	// the route or of a live next hop, or a multipath list that does not parse.
 	Unrepresentable bool
+}
+
+// nextHop is one live next hop of a multipath route.
+type nextHop struct {
+	Gateway netip.Addr // invalid: none (on-link)
+	OIF     int
+	Weight  uint32
 }
 
 type identity struct {
@@ -141,6 +150,55 @@ func nexthopID(b []byte) uint32 {
 	return 0
 }
 
+const rtnexthopLen = 8
+
+// parseMultipath decodes RTA_MULTIPATH: struct rtnexthop (length, flags,
+// weight - 1, ifindex), each with its own attributes. Linux flags a next hop
+// it forwards around RTNH_F_DEAD (its link is down, or has no carrier and the
+// interface ignores such routes) and keeps it listed; only the live ones are
+// returned. IPv4, IPv6 and nexthop-object groups are reported alike. ok is
+// false if a live one cannot be represented, or the list is malformed.
+func parseMultipath(b []byte, size int) (hops []nextHop, ok bool) {
+	for len(b) != 0 {
+		if len(b) < rtnexthopLen {
+			return nil, false
+		}
+		n := int(binary.NativeEndian.Uint16(b))
+		if n < rtnexthopLen || n > len(b) {
+			return nil, false
+		}
+		h := nextHop{OIF: int(int32(binary.NativeEndian.Uint32(b[4:]))), Weight: uint32(b[3]) + 1}
+		live, attrs := b[2]&unix.RTNH_F_DEAD == 0, b[rtnexthopLen:n]
+		b = b[min((n+3)&^3, len(b)):]
+		for len(attrs) != 0 {
+			if len(attrs) < 4 {
+				return nil, false
+			}
+			alen := int(binary.NativeEndian.Uint16(attrs))
+			if alen < 4 || alen > len(attrs) {
+				return nil, false
+			}
+			v := attrs[4:alen]
+			switch binary.NativeEndian.Uint16(attrs[2:]) & 0x3fff {
+			case unix.RTA_GATEWAY:
+				if len(v) != size {
+					return nil, false
+				}
+				h.Gateway, _ = netip.AddrFromSlice(v)
+			case unix.RTA_VIA, unix.RTA_ENCAP, unix.RTA_NEWDST:
+				if live {
+					return nil, false
+				}
+			}
+			attrs = attrs[min((alen+3)&^3, len(attrs)):]
+		}
+		if live {
+			hops = append(hops, h)
+		}
+	}
+	return hops, true
+}
+
 func parseRoute(b []byte) (linuxRoute, bool, error) {
 	if len(b) < rtmsgLen {
 		return linuxRoute{}, false, errors.New("routebridge: short rtmsg")
@@ -212,7 +270,10 @@ func parseRoute(b []byte) (linuxRoute, bool, error) {
 				alias = binary.NativeEndian.AppendUint32(append(alias, rtaNHID), r.NH)
 			}
 		case unix.RTA_MULTIPATH, unix.RTA_PREFSRC, unix.RTA_METRICS:
-			r.Multipath = r.Multipath || atype == unix.RTA_MULTIPATH
+			if atype == unix.RTA_MULTIPATH {
+				hops, ok := parseMultipath(v, size)
+				r.Multipath, r.Hops, r.Unrepresentable = true, hops, r.Unrepresentable || !ok
+			}
 			alias = binary.NativeEndian.AppendUint16(alias, atype)
 			alias = binary.NativeEndian.AppendUint16(alias, uint16(len(v)))
 			alias = append(alias, v...)

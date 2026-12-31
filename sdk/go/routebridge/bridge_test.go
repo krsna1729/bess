@@ -113,7 +113,7 @@ func testBridge() *Bridge {
 			return nil
 		},
 		rib: &table{routes: map[netip.Prefix]map[identity]linuxRoute{}}, links: map[int]uint32{2: 1, 3: 2},
-		wanted: map[netip.Prefix]router.Neighbor{},
+		wanted: map[netip.Prefix]target{},
 	}
 }
 

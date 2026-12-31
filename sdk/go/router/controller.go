@@ -5,6 +5,7 @@ package router
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
@@ -31,15 +32,30 @@ type Neighbor struct {
 	Address   netip.Addr
 }
 
-// Route forwards Prefix in Domain to the next hop bound to Via.
+// MaxWeight bounds the weights of one route's Paths, summed after they are
+// divided by their greatest common divisor: the Router's group has as many
+// selection slots (NextHopGroup::kMaxMembers).
+const MaxWeight = 64
+
+// Path is one neighbor of a multipath route and its share of the flows.
+type Path struct {
+	Neighbor Neighbor
+	Weight   uint32 // relative to the other paths' weights, not 0
+}
+
+// Route forwards Prefix in Domain to Via, or spreads its flows over Paths by
+// weight: exactly one of the two is set. The order of Paths means nothing, a
+// repeated neighbor adds its weights, and one distinct neighbor is the same as
+// Via. More than one needs a controller that owns groups (Ownership).
 type Route struct {
 	Domain uint32
 	Prefix netip.Prefix
 	Via    Neighbor
+	Paths  []Path
 }
 
 // Change installs Route, or with Withdraw removes the route at its
-// (Domain, Prefix), whatever its Via.
+// (Domain, Prefix), whatever its Via or Paths.
 type Change struct {
 	Route    Route
 	Withdraw bool
@@ -56,14 +72,21 @@ type Change struct {
 //     default, a group) is foreign: an exact collision with it is reported
 //     and withheld, never overwritten. A more specific route still wins by
 //     longest-prefix match.
+//   - FirstGroup..LastGroup (inclusive; 0, 0: none) are next-hop group ids no
+//     one else uses, in any domain. Routes with several Paths need one group
+//     per distinct set, and one spare: without it, a set that changes is
+//     withdrawn while its group's id is released. When the resolver is full as
+//     well, a neighbor that several sets lose at once needs a spare for each.
 type Ownership struct {
-	FirstID, LastID uint32
-	Domains         []uint32
+	FirstID, LastID       uint32
+	Domains               []uint32
+	FirstGroup, LastGroup uint32
 }
 
 // Result counts one call's confirmed writes.
 type Result struct {
 	Upserted, Erased, Bound, Unbound int
+	GroupsWritten, GroupsErased      int
 	Transactions                     int
 	Collisions                       int // desired routes withheld: a foreign route holds the key
 	Waiting                          int // routes held until their gateway resolves (HoldUnresolved): call Settle
@@ -71,11 +94,11 @@ type Result struct {
 
 // Status describes the controller's confirmed view.
 type Status struct {
-	Routes, Neighbors int     // owned entries as last confirmed
-	Collisions        []Route // desired routes a foreign route holds, sorted
-	Quarantined       int     // ids of an unresolved transaction, never reused
-	Uncertain         string  // the request id awaiting an outcome, if any
-	Waiting           int     // routes held until their gateway resolves
+	Routes, Neighbors, Groups int     // owned entries as last confirmed
+	Collisions                []Route // desired routes a foreign route holds, sorted
+	Quarantined               int     // ids of an unresolved transaction, never reused
+	Uncertain                 string  // the request id awaiting an outcome, if any
+	Waiting                   int     // routes held until their gateway resolves
 }
 
 // UncertainError is a transaction whose outcome is unknown. The next call
@@ -95,9 +118,54 @@ type key struct {
 	prefix netip.Prefix
 }
 
+// ref is what a route names: a next-hop id, or a group id with groupBit set.
+// Router ids fit 24 bits (Target.validate). 0 names nothing.
+type ref uint32
+
+const groupBit ref = 1 << 31
+
+func (r ref) group() bool { return r&groupBit != 0 }
+func (r ref) id() uint32  { return uint32(r &^ groupBit) }
+
+// set is the canonical content of a group: distinct neighbors in order, with
+// weights that have no common divisor. There is one *set per content
+// (Controller.sets), so equal pointers mean equal content.
+type set struct {
+	key     string
+	members []Path
+	id      ref // the group routes are planned through; 0 while unwritten
+	want    int // desired, non-colliding routes through it
+}
+
+// dest is where a desired route goes: a set, or without one a neighbor.
+type dest struct {
+	n Neighbor
+	s *set
+}
+
+// group is a written, immutable group: its content and the distinct next-hop
+// ids it names.
+type group struct {
+	s    *set
+	hops []ref
+}
+
+// idRange is one owned range of ids.
+type idRange struct {
+	first, last, cursor ref
+}
+
+func (r idRange) owns(id ref) bool { return id != 0 && id >= r.first && id <= r.last }
+func (r idRange) size() int {
+	if r.first == 0 {
+		return 0
+	}
+	return int(r.last-r.first) + 1
+}
+
 type hop struct {
-	id   uint32 // the bound id routes are planned through; 0 while unbound
-	want int    // desired, non-colliding routes through this neighbor
+	id   ref // the bound id routes are planned through; 0 while unbound
+	want int // desired, non-colliding routes and desired sets through this neighbor
 	// While set, and until then, the router may not have resolved it: routes
 	// that forward some other way are not moved to it (HoldUnresolved).
 	until time.Time
@@ -105,18 +173,25 @@ type hop struct {
 
 type opKind uint8
 
+// In the order a transaction stages them: the daemon counts resolver capacity
+// operation by operation. It checks references on the final state.
 const (
-	opErase opKind = iota
-	opUnbind
+	opUnbind opKind = iota
 	opBind
+	opGroup // write a group
+	opErase
 	opUpsert
+	opUngroup // erase a group
+	opKinds
 )
 
 type op struct {
 	kind opKind
 	k    key
-	id   uint32
+	id   ref
 	n    Neighbor
+	s    *set  // opGroup: its content
+	hops []ref // opGroup: the ids of s.members
 }
 
 type pending struct {
@@ -134,29 +209,36 @@ type Controller struct {
 	domains map[uint32]bool
 	c       *codec
 
-	desired    map[key]Neighbor
-	collided   map[key]bool
-	applied    map[key]uint32 // owned routes as confirmed
-	foreign    map[key]bool   // exact keys in owned domains held by others
-	hops       map[Neighbor]*hop
-	ids        map[uint32]Neighbor // owned bound ids
-	refs       map[uint32]int      // confirmed routes naming each owned id
-	strays     map[uint32]bool     // a second id bound to one neighbor (a late send)
-	reserved   map[uint32]bool     // allocated, not yet confirmed
-	quarantine map[uint32]bool
-	cursor     uint32
+	desired  map[key]dest
+	collided map[key]bool
+	applied  map[key]ref  // owned routes as confirmed
+	foreign  map[key]bool // exact keys in owned domains held by others
+	hops     map[Neighbor]*hop
+	sets     map[string]*set  // by content: desired, written or being planned
+	ids      map[ref]Neighbor // owned bound ids
+	groups   map[ref]*group   // owned written groups
+	refs     map[ref]int      // confirmed routes naming each owned id, and groups naming each hop
+	// Owned entries to move off and release: a second id bound to one neighbor
+	// (a late send), a second group of one content, a group naming a stray hop.
+	strays     map[ref]bool
+	reserved   map[ref]bool // allocated, not yet confirmed
+	quarantine map[ref]bool
+	hopIDs     idRange
+	groupIDs   idRange
 	dirty      map[key]bool
 	dirtyHops  map[Neighbor]bool
+	dirtySets  map[*set]bool
 	pending    *pending
 	reload     bool // the confirmed view is unknown until a load succeeds
 	budget     int  // retirements one transaction may declare
 	examined   int  // units phase two examined, so tests count planning work
 	bound      int  // bindings in the router, owned or not, as last read and confirmed
 
-	hold    time.Duration             // 0: routes never wait for a gateway
-	held    map[key]Neighbor          // routes waiting, and for which gateway; not dirty
-	heldFor map[Neighbor]map[key]bool // the same, by gateway
-	planned int                       // keys flushes planned, so tests count the work
+	hold    time.Duration         // 0: routes never wait for a gateway
+	held    map[key]dest          // routes waiting, and for what; not dirty
+	heldFor map[dest]map[key]bool // the same, by destination
+	planned int                   // keys flushes planned, so tests count the work
+	visited int                   // neighbors and sets flushes planned, likewise
 }
 
 // Attach reads the target's tables in one snapshot and adopts the owned
@@ -172,6 +254,10 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 	if own.FirstID == 0 || own.FirstID > own.LastID || own.LastID > t.MaxNextHops || len(own.Domains) == 0 {
 		return nil, fmt.Errorf("router: invalid owned id range %d..%d or no domains", own.FirstID, own.LastID)
 	}
+	groups := own.FirstGroup != 0 || own.LastGroup != 0
+	if groups && (own.FirstGroup == 0 || own.FirstGroup > own.LastGroup || own.LastGroup > t.MaxGroups) {
+		return nil, fmt.Errorf("router: invalid owned group range %d..%d (the router has %d)", own.FirstGroup, own.LastGroup, t.MaxGroups)
+	}
 	domains := make(map[uint32]bool, len(own.Domains))
 	for _, d := range own.Domains {
 		if d >= t.MaxDomains || domains[d] {
@@ -179,7 +265,7 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 		}
 		domains[d] = true
 	}
-	c, err := loadCodec(ctx, client, t)
+	c, err := loadCodec(ctx, client, t, groups)
 	if err != nil {
 		// A graph without the router lists no tables for it.
 		if v, verr := client.Pipeline(ctx); verr == nil && (v.Version.DaemonEpoch != t.Epoch || v.Version.Generation != t.Generation) {
@@ -200,9 +286,13 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 	own.Domains = slices.Clone(own.Domains)
 	t.Interfaces = cloneInterfaces(t.Interfaces)
 	ctl := &Controller{client: client, target: t, own: own, domains: domains, c: c, budget: budget,
-		desired: map[key]Neighbor{}, collided: map[key]bool{}, reserved: map[uint32]bool{},
-		quarantine: map[uint32]bool{}, dirty: map[key]bool{}, dirtyHops: map[Neighbor]bool{},
-		held: map[key]Neighbor{}, heldFor: map[Neighbor]map[key]bool{}}
+		hopIDs:  idRange{first: ref(own.FirstID), last: ref(own.LastID)},
+		desired: map[key]dest{}, collided: map[key]bool{}, reserved: map[ref]bool{},
+		quarantine: map[ref]bool{}, dirty: map[key]bool{}, dirtyHops: map[Neighbor]bool{}, dirtySets: map[*set]bool{},
+		held: map[key]dest{}, heldFor: map[dest]map[key]bool{}}
+	if groups {
+		ctl.groupIDs = idRange{first: groupBit | ref(own.FirstGroup), last: groupBit | ref(own.LastGroup)}
+	}
 	if err := ctl.load(ctx); err != nil {
 		return nil, err
 	}
@@ -213,18 +303,20 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 // bound, until the router has resolved that gateway. Only a route whose
 // packets go some other way meanwhile waits: one that moves from another
 // gateway, or one a shorter installed prefix covers. A gateway found
-// unreachable ends the wait. The gateway is bound at once, and everything
+// unreachable ends the wait. A route with several Paths waits until none of
+// its gateways is waited for. The gateway is bound at once, and everything
 // else is written at once; Result.Waiting counts what is held, and Settle
 // writes it. Nothing waits when d is 0 (the default), when the target does
 // not report its neighbors (Capabilities.NeighborAction), or when the
-// resolver or the id range has no room for the old and the new gateways
-// together.
+// resolver, the id range or the group range has no room for the old and the
+// new together.
 func (c *Controller) HoldUnresolved(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.hold = max(d, 0)
+	idle := c.idleGroups()
 	for _, h := range c.hops {
-		c.suspect(h)
+		c.suspect(h, idle)
 	}
 }
 
@@ -232,16 +324,21 @@ func (c *Controller) HoldUnresolved(d time.Duration) {
 // is over, and finishes what a failed call left. Call it while Result.Waiting
 // is not zero; before the first Replace it withdraws every adopted route, as
 // Update does. scale: one read of the
-// router's neighbors, and O(routes held for a gateway) when it settled.
+// router's neighbors, O(gateways waited for), and O(routes held for a gateway)
+// when it settled.
 func (c *Controller) Settle(ctx context.Context) (Result, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.held) != 0 {
-		c.ask(ctx, slices.Collect(maps.Keys(c.heldFor)))
+		var on []Neighbor
+		for d := range c.heldFor {
+			on = d.neighbors(on)
+		}
+		c.ask(ctx, on)
 	}
 	ended, now := false, time.Now()
-	for n, keys := range c.heldFor {
-		if c.hops[n].unsettled(now) {
+	for d, keys := range c.heldFor {
+		if c.unsettled(d, now) {
 			continue
 		}
 		ended = true
@@ -250,48 +347,106 @@ func (c *Controller) Settle(ctx context.Context) (Result, error) {
 		}
 	}
 	// What an earlier call could not finish is due as well.
-	unfinished := c.pending != nil || c.reload || len(c.dirty) != 0 || len(c.dirtyHops) != 0
+	unfinished := c.pending != nil || c.reload || len(c.dirty) != 0 || len(c.dirtyHops) != 0 || len(c.dirtySets) != 0
 	if !ended && !unfinished {
 		return Result{Waiting: len(c.held), Collisions: len(c.collided)}, nil
 	}
 	return c.flush(ctx)
 }
 
-// holdRoute keeps k out of planning until its gateway settles or its desired
-// neighbor changes.
-func (c *Controller) holdRoute(k key, n Neighbor) {
-	c.held[k] = n
-	if c.heldFor[n] == nil {
-		c.heldFor[n] = map[key]bool{}
+// holdRoute keeps k out of planning until its gateways settle or its desired
+// destination changes.
+func (c *Controller) holdRoute(k key, d dest) {
+	c.held[k] = d
+	if c.heldFor[d] == nil {
+		c.heldFor[d] = map[key]bool{}
 	}
-	c.heldFor[n][k] = true
+	c.heldFor[d][k] = true
 }
 
-// release plans k again, with the gateway it leaves if it moves.
+// release plans k again, with what it leaves if it moves.
 func (c *Controller) release(k key) {
-	n, ok := c.held[k]
+	d, ok := c.held[k]
 	if !ok {
 		return
 	}
 	delete(c.held, k)
-	if delete(c.heldFor[n], k); len(c.heldFor[n]) == 0 {
-		delete(c.heldFor, n)
+	if delete(c.heldFor[d], k); len(c.heldFor[d]) == 0 {
+		delete(c.heldFor, d)
 	}
-	c.dirty[k], c.dirtyHops[n] = true, true
+	c.dirty[k] = true
+	if d.s == nil {
+		c.dirtyHops[d.n] = true
+	} else {
+		c.dirtySets[d.s] = true
+	}
 	if id, ok := c.applied[k]; ok {
-		c.dirtyHops[c.ids[id]] = true
+		c.markRef(id)
 	}
 }
 
+// markRef plans what id is, and what releasing it could release.
+func (c *Controller) markRef(id ref) {
+	if !id.group() {
+		c.dirtyHops[c.ids[id]] = true
+		return
+	}
+	g := c.groups[id]
+	c.dirtySets[g.s] = true
+	for _, h := range g.hops {
+		c.dirtyHops[c.ids[h]] = true
+	}
+}
+
+// neighbors appends the gateways of d to to.
+func (d dest) neighbors(to []Neighbor) []Neighbor {
+	if d.s == nil {
+		return append(to, d.n)
+	}
+	for _, m := range d.s.members {
+		to = append(to, m.Neighbor)
+	}
+	return to
+}
+
+// ref is the id routes to d name; 0 while it is unbound or unwritten.
+func (c *Controller) ref(d dest) ref {
+	if d.s != nil {
+		return d.s.id
+	}
+	return c.hops[d.n].id
+}
+
+// unsettled reports whether a gateway of d is still waited for.
+func (c *Controller) unsettled(d dest, now time.Time) bool {
+	if d.s == nil {
+		return c.hops[d.n].unsettled(now)
+	}
+	return slices.ContainsFunc(d.s.members, func(m Path) bool { return c.hops[m.Neighbor].unsettled(now) })
+}
+
 // suspect makes routes wait for a binding this controller did not see
-// resolve: an adopted one that no route uses.
-func (c *Controller) suspect(h *hop) {
-	if c.hold != 0 && h.id != 0 && c.refs[h.id] == 0 {
+// resolve: an adopted one that no route uses, directly or through a group.
+func (c *Controller) suspect(h *hop, idle map[ref]int) {
+	if c.hold != 0 && h.id != 0 && c.refs[h.id] == idle[h.id] {
 		h.until = time.Now().Add(c.hold)
 	}
 }
 
-func (c *Controller) owns(id uint32) bool { return id >= c.own.FirstID && id <= c.own.LastID }
+// idleGroups counts, for each hop, the groups naming it that no route names.
+// scale: O(owned groups), only at a load and in HoldUnresolved.
+func (c *Controller) idleGroups() map[ref]int {
+	idle := map[ref]int{}
+	for id, g := range c.groups {
+		if c.refs[id] != 0 {
+			continue
+		}
+		for _, h := range g.hops {
+			idle[h]++
+		}
+	}
+	return idle
+}
 
 // Target is the router this controller writes.
 func (c *Controller) Target() Target {
@@ -319,11 +474,15 @@ func (c *Controller) Ownership() Ownership {
 }
 
 // load replaces the confirmed view with the daemon's and marks everything for
-// planning. scale: one filtered GetPipeline, O(entries in the three tables),
-// bounded by bess.MaxMessageBytes; never a paged scan, whose gaps would read
-// as withdrawals.
+// planning. scale: one filtered GetPipeline, O(entries in the router's
+// tables), bounded by bess.MaxMessageBytes; never a paged scan, whose gaps
+// would read as withdrawals.
 func (c *Controller) load(ctx context.Context) error {
-	snap, err := c.client.Pipeline(ctx, bess.WithResources(c.c.hops.Name, c.c.neighbors.Name, c.c.routes.Name))
+	tables := []string{c.c.hops.Name, c.c.neighbors.Name, c.c.routes.Name}
+	if c.groupIDs.first != 0 {
+		tables = append(tables, c.c.groups.Name)
+	}
+	snap, err := c.client.Pipeline(ctx, bess.WithResources(tables...))
 	if err != nil {
 		// A graph without the router refuses the filtered read: tell that
 		// from a failed read by the topology's version.
@@ -345,19 +504,19 @@ func (c *Controller) load(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if id := getUint(k, 1); c.owns(id) {
+		if id := getUint(k, 1); c.hopIDs.owns(ref(id)) {
 			return fmt.Errorf("router: static next hop %d is inside the owned range", id)
 		}
 	}
-	ids, maxID := map[uint32]Neighbor{}, uint32(0)
+	ids, maxID := map[ref]Neighbor{}, ref(0)
 	c.bound = len(contents[c.c.neighbors.Name])
 	for _, e := range contents[c.c.neighbors.Name] {
 		k, err := decode(e.GetKey(), c.c.id)
 		if err != nil {
 			return err
 		}
-		id := getUint(k, 1)
-		if !c.owns(id) {
+		id := ref(getUint(k, 1))
+		if !c.hopIDs.owns(id) {
 			continue
 		}
 		v, err := decode(e.GetValue(), c.c.binding)
@@ -374,7 +533,12 @@ func (c *Controller) load(ctx context.Context) error {
 		}
 		ids[id], maxID = n, max(maxID, id)
 	}
-	applied, foreign, refs := map[key]uint32{}, map[key]bool{}, map[uint32]int{}
+	refs := map[ref]int{}
+	groups, maxGroup, gerr := c.loadGroups(contents[c.c.groups.Name], ids, refs)
+	if gerr != nil {
+		return gerr
+	}
+	applied, foreign := map[key]ref{}, map[key]bool{}
 	for _, e := range contents[c.c.routes.Name] {
 		km, err := decode(e.GetKey(), c.c.key)
 		if err != nil {
@@ -389,14 +553,18 @@ func (c *Controller) load(ctx context.Context) error {
 			return err
 		}
 		k := key{getUint(km, 3), netip.PrefixFrom(a, int(getUint(km, 2)))}
-		id := getUint(vm, 1)
+		id, what := ref(getUint(vm, 1)), "id"
+		if g := getUint(vm, 2); id == 0 && g != 0 {
+			id, what = groupBit|ref(g), "group"
+		}
+		owned := c.hopIDs.owns(id) || c.groupIDs.owns(id)
 		switch {
-		case c.owns(id) && (!c.domains[k.domain] || ids[id] == (Neighbor{})):
-			return fmt.Errorf("router: route %s in domain %d names owned id %d it may not", k.prefix, k.domain, id)
+		case owned && (!c.domains[k.domain] || (ids[id] == Neighbor{} && groups[id] == nil)):
+			return fmt.Errorf("router: route %s in domain %d names owned %s %d it may not", k.prefix, k.domain, what, id.id())
 		case !c.domains[k.domain]:
 		case !k.prefix.IsValid() || k.prefix != k.prefix.Masked():
 			return fmt.Errorf("router: invalid route key %s", k.prefix)
-		case c.owns(id):
+		case owned:
 			applied[k] = id
 			refs[id]++
 		default:
@@ -406,7 +574,7 @@ func (c *Controller) load(ctx context.Context) error {
 	// One id per neighbor is planned through: the most referenced, then the
 	// lowest. Any other was bound by a send that arrived after its outcome
 	// was given up; its routes move off it and it is unbound.
-	hops, strays := map[Neighbor]*hop{}, map[uint32]bool{}
+	hops, strays := map[Neighbor]*hop{}, map[ref]bool{}
 	for id, n := range ids {
 		h := hops[n]
 		switch {
@@ -418,35 +586,117 @@ func (c *Controller) load(ctx context.Context) error {
 			strays[id] = true
 		}
 	}
+	// So for groups: one per content, and none that keeps a stray hop bound.
+	sets := map[string]*set{}
+	for id, g := range groups {
+		if have := sets[g.s.key]; have != nil {
+			g.s = have
+		} else {
+			sets[g.s.key] = g.s
+		}
+		switch s := g.s; {
+		case slices.ContainsFunc(g.hops, func(h ref) bool { return strays[h] }):
+			strays[id] = true
+		case s.id == 0:
+			s.id = id
+		case refs[id] > refs[s.id] || (refs[id] == refs[s.id] && id < s.id):
+			strays[s.id], s.id = true, id
+		default:
+			strays[id] = true
+		}
+	}
 	before := c.hops
 	c.applied, c.foreign, c.hops, c.ids, c.refs, c.strays = applied, foreign, hops, ids, refs, strays
+	c.groups, c.sets = groups, sets
+	idle := c.idleGroups()
 	for n, h := range hops {
 		if old := before[n]; old != nil && old.id != 0 {
 			h.until = old.until // a readback does not end a wait
 		} else {
-			c.suspect(h)
+			c.suspect(h, idle)
 		}
 	}
 	clear(c.held) // markAll plans every route
 	clear(c.heldFor)
-	c.cursor = c.own.FirstID
-	if maxID != 0 && maxID < c.own.LastID {
-		c.cursor = maxID + 1 // the longest grace before an id is reused
-	}
+	c.hopIDs.restart(maxID)
+	c.groupIDs.restart(maxGroup)
 	clear(c.collided)
-	for k, n := range c.desired {
+	for k, d := range c.desired {
+		if d.s != nil {
+			if have := sets[d.s.key]; have != nil {
+				d.s = have
+			} else {
+				d.s.id, d.s.want = 0, 0
+				sets[d.s.key] = d.s
+			}
+			c.desired[k] = d
+		}
 		if foreign[k] {
 			c.collided[k] = true
 		} else {
-			c.hop(n).want++
+			c.want(d, 1)
 		}
 	}
 	// What was dirty against the old view is planned against this one.
 	clear(c.dirty)
 	clear(c.dirtyHops)
+	clear(c.dirtySets)
 	c.markAll()
 	c.reload = false
 	return nil
+}
+
+// loadGroups reads the owned groups and counts the ids they name into refs.
+func (c *Controller) loadGroups(entries []*pb.ResourceEntry, ids map[ref]Neighbor, refs map[ref]int) (map[ref]*group, ref, error) {
+	groups, last := map[ref]*group{}, ref(0)
+	for _, e := range entries {
+		k, err := decode(e.GetKey(), c.c.groupID)
+		if err != nil {
+			return nil, 0, err
+		}
+		v, err := decode(e.GetValue(), c.c.group)
+		if err != nil {
+			return nil, 0, err
+		}
+		id, members, standby := groupBit|ref(getUint(k, 1)), getUints(v, 1), getUints(v, 2)
+		if !c.groupIDs.owns(id) {
+			for _, m := range slices.Concat(members, standby) {
+				if c.hopIDs.owns(ref(m)) {
+					return nil, 0, fmt.Errorf("router: group %d names owned id %d it may not", id.id(), m)
+				}
+			}
+			continue
+		}
+		if len(members) == 0 || len(standby) != 0 {
+			return nil, 0, fmt.Errorf("router: owned group %d has no member or a standby one", id.id())
+		}
+		g, paths := &group{}, make([]Path, len(members))
+		for i, m := range members {
+			n, ok := ids[ref(m)]
+			if !ok {
+				return nil, 0, fmt.Errorf("router: owned group %d names id %d, which is not an owned binding", id.id(), m)
+			}
+			paths[i] = Path{n, 1}
+			if !slices.Contains(g.hops, ref(m)) {
+				g.hops = append(g.hops, ref(m))
+				refs[ref(m)]++
+			}
+		}
+		if g.s, err = newSet(paths); err != nil {
+			return nil, 0, fmt.Errorf("router: owned group %d: %w", id.id(), err)
+		}
+		groups[id], last = g, max(last, id)
+	}
+	return groups, last, nil
+}
+
+// restart puts the cursor behind the highest id in use: the longest grace
+// before an id is reused.
+func (r *idRange) restart(highest ref) {
+	r.cursor = r.first
+	if highest != 0 && highest < r.last {
+		r.cursor = highest + 1
+	}
 }
 
 // staleOr names a refusal that means the target moved on.
@@ -468,6 +718,95 @@ func (c *Controller) markAll() {
 	}
 	for n := range c.hops {
 		c.dirtyHops[n] = true
+	}
+	for _, s := range c.sets {
+		c.dirtySets[s] = true
+	}
+}
+
+// newSet is the canonical content of paths. It is not in Controller.sets yet.
+func newSet(paths []Path) (*set, error) {
+	sorted := slices.Clone(paths)
+	slices.SortFunc(sorted, func(a, b Path) int { return compareNeighbor(a.Neighbor, b.Neighbor) })
+	type share struct {
+		n Neighbor
+		w uint64 // a repeated neighbor's weights may add up past 32 bits
+	}
+	var shares []share
+	divisor := uint64(0)
+	for i, p := range sorted {
+		if p.Weight == 0 {
+			return nil, fmt.Errorf("router: neighbor %s has weight 0", p.Neighbor.Address)
+		}
+		if i == 0 || p.Neighbor != sorted[i-1].Neighbor {
+			shares = append(shares, share{n: p.Neighbor})
+		}
+		shares[len(shares)-1].w += uint64(p.Weight)
+	}
+	for _, s := range shares {
+		a, b := divisor, s.w
+		for b != 0 {
+			a, b = b, a%b
+		}
+		divisor = a
+	}
+	s, total := &set{members: make([]Path, 0, len(shares))}, uint64(0)
+	enc := make([]byte, 0, 21*len(shares))
+	for _, sh := range shares {
+		w := sh.w / divisor
+		if total += w; total > MaxWeight {
+			return nil, fmt.Errorf("router: the weights of %d neighbors add up to more than %d", len(shares), MaxWeight)
+		}
+		s.members = append(s.members, Path{sh.n, uint32(w)})
+		a := sh.n.Address.As16() // no neighbor is an IPv4-mapped address
+		enc = binary.BigEndian.AppendUint32(enc, sh.n.Interface)
+		enc = append(append(enc, a[:]...), byte(w))
+	}
+	s.key = string(enc)
+	return s, nil
+}
+
+// intern returns d with the one *set of its content.
+func (c *Controller) intern(d dest) dest {
+	if d.s != nil {
+		if have := c.sets[d.s.key]; have != nil {
+			d.s = have
+		} else {
+			c.sets[d.s.key] = d.s
+		}
+	}
+	return d
+}
+
+// want counts by desired routes to d, and plans what that can bind, write or
+// release.
+func (c *Controller) want(d dest, by int) {
+	if d.s == nil {
+		c.hop(d.n).want += by
+		c.dirtyHops[d.n] = true
+		return
+	}
+	was := d.s.want
+	d.s.want += by
+	c.dirtySets[d.s] = true
+	if was != 0 && d.s.want != 0 {
+		return
+	}
+	for _, m := range d.s.members {
+		c.hop(m.Neighbor).want += by
+		c.dirtyHops[m.Neighbor] = true
+	}
+}
+
+// unwanted reports whether id may be released once nothing names it.
+func (c *Controller) unwanted(id ref) bool {
+	switch {
+	case c.strays[id]:
+		return true
+	case id.group():
+		return c.groups[id].s.want == 0
+	default:
+		return c.hops[c.ids[id]].want == 0
 	}
 }
 
@@ -509,36 +848,68 @@ func family(a netip.Addr) string {
 }
 
 // Check reports whether r is one this controller can install: an owned
-// domain, an enabled family, and a gateway of that family on an interface
-// with an address of it. A caller that mirrors another source withdraws what
-// fails here rather than failing the whole update.
+// domain, an enabled family, and gateways of that family on interfaces with
+// an address of it; for several, owned groups and weights that fit one. A
+// caller that mirrors another source withdraws what fails here rather than
+// failing the whole update.
 func (c *Controller) Check(r Route) error {
+	_, err := c.dest(r)
+	return err
+}
+
+// dest is Check, and where r goes.
+func (c *Controller) dest(r Route) (dest, error) {
 	p := r.Prefix
 	if !c.domains[r.Domain] {
-		return fmt.Errorf("router: domain %d is not owned", r.Domain)
+		return dest{}, fmt.Errorf("router: domain %d is not owned", r.Domain)
 	}
 	if !p.IsValid() || p != p.Masked() || p.Addr().Zone() != "" || p.Addr().Is4In6() {
-		return fmt.Errorf("router: invalid prefix %s", p)
+		return dest{}, fmt.Errorf("router: invalid prefix %s", p)
 	}
 	if c.target.routeLimit(p.Addr().Is4()) == 0 {
-		return fmt.Errorf("router: %s routes are not enabled", family(p.Addr()))
+		return dest{}, fmt.Errorf("router: %s routes are not enabled", family(p.Addr()))
 	}
-	if r.Via.Address.Is4() != p.Addr().Is4() {
-		return fmt.Errorf("router: %s via a gateway of another family", p)
+	via := func(n Neighbor) error {
+		if n.Address.Is4() != p.Addr().Is4() {
+			return fmt.Errorf("router: %s via a gateway of another family", p)
+		}
+		return c.checkNeighbor(n)
 	}
-	return c.checkNeighbor(r.Via)
+	if len(r.Paths) == 0 {
+		return dest{n: r.Via}, via(r.Via)
+	}
+	if r.Via != (Neighbor{}) {
+		return dest{}, fmt.Errorf("router: %s has both a neighbor and paths", p)
+	}
+	for _, path := range r.Paths {
+		if err := via(path.Neighbor); err != nil {
+			return dest{}, err
+		}
+	}
+	s, err := newSet(r.Paths)
+	switch {
+	case err != nil:
+		return dest{}, fmt.Errorf("%w (%s)", err, p)
+	case len(s.members) == 1:
+		return dest{n: s.members[0].Neighbor}, nil
+	case c.groupIDs.first == 0:
+		return dest{}, fmt.Errorf("router: %s has several paths, and the controller owns no groups", p)
+	}
+	return dest{s: s}, nil
 }
 
 // set records one desired route (ok) or its absence.
-func (c *Controller) set(k key, n Neighbor, ok bool) {
+func (c *Controller) set(k key, d dest, ok bool) {
+	if ok {
+		d = c.intern(d)
+	}
 	if old, had := c.desired[k]; had {
-		if ok && old == n {
+		if ok && old == d {
 			return
 		}
 		c.release(k) // it waited for old
 		if !c.collided[k] {
-			c.hop(old).want--
-			c.dirtyHops[old] = true
+			c.want(old, -1)
 		}
 		delete(c.desired, k)
 		delete(c.collided, k)
@@ -547,57 +918,66 @@ func (c *Controller) set(k key, n Neighbor, ok bool) {
 	if !ok {
 		return
 	}
-	c.desired[k] = n
+	c.desired[k] = d
 	if c.foreign[k] {
 		c.collided[k] = true
+		if d.s != nil {
+			c.dirtySets[d.s] = true // prune forgets it if nothing else wants it
+		}
 		return
 	}
-	c.hop(n).want++
-	c.dirtyHops[n] = true
+	c.want(d, 1)
 }
 
 // Replace makes routes the whole desired set. scale: O(desired + owned).
 func (c *Controller) Replace(ctx context.Context, routes []Route) (Result, error) {
-	next := make(map[key]Neighbor, len(routes))
+	next := make(map[key]dest, len(routes))
 	for _, r := range routes {
-		if err := c.Check(r); err != nil {
+		d, err := c.dest(r)
+		if err != nil {
 			return Result{}, err
 		}
 		k := key{r.Domain, r.Prefix}
 		if _, dup := next[k]; dup {
 			return Result{}, fmt.Errorf("router: repeated route %s in domain %d", r.Prefix, r.Domain)
 		}
-		next[k] = r.Via
+		next[k] = d
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for k := range c.desired {
 		if _, ok := next[k]; !ok {
-			c.set(k, Neighbor{}, false)
+			c.set(k, dest{}, false)
 		}
 	}
-	for k, n := range next {
-		c.set(k, n, true)
+	for k, d := range next {
+		c.set(k, d, true)
 	}
 	c.markAll()
 	return c.flush(ctx)
 }
 
-// Update applies changes in order. scale: O(changes), not O(routes).
+// Update applies changes in order. scale: O(changes), not O(routes); a route
+// that takes or leaves a set also costs its members, MaxWeight at most.
 func (c *Controller) Update(ctx context.Context, changes ...Change) (Result, error) {
-	for _, ch := range changes {
+	dests := make([]dest, len(changes))
+	for i, ch := range changes {
 		if ch.Withdraw {
 			if !c.domains[ch.Route.Domain] || !ch.Route.Prefix.IsValid() {
 				return Result{}, fmt.Errorf("router: invalid withdrawal of %s in domain %d", ch.Route.Prefix, ch.Route.Domain)
 			}
-		} else if err := c.Check(ch.Route); err != nil {
-			return Result{}, err
+		} else {
+			d, err := c.dest(ch.Route)
+			if err != nil {
+				return Result{}, err
+			}
+			dests[i] = d
 		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, ch := range changes {
-		c.set(key{ch.Route.Domain, ch.Route.Prefix.Masked()}, ch.Route.Via, !ch.Withdraw)
+	for i, ch := range changes {
+		c.set(key{ch.Route.Domain, ch.Route.Prefix.Masked()}, dests[i], !ch.Withdraw)
 	}
 	return c.flush(ctx)
 }
@@ -623,12 +1003,16 @@ func (c *Controller) Resync(ctx context.Context) (Result, error) {
 func (c *Controller) Status() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s := Status{Routes: len(c.applied), Neighbors: len(c.ids), Quarantined: len(c.quarantine), Waiting: len(c.held)}
+	s := Status{Routes: len(c.applied), Neighbors: len(c.ids), Groups: len(c.groups), Quarantined: len(c.quarantine), Waiting: len(c.held)}
 	if c.pending != nil {
 		s.Uncertain = c.pending.requestID
 	}
 	for k := range c.collided {
-		s.Collisions = append(s.Collisions, Route{k.domain, k.prefix, c.desired[k]})
+		r := Route{Domain: k.domain, Prefix: k.prefix, Via: c.desired[k].n}
+		if d := c.desired[k]; d.s != nil {
+			r.Paths = slices.Clone(d.s.members)
+		}
+		s.Collisions = append(s.Collisions, r)
 	}
 	slices.SortFunc(s.Collisions, func(a, b Route) int { return compareKey(key{a.Domain, a.Prefix}, key{b.Domain, b.Prefix}) })
 	return s
@@ -639,27 +1023,45 @@ func compareKey(a, b key) int {
 		cmp.Compare(a.prefix.Bits(), b.prefix.Bits()))
 }
 
+func compareNeighbor(a, b Neighbor) int {
+	return cmp.Or(cmp.Compare(a.Interface, b.Interface), a.Address.Compare(b.Address))
+}
+
+// used reports whether the confirmed view holds id.
+func (c *Controller) used(id ref) bool {
+	if id.group() {
+		return c.groups[id] != nil
+	}
+	_, bound := c.ids[id]
+	return bound
+}
+
 // Cursor order leaves the longest possible grace period before an id is
-// bound again. scale: O(range) only when the range is nearly full.
-func (c *Controller) allocate() (uint32, error) {
-	for range uint64(c.own.LastID-c.own.FirstID) + 1 {
-		id := c.cursor
-		c.cursor++
-		if id == c.own.LastID {
-			c.cursor = c.own.FirstID
+// used again. scale: O(range) only when the range is nearly full.
+func (c *Controller) allocate(r *idRange) (ref, error) {
+	for range r.size() {
+		id := r.cursor
+		r.cursor++
+		if id == r.last {
+			r.cursor = r.first
 		}
-		if _, bound := c.ids[id]; !bound && !c.reserved[id] && !c.quarantine[id] {
+		if !c.used(id) && !c.reserved[id] && !c.quarantine[id] {
 			c.reserved[id] = true
 			return id, nil
 		}
 	}
-	return 0, fmt.Errorf("router: owned ids %d..%d exhausted", c.own.FirstID, c.own.LastID)
+	what := "ids"
+	if r.first.group() {
+		what = "groups"
+	}
+	return 0, fmt.Errorf("router: owned %s %d..%d exhausted", what, r.first.id(), r.last.id())
 }
 
-// flush writes what the dirty keys and neighbors need, in two phases: first
-// withdrawals and the unbinds they free, so a full table or resolver has room;
-// then binds, upserts and the unbinds those leave unreferenced. A route that
-// changes gateway moves in one transaction and never falls back. With
+// flush writes what the dirty keys, neighbors and sets need, in two phases:
+// first withdrawals and the groups and bindings they free, so a full table or
+// resolver has room; then binds, groups, upserts and the releases those leave
+// unreferenced. A route that changes gateways moves in one transaction and
+// never falls back. A group is never rewritten: a changed set is another one. With
 // HoldUnresolved, a route whose new gateway is not resolved waits between the
 // phases: its gateway is bound, and Settle plans it again.
 func (c *Controller) flush(ctx context.Context) (Result, error) {
@@ -674,7 +1076,9 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 		res.Waiting = len(c.held)
 		// A refused or unsent establishment frees its ids at once.
 		for id := range c.reserved {
-			if c.pending == nil || !slices.ContainsFunc(c.pending.ops, func(o op) bool { return o.kind == opBind && o.id == id }) {
+			if c.pending == nil || !slices.ContainsFunc(c.pending.ops, func(o op) bool {
+				return (o.kind == opBind || o.kind == opGroup) && o.id == id
+			}) {
 				delete(c.reserved, id)
 			}
 		}
@@ -702,25 +1106,26 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 	for n := range c.dirtyHops {
 		neighbors = append(neighbors, n)
 	}
-	slices.SortFunc(neighbors, func(a, b Neighbor) int {
-		return cmp.Or(cmp.Compare(a.Interface, b.Interface), a.Address.Compare(b.Address))
-	})
+	slices.SortFunc(neighbors, compareNeighbor)
+	sets := slices.SortedFunc(maps.Keys(c.dirtySets), func(a, b *set) int { return cmp.Compare(a.key, b.key) })
 
 	c.planned += len(keys)
+	c.visited += len(neighbors) + len(sets)
 
-	delta := map[uint32]int{}
+	freed := c.newRound().trial()
 	var ops []op
 	for _, k := range keys {
 		if id, ok := c.applied[k]; ok && !c.wanted(k) {
 			ops = append(ops, op{kind: opErase, k: k})
-			delta[id]--
+			freed.drop(id, 1)
 		}
 	}
 	// Key order puts a covering prefix before every prefix inside it, so a
 	// destination keeps its route until that is withdrawn and then takes
 	// the one it ends on.
-	ops = c.unbinds(ops, neighbors, delta)
-	// Every erase and unbind may retire an object.
+	freed.idle(neighbors, sets)
+	ops = slices.Concat(ops, freed.ungroup, freed.unbind)
+	// Every erase, of a route, a group or a binding, may retire an object.
 	if err = c.commit(ctx, slices.Collect(slices.Chunk(ops, min(MaxOps, c.budget))), &res); err != nil {
 		return res, err
 	}
@@ -744,103 +1149,136 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 		again.Erased += res.Erased
 		again.Bound += res.Bound
 		again.Unbound += res.Unbound
+		again.GroupsWritten += res.GroupsWritten
+		again.GroupsErased += res.GroupsErased
 		again.Transactions += res.Transactions
 		return again, ferr
 	}
 
 	// Phase two in rounds. A round schedules what the resolver and the id
-	// range allow and commits it; the bindings and ids its unbinds release
-	// serve what it deferred (a released id waits out its grace period in
-	// send's retry). A round that releases nothing ends the call.
+	// ranges allow and commits it; the bindings and ids it releases serve what
+	// it deferred (a released id waits out its grace period in send's retry).
+	// A round that releases nothing ends the call.
+	var swapped map[key]bool
 	for remaining := keys; ; {
-		clear(delta)
 		var moves []move
 		for _, k := range remaining {
 			if !c.wanted(k) {
 				continue
 			}
-			n := c.desired[k]
-			id := c.hops[n].id
-			old, ok := c.applied[k]
-			if ok && old == id {
+			d, old := c.desired[k], c.applied[k]
+			if old != 0 && old == c.ref(d) {
 				continue
 			}
-			moves = append(moves, move{k: k, n: n, old: old, moved: ok})
-			if ok {
-				delta[old]--
-			}
+			moves = append(moves, move{k: k, d: d, old: old, first: swapped[k]})
 		}
 		if len(moves) == 0 {
 			break
 		}
-		batches, deferred, serr := c.schedule(moves, c.unbinds(nil, neighbors, delta))
-		unbound := res.Unbound
-		if err = c.commit(ctx, batches, &res); err != nil {
+		r := c.newRound()
+		deferred := r.schedule(moves, neighbors, sets)
+		released := res.Unbound + res.GroupsErased
+		if err = c.commit(ctx, r.batches, &res); err != nil {
 			return res, err
 		}
 		if len(deferred) == 0 {
 			break
 		}
-		if res.Unbound == unbound {
+		if res.Unbound+res.GroupsErased == released {
 			c.reload = true // the shortage may be a stale view: reread first
-			return res, serr
+			return res, r.err
 		}
-		remaining = deferred
+		remaining, swapped = deferred, r.swapped
 	}
 	// Sized before the prune shrinks them.
-	nk, nh := len(c.dirty), len(c.dirtyHops)
+	nk, nh, ns := len(c.dirty), len(c.dirtyHops), len(c.dirtySets)
 	c.prune()
-	c.dirty, c.dirtyHops = reset(c.dirty, nk), reset(c.dirtyHops, nh)
+	c.dirty, c.dirtyHops, c.dirtySets = reset(c.dirty, nk), reset(c.dirtyHops, nh), reset(c.dirtySets, ns)
 	return res, nil
 }
 
 // holdBack splits phase two's keys into those to write now and those held
-// for an unresolved gateway, and binds the held ones' gateways. fits is false
-// when the resolver or the id range has no room for every new gateway beside
-// the old ones: nothing may wait then, since schedule frees as it binds.
-// scale: O(keys); a covering prefix is found in at most 128 lookups, only for
-// a new route to an unresolved gateway.
+// for an unresolved gateway, and binds the held ones' gateways and writes
+// their groups, so that nothing can take the room a held route needs. fits is
+// false when the resolver or an id range has no room for everything new beside
+// the old: nothing may wait then, since schedule frees as it binds.
+// scale: O(keys), and O(members) per distinct set; a covering prefix is found
+// in at most 128 lookups, only for a new route to an unresolved gateway.
 func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now []key, fits bool, err error) {
 	if c.hold == 0 || c.target.NeighborAction == "" {
 		return keys, true, nil
 	}
 	start := time.Now()
-	fresh, known := map[Neighbor]bool{}, map[Neighbor]bool{}
-	var binds, bound []Neighbor
-	waits := map[key]bool{}
-	for _, k := range keys {
-		if !c.wanted(k) {
-			continue
-		}
-		n := c.desired[k]
+	fresh := map[Neighbor]bool{}
+	var binds []Neighbor
+	var writes []*set
+	// need notes a gateway to bind, and reports whether it is waited for.
+	need := func(n Neighbor) bool {
 		h := c.hops[n]
-		old, moved := c.applied[k]
 		if h.id == 0 && !fresh[n] {
 			fresh[n] = true
 			binds = append(binds, n)
 		}
-		if (moved && old == h.id) || !h.unsettled(start) || (!moved && !c.covered(k)) {
+		return h.unsettled(start)
+	}
+	unsettled := map[*set]bool{}
+	waits := map[key]bool{}
+	on := map[dest]bool{} // what is waited for
+	for _, k := range keys {
+		if !c.wanted(k) {
 			continue
 		}
-		waits[k] = true
-		if h.id != 0 && !known[n] {
-			known[n] = true
-			bound = append(bound, n)
+		d, old := c.desired[k], c.applied[k]
+		var wait bool
+		if d.s == nil {
+			wait = need(d.n)
+		} else if seen, ok := unsettled[d.s]; ok {
+			wait = seen
+		} else {
+			for _, m := range d.s.members {
+				wait = need(m.Neighbor) || wait
+			}
+			unsettled[d.s] = wait
+			if d.s.id == 0 {
+				writes = append(writes, d.s)
+			}
 		}
+		if !wait || (old != 0 && old == c.ref(d)) || (old == 0 && !c.covered(k)) {
+			continue
+		}
+		waits[k], on[d] = true, true
 	}
-	if len(binds) > int(c.target.MaxNeighbors)-c.bound || len(binds) > c.freeIDs() {
+	if len(binds) > int(c.target.MaxNeighbors)-c.bound || len(binds) > c.free(&c.hopIDs) || len(writes) > c.free(&c.groupIDs) {
 		return keys, false, nil
 	}
 	if len(waits) == 0 {
 		return keys, true, nil
 	}
-	ops := make([]op, 0, len(binds))
+	known := map[Neighbor]bool{}
+	var bound []Neighbor
+	for d := range on {
+		for _, n := range d.neighbors(nil) {
+			if h := c.hops[n]; h.id != 0 && h.unsettled(start) && !known[n] {
+				known[n] = true
+				bound = append(bound, n)
+			}
+		}
+	}
+	ops, ids := make([]op, 0, len(binds)+len(writes)), make(map[Neighbor]ref, len(binds))
 	for _, n := range binds {
-		id, aerr := c.allocate()
+		id, aerr := c.allocate(&c.hopIDs)
 		if aerr != nil {
 			return nil, true, aerr
 		}
+		ids[n] = id
 		ops = append(ops, op{kind: opBind, id: id, n: n})
+	}
+	for _, s := range writes {
+		id, aerr := c.allocate(&c.groupIDs)
+		if aerr != nil {
+			return nil, true, aerr
+		}
+		ops = append(ops, c.write(s, id, ids))
 	}
 	if err = c.commit(ctx, slices.Collect(slices.Chunk(ops, MaxOps)), res); err != nil {
 		return nil, true, err
@@ -849,9 +1287,12 @@ func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now
 		c.ask(ctx, bound)
 	}
 	start = time.Now()
+	for d := range on {
+		on[d] = c.unsettled(d, start)
+	}
 	for _, k := range keys {
-		if n := c.desired[k]; waits[k] && c.hops[n].unsettled(start) {
-			c.holdRoute(k, n)
+		if d := c.desired[k]; waits[k] && on[d] {
+			c.holdRoute(k, d)
 		} else {
 			now = append(now, k)
 		}
@@ -859,14 +1300,35 @@ func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now
 	return now, true, nil
 }
 
+// write is the operation that writes s as group id. ids holds the bindings
+// staged before it.
+func (c *Controller) write(s *set, id ref, ids map[Neighbor]ref) op {
+	hops := make([]ref, len(s.members))
+	for i, m := range s.members {
+		if hops[i] = c.hops[m.Neighbor].id; hops[i] == 0 {
+			hops[i] = ids[m.Neighbor]
+		}
+	}
+	return op{kind: opGroup, id: id, s: s, hops: hops}
+}
+
 // unsettled: not bound yet, or bound and not known to be resolved.
 func (h *hop) unsettled(now time.Time) bool { return h.id == 0 || now.Before(h.until) }
 
-// freeIDs counts the owned ids allocate can still hand out. scale: O(quarantine).
-func (c *Controller) freeIDs() int {
-	n := int(c.own.LastID-c.own.FirstID) + 1 - len(c.ids) - len(c.reserved)
+// free counts the ids of r allocate can still hand out. scale: O(quarantine)
+// and O(ids reserved by the call).
+func (c *Controller) free(r *idRange) int {
+	n := r.size() - len(c.ids)
+	if r == &c.groupIDs {
+		n = r.size() - len(c.groups)
+	}
+	for id := range c.reserved {
+		if r.owns(id) {
+			n--
+		}
+	}
 	for id := range c.quarantine {
-		if _, bound := c.ids[id]; !bound {
+		if r.owns(id) && !c.used(id) {
 			n--
 		}
 	}
@@ -892,7 +1354,7 @@ func (c *Controller) ask(ctx context.Context, on []Neighbor) {
 	states, err := c.c.neighborStates(ctx, c.client, c.target)
 	for _, n := range on {
 		h := c.hops[n]
-		done, bound := states[h.id]
+		done, bound := states[h.id.id()]
 		if err == nil && !bound {
 			c.reload = true
 		}
@@ -913,255 +1375,418 @@ func reset[K comparable, V any](m map[K]V, grew int) map[K]V {
 	return m
 }
 
-// move is one route phase two points at its desired neighbor.
+// move is one route phase two points at its desired destination.
 type move struct {
 	k     key
-	n     Neighbor
-	old   uint32 // the id it names now, when moved
-	moved bool
+	d     dest
+	old   ref  // what it names now; 0: a new route
+	first bool // withdrawn by the round before for the id it now takes
 }
 
-// unit is routes that move together in phase two: every route moving off
-// one id (with the unbind that releases it), or every new route to one
-// neighbor.
+// unit is routes that move together in phase two: every route moving off one
+// id, or every new route to one destination.
 type unit struct {
-	unbind *op
-	moves  []move
-	needs  []Neighbor // unbound neighbors its routes go to, in order
+	old   ref
+	moves []move
+	hops  []Neighbor // unbound neighbors its routes go to, in order
+	sets  []*set     // unwritten groups, likewise
+	seen  map[dest]bool
+	rank  int
+	lacks lack // why it did not fit when last tried
 }
 
-// schedule splits phase two into transactions that each stand alone. The
-// daemon checks resolver capacity in staging order and references on the
-// final state, so a transaction stages its unbinds, then its binds, then its
-// upserts. Every route moving off one id travels with the unbind that
-// releases it. Units are taken in order of what they need -- release first,
-// fewest new bindings first -- whenever the resolver has room for their new
-// bindings (counting their own release) and the range has ids; the rest
-// wait for a later pass, or for the next round once ids are released. When
-// none fits alone, the shortest run of them that fits together goes in one
-// transaction. A unit larger than one transaction binds in its first and
-// unbinds in its last, so it needs its bindings spare. Each transaction holds at most MaxOps
-// operations and the retire budget's retirements (an erase, an unbind or a
-// route replaced; a bind of a free id and a new route retire nothing).
-// scale: O(moves) per pass; more than one pass or round only while the
-// resolver or the range is full.
-func (c *Controller) schedule(moves []move, unbinds []op) (batches [][]op, deferred []key, err error) {
-	byOld, byNew := map[uint32]*unit{}, map[Neighbor]*unit{}
-	var units []*unit
-	seen := map[*unit]map[Neighbor]bool{}
-	for _, m := range moves {
-		var u *unit
-		if m.moved {
-			if u = byOld[m.old]; u == nil {
-				u = &unit{}
-				byOld[m.old] = u
-			}
-		} else if u = byNew[m.n]; u == nil {
-			u = &unit{}
-			byNew[m.n] = u
-		}
-		if seen[u] == nil {
-			seen[u] = map[Neighbor]bool{}
-			units = append(units, u)
-		}
-		u.moves = append(u.moves, m)
-		if c.hops[m.n].id == 0 && !seen[u][m.n] {
-			seen[u][m.n] = true
-			u.needs = append(u.needs, m.n)
+type lack int
+
+const (
+	fits lack = iota
+	lacksHops
+	lacksGroups
+	tooLarge
+)
+
+// round is phase two's schedule until released ids are needed: transactions
+// that each stand alone, and what they leave.
+type round struct {
+	c       *Controller
+	batches [][]op
+	parts   [opKinds][]op // the open transaction, by kind
+	ops     int
+	retires int
+
+	ids      map[Neighbor]ref // allocated by the round
+	groups   map[*set]ref
+	used     map[dest]bool // where its transactions point routes
+	left     map[ref]int   // references its transactions drop
+	room     int           // bindings the resolver still takes
+	released int           // bindings and groups
+	short    [2]int        // the smallest request a range could not serve, 0: none
+	swapped  map[key]bool
+	err      error
+	scratch  trial
+}
+
+func (c *Controller) newRound() *round {
+	return &round{c: c, ids: map[Neighbor]ref{}, groups: map[*set]ref{}, used: map[dest]bool{}, left: map[ref]int{},
+		room: int(c.target.MaxNeighbors) - c.bound}
+}
+
+// trial is what a group of units would need and release in one transaction,
+// on top of the round. An entry is released by whichever drops the last
+// reference to it: a neighbor may be named by routes and by several groups.
+type trial struct {
+	r       *round
+	units   []*unit
+	moves   int
+	replace int // moves of installed routes
+	hops    map[Neighbor]bool
+	sets    map[*set]bool
+	bind    []Neighbor
+	group   []*set
+	left    map[ref]int
+	gone    map[ref]bool
+	ungroup []op
+	unbind  []op
+}
+
+// trial starts one; it is the round's only one, so it ends the one before.
+func (r *round) trial(units ...*unit) *trial {
+	t := &r.scratch
+	if t.r == nil {
+		*t = trial{r: r, hops: map[Neighbor]bool{}, sets: map[*set]bool{}, left: map[ref]int{}, gone: map[ref]bool{}}
+	} else {
+		clear(t.hops)
+		clear(t.sets)
+		clear(t.left)
+		clear(t.gone)
+		*t = trial{r: r, hops: t.hops, sets: t.sets, left: t.left, gone: t.gone,
+			units: t.units[:0], bind: t.bind[:0], group: t.group[:0], ungroup: t.ungroup[:0], unbind: t.unbind[:0]}
+	}
+	for _, u := range units {
+		t.take(u)
+	}
+	return t
+}
+
+func (t *trial) take(u *unit) {
+	t.units = append(t.units, u)
+	for _, n := range u.hops {
+		if t.r.ids[n] == 0 && !t.hops[n] {
+			t.hops[n] = true
+			t.bind = append(t.bind, n)
 		}
 	}
-	var pre []op
-	for i := range unbinds {
-		if u := byOld[unbinds[i].id]; u != nil {
-			u.unbind = &unbinds[i]
-		} else {
-			pre = append(pre, unbinds[i])
+	for _, s := range u.sets {
+		if t.r.groups[s] == 0 && !t.sets[s] {
+			t.sets[s] = true
+			t.group = append(t.group, s)
+		}
+	}
+	t.moves += len(u.moves)
+	if u.old != 0 {
+		t.replace += len(u.moves)
+		t.drop(u.old, len(u.moves))
+	}
+}
+
+// drop removes n references to id and releases it if it was the last and
+// nothing desired needs it, with a group the hops only it named.
+func (t *trial) drop(id ref, n int) {
+	c := t.r.c
+	t.left[id] += n
+	if t.gone[id] || c.refs[id]-t.r.left[id]-t.left[id] != 0 || !c.unwanted(id) {
+		return
+	}
+	t.gone[id] = true
+	if !id.group() {
+		t.unbind = append(t.unbind, op{kind: opUnbind, id: id, n: c.ids[id]})
+		return
+	}
+	hops := c.groups[id].hops
+	t.ungroup = append(t.ungroup, op{kind: opUngroup, id: id, hops: hops})
+	for _, h := range hops {
+		t.drop(h, 1)
+	}
+}
+
+// idle releases what nothing names: of the planned neighbors and sets, and
+// every stray. scale: strays exist only after a late send, at most its batch.
+func (t *trial) idle(neighbors []Neighbor, sets []*set) {
+	c := t.r.c
+	for _, s := range sets {
+		if s.id != 0 {
+			t.drop(s.id, 0)
+		}
+	}
+	for _, groups := range []bool{true, false} { // they name stray bindings
+		for id := range c.strays {
+			if id.group() == groups {
+				t.drop(id, 0)
+			}
+		}
+	}
+	for _, n := range neighbors {
+		if h := c.hops[n]; h != nil && h.id != 0 {
+			t.drop(h.id, 0)
+		}
+	}
+	// By neighbor, strays last: not by which route dropped each.
+	slices.SortFunc(t.unbind, func(a, b op) int {
+		return cmp.Or(cmp.Compare(boolRank(c.strays[a.id]), boolRank(c.strays[b.id])), compareNeighbor(a.n, b.n), cmp.Compare(a.id, b.id))
+	})
+}
+
+// size is the transaction's operations and its retirements.
+func (t *trial) size() (ops, retires int) {
+	erases := len(t.ungroup) + len(t.unbind)
+	return t.moves + len(t.bind) + len(t.group) + erases, t.replace + erases
+}
+
+func (r *round) cut() {
+	if r.ops != 0 {
+		r.batches = append(r.batches, slices.Concat(r.parts[:]...))
+		r.parts, r.ops, r.retires = [opKinds][]op{}, 0, 0
+	}
+}
+
+func (r *round) add(o op, retires int) {
+	if r.ops+1 > MaxOps || r.retires+retires > r.c.budget {
+		r.cut()
+	}
+	part := o.kind
+	if part == opErase {
+		part = opUpsert // route operations stay in the order they were scheduled
+	}
+	r.parts[part] = append(r.parts[part], o)
+	r.ops, r.retires = r.ops+1, r.retires+retires
+}
+
+// addReleases is every erase t frees, groups before the bindings they name.
+func (r *round) addReleases(t *trial) {
+	for _, o := range slices.Concat(t.ungroup, t.unbind) {
+		r.add(o, 1)
+	}
+}
+
+// settle counts what t released.
+func (r *round) settle(t *trial) {
+	for id, n := range t.left {
+		r.left[id] += n
+	}
+	r.room += len(t.unbind)
+	r.released += len(t.unbind) + len(t.ungroup)
+}
+
+// take allocates n ids of a range, or none. A request as large as one it
+// refused is refused without another walk of the range.
+func (r *round) take(ids *idRange, n int) ([]ref, bool) {
+	i := 0
+	if ids == &r.c.groupIDs {
+		i = 1
+	}
+	if n == 0 {
+		return nil, true
+	}
+	if r.short[i] != 0 && n >= r.short[i] {
+		return nil, false
+	}
+	got := make([]ref, 0, n)
+	for range n {
+		id, err := r.c.allocate(ids)
+		if err != nil {
+			r.give(got)
+			r.short[i], r.err = n, err
+			return nil, false
+		}
+		got = append(got, id)
+	}
+	return got, true
+}
+
+func (r *round) give(ids []ref) {
+	for _, id := range ids {
+		delete(r.c.reserved, id)
+	}
+}
+
+// place schedules t's units in one transaction, or one unit larger than a
+// transaction, when the resolver has room and the ranges have ids.
+func (r *round) place(t *trial) lack {
+	size, retires := t.size()
+	whole := size <= MaxOps && retires <= r.c.budget
+	credit := len(t.unbind)
+	if !whole {
+		if len(t.units) > 1 {
+			return tooLarge
+		}
+		credit = 0 // its bindings precede its unbinds by a transaction
+	}
+	if len(t.bind) > r.room+credit {
+		return lacksHops
+	}
+	ids, ok := r.take(&r.c.hopIDs, len(t.bind))
+	if !ok {
+		return lacksHops
+	}
+	groups, ok := r.take(&r.c.groupIDs, len(t.group))
+	if !ok {
+		r.give(ids)
+		return lacksGroups
+	}
+	if whole {
+		if r.ops+size > MaxOps || r.retires+retires > r.c.budget {
+			r.cut()
+		}
+		r.addReleases(t)
+	}
+	for i, n := range t.bind {
+		r.ids[n] = ids[i]
+		r.add(op{kind: opBind, id: ids[i], n: n}, 0)
+	}
+	for i, s := range t.group {
+		r.groups[s] = groups[i]
+		r.add(r.c.write(s, groups[i], r.ids), 0)
+	}
+	r.room -= len(t.bind)
+	for _, u := range t.units {
+		for _, m := range u.moves {
+			retire := 0
+			if m.old != 0 {
+				retire = 1
+			}
+			r.used[m.d] = true
+			r.add(op{kind: opUpsert, k: m.k, id: r.ref(m.d)}, retire)
+		}
+	}
+	if !whole {
+		r.addReleases(t)
+	}
+	r.settle(t)
+	return fits
+}
+
+// ref is Controller.ref once the round's transactions so far apply.
+func (r *round) ref(d dest) ref {
+	if id := r.c.ref(d); id != 0 {
+		return id
+	}
+	if d.s != nil {
+		return r.groups[d.s]
+	}
+	return r.ids[d.n]
+}
+
+// units groups moves, by what they leave or where new routes go, with those
+// of a swap first, then what releases a binding, then what releases a group,
+// and in each the fewest new bindings first.
+func (r *round) units(moves []move) []*unit {
+	byOld, byNew := map[ref]*unit{}, map[dest]*unit{}
+	var units []*unit
+	for _, m := range moves {
+		u := byOld[m.old]
+		if m.old == 0 {
+			u = byNew[m.d]
+		}
+		if u == nil {
+			u = &unit{old: m.old}
+			units = append(units, u)
+			if m.old != 0 {
+				byOld[m.old] = u
+			} else {
+				byNew[m.d] = u
+			}
+		}
+		u.add(r.c, m)
+	}
+	r.sort(units)
+	return units
+}
+
+func (u *unit) add(c *Controller, m move) {
+	u.moves = append(u.moves, m)
+	if u.seen == nil {
+		u.seen = map[dest]bool{}
+	}
+	if m.d.s != nil {
+		if u.seen[m.d] {
+			return
+		}
+		u.seen[m.d] = true
+		if m.d.s.id != 0 {
+			return // written: its neighbors are bound
+		}
+		u.sets = append(u.sets, m.d.s)
+	}
+	for _, n := range m.d.neighbors(nil) {
+		if c.hops[n].id == 0 && !u.seen[dest{n: n}] {
+			u.seen[dest{n: n}] = true
+			u.hops = append(u.hops, n)
+		}
+	}
+}
+
+func (r *round) sort(units []*unit) {
+	for _, u := range units {
+		switch t := r.trial(u); {
+		case slices.ContainsFunc(u.moves, func(m move) bool { return m.first }):
+			u.rank = 0
+		case len(t.unbind) != 0:
+			u.rank = 1
+		case len(t.ungroup) != 0:
+			u.rank = 2
+		default:
+			u.rank = 3
 		}
 	}
 	slices.SortStableFunc(units, func(a, b *unit) int {
-		return cmp.Or(cmp.Compare(boolRank(a.unbind == nil), boolRank(b.unbind == nil)), cmp.Compare(len(a.needs), len(b.needs)))
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(len(a.hops), len(b.hops)))
 	})
+}
 
-	var ub, bd, up []op
-	ops, retires := 0, 0
-	cut := func() {
-		if ops != 0 {
-			batches = append(batches, slices.Concat(ub, bd, up))
-			ub, bd, up, ops, retires = nil, nil, nil, 0, 0
-		}
-	}
-	add := func(o op, retire int) {
-		if ops+1 > MaxOps || retires+retire > c.budget {
-			cut()
-		}
-		switch o.kind {
-		case opUnbind:
-			ub = append(ub, o)
-		case opBind:
-			bd = append(bd, o)
-		default:
-			up = append(up, o)
-		}
-		ops, retires = ops+1, retires+retire
-	}
-	for _, u := range pre {
-		add(u, 1)
-	}
-	released := len(pre)
-	room := int(c.target.MaxNeighbors) - c.bound + len(pre)
-	ids := map[Neighbor]uint32{} // allocated this round
-	// try schedules a group of units in one transaction, or one unit larger
-	// than a transaction, when the resolver has room and the range has ids.
-	try := func(group []*unit) bool {
-		var fresh []Neighbor
-		seen := map[Neighbor]bool{}
-		size, retire, release := 0, 0, 0
-		for _, u := range group {
-			for _, n := range u.needs {
-				if ids[n] == 0 && c.hops[n].id == 0 && !seen[n] {
-					seen[n] = true
-					fresh = append(fresh, n)
-				}
-			}
-			for _, m := range u.moves {
-				if m.moved {
-					retire++
-				}
-			}
-			size += len(u.moves)
-			if u.unbind != nil {
-				release++
-			}
-		}
-		size += len(fresh) + release
-		retire += release
-		whole := size <= MaxOps && retire <= c.budget
-		credit := release
-		if !whole {
-			if len(group) > 1 {
-				return false
-			}
-			credit = 0 // its bindings precede its unbind by a transaction
-		}
-		if len(fresh) > room+credit {
-			return false
-		}
-		got := make([]uint32, 0, len(fresh))
-		for range fresh {
-			id, aerr := c.allocate()
-			if aerr != nil {
-				for _, g := range got {
-					delete(c.reserved, g)
-				}
-				err = aerr
-				return false
-			}
-			got = append(got, id)
-		}
-		if whole && (ops+size > MaxOps || retires+retire > c.budget) {
-			cut()
-		}
-		for _, u := range group {
-			if u.unbind != nil && whole {
-				add(*u.unbind, 1)
-			}
-		}
-		for i, n := range fresh {
-			ids[n] = got[i]
-			add(op{kind: opBind, id: got[i], n: n}, 0)
-		}
-		for _, u := range group {
-			for _, m := range u.moves {
-				id := c.hops[m.n].id
-				if id == 0 {
-					id = ids[m.n]
-				}
-				r := 0
-				if m.moved {
-					r = 1
-				}
-				add(op{kind: opUpsert, k: m.k, id: id}, r)
-			}
-		}
-		for _, u := range group {
-			if u.unbind != nil && !whole {
-				add(*u.unbind, 1)
-			}
-		}
-		room += release - len(fresh)
-		released += release
-		return true
-	}
-	for pending := units; len(pending) != 0; {
+// schedule splits phase two into transactions that each stand alone, and
+// returns the keys that must wait for released ids. The daemon checks resolver
+// capacity in staging order and references on the final state, so a
+// transaction stages its unbinds, then its binds, groups and routes, then its
+// group erases. An entry is released with the last of its references, in the
+// transaction that drops it. Units are taken in order of what they need --
+// release first, fewest new bindings first -- whenever the resolver has room
+// for their new bindings (counting their own release) and the ranges have ids;
+// the rest wait for a later pass, or for the next round once ids are released.
+// When none fits alone, the shortest run of them that fits together goes in
+// one transaction. A unit larger than one transaction binds in its first and
+// unbinds in its last, so it needs its bindings spare. Each transaction holds
+// at most MaxOps operations and the retire budget's retirements (an erase or a
+// route replaced; a new entry retires nothing).
+// scale: O(moves) per pass, and O(members) per distinct set; more than one
+// pass or round only while the resolver or a range is full.
+func (r *round) schedule(moves []move, neighbors []Neighbor, sets []*set) (deferred []key) {
+	c := r.c
+	pre := r.trial()
+	pre.idle(neighbors, sets)
+	r.addReleases(pre)
+	r.settle(pre)
+	for pending := r.units(moves); len(pending) != 0; {
 		var next []*unit
 		for _, u := range pending {
 			c.examined++
-			if !try([]*unit{u}) {
+			if u.lacks = r.place(r.trial(u)); u.lacks != fits {
 				next = append(next, u)
 			}
 		}
 		if len(next) == len(pending) {
-			// No unit fits alone: units that share new neighbors may fit
-			// together (two gateways each splitting over the same two). The
-			// shortest fitting run from the front is found in one walk.
-			// scale: a pass examines each waiting unit at most twice and a
-			// round has at most one pass per unit, so a round examines at
-			// most 2 x units^2 (1024 gateways moving in pairs at a full
-			// resolver: 263,680, TestPlanningWorkAtAFullResolverIsBounded);
-			// more than one pass only while the resolver is full.
-			joined := 0
-			seen := map[Neighbor]bool{}
-			fresh, size, retire, release := 0, 0, 0, 0
-			for n, u := range next {
-				c.examined++
-				for _, nb := range u.needs {
-					if ids[nb] == 0 && c.hops[nb].id == 0 && !seen[nb] {
-						seen[nb] = true
-						fresh++
-					}
-				}
-				for _, m := range u.moves {
-					if m.moved {
-						retire++
-					}
-				}
-				size += len(u.moves)
-				if u.unbind != nil {
-					release++
-				}
-				if size+fresh+release > MaxOps || retire+release > c.budget {
-					break // a longer run only grows
-				}
-				if n > 0 && fresh <= room+release {
-					if try(next[:n+1]) {
-						joined = n + 1
-					}
-					break
-				}
-			}
-			if joined == 0 && released == 0 && c.feasible() {
+			joined := r.join(next)
+			if joined == 0 && r.released == 0 {
 				// Nothing this round releases room or an id, and no order of
-				// whole units fits: the smallest unit that releases is
-				// withdrawn with its unbind and reinstalled by the next round.
-				// Its routes follow the covering route in between.
-				best := -1
-				for i, u := range next {
-					if u.unbind != nil && (best < 0 || len(u.moves) < len(next[best].moves)) {
-						best = i
-					}
-				}
-				if best >= 0 {
-					u := next[best]
-					for _, m := range u.moves {
-						add(op{kind: opErase, k: m.k}, 1)
-						deferred = append(deferred, m.k)
-					}
-					add(*u.unbind, 1)
-					room++
-					released++
-					pending = slices.Delete(next, best, best+1)
+				// whole units fits.
+				if i := r.withdrawable(next); i >= 0 {
+					deferred = r.withdraw(next[i], deferred)
+					pending = slices.Delete(next, i, i+1)
 					continue
 				}
+				if parts := r.split(next); parts != nil {
+					pending = parts
+					continue
+				}
+				r.unbindIdle(next)
 			}
 			if joined == 0 {
 				for _, u := range next {
@@ -1169,8 +1794,8 @@ func (c *Controller) schedule(moves []move, unbinds []op) (batches [][]op, defer
 						deferred = append(deferred, m.k)
 					}
 				}
-				if err == nil {
-					err = fmt.Errorf("router: no room to bind %d more neighbors (capacity %d)", len(next), c.target.MaxNeighbors)
+				if r.err == nil {
+					r.err = fmt.Errorf("router: no room to bind %d more neighbors (capacity %d)", len(next), c.target.MaxNeighbors)
 				}
 				break
 			}
@@ -1178,12 +1803,166 @@ func (c *Controller) schedule(moves []move, unbinds []op) (batches [][]op, defer
 		}
 		pending = next
 	}
-	cut()
-	return batches, deferred, err
+	r.cut()
+	return deferred
 }
 
-// feasible reports whether the desired neighbors fit the resolver room and
-// the range at all, so withdrawing to make room can succeed.
+// join schedules the shortest run from the front of next that fits together,
+// and returns its length: no unit fits alone, but units that share new
+// neighbors may fit together (two gateways each splitting over the same two),
+// and so may the units that together drop the last reference to a neighbor.
+// scale: one walk. A pass examines each waiting unit at most twice and a
+// round has at most one pass per unit, so a round examines at most
+// 2 x units^2 (1024 gateways moving in pairs at a full resolver: 263,680,
+// TestPlanningWorkAtAFullResolverIsBounded); more than one pass only while the
+// resolver is full.
+func (r *round) join(next []*unit) int {
+	t := r.trial()
+	for n, u := range next {
+		r.c.examined++
+		t.take(u)
+		if size, retires := t.size(); size > MaxOps || retires > r.c.budget {
+			break // a longer run only grows
+		}
+		if n > 0 && len(t.bind) <= r.room+len(t.unbind) {
+			if r.place(t) == fits {
+				return n + 1
+			}
+			break
+		}
+	}
+	return 0
+}
+
+// split makes one unit per destination of each unit that goes to several, a
+// set among them: a set that does not fit must not keep the unit's other
+// routes. nil: nothing to split. Each unit is split at most once.
+func (r *round) split(next []*unit) []*unit {
+	var out []*unit
+	for _, u := range next {
+		multi := slices.ContainsFunc(u.moves, func(m move) bool { return m.d != u.moves[0].d })
+		if !multi || !slices.ContainsFunc(u.moves, func(m move) bool { return m.d.s != nil }) {
+			out = append(out, u)
+			continue
+		}
+		by := map[dest]*unit{}
+		for _, m := range u.moves {
+			if by[m.d] == nil {
+				by[m.d] = &unit{old: u.old}
+				out = append(out, by[m.d])
+			}
+			by[m.d].add(r.c, m)
+		}
+	}
+	if len(out) == len(next) {
+		return nil
+	}
+	r.sort(out)
+	return out
+}
+
+// withdrawable is the unit to withdraw so that the next round has what it
+// releases, or -1: the smallest one that releases what is short, or else a
+// group, whose neighbors another group may still name. Its routes follow the
+// covering route in between. Everything desired must fit at all, or the unit
+// must release what it needs itself: the next round takes such a swap first.
+// scale: O(units) and feasible's, at most once per round.
+func (r *round) withdrawable(next []*unit) int {
+	fit := r.c.feasible()
+	best, bestLevel := -1, 0
+	for i, u := range next {
+		if u.old == 0 {
+			continue
+		}
+		t, level := r.trial(u), 0
+		hops := fit && len(t.unbind) != 0 && slices.ContainsFunc(next, func(u *unit) bool { return u.lacks == lacksHops })
+		groups := fit && len(t.ungroup) != 0
+		switch {
+		case hops, r.swaps(t):
+		case groups && slices.ContainsFunc(next, func(u *unit) bool { return u.lacks == lacksGroups }):
+		case groups:
+			level = 1
+		default:
+			continue
+		}
+		if best < 0 || level < bestLevel || (level == bestLevel && len(u.moves) < len(next[best].moves)) {
+			best, bestLevel = i, level
+		}
+	}
+	return best
+}
+
+// swaps reports whether t needs groups, and no more than it releases.
+func (r *round) swaps(t *trial) bool {
+	return len(t.group) != 0 && len(t.group) <= len(t.ungroup) && len(t.bind) <= len(t.unbind)
+}
+
+// withdraw erases u's routes with what they release, and defers them. Those
+// that fit without the release move instead.
+func (r *round) withdraw(u *unit, deferred []key) []key {
+	if parts := r.split([]*unit{u}); parts != nil {
+		rest := &unit{old: u.old}
+		for _, part := range parts {
+			r.c.examined++
+			if r.place(r.trial(part)) == fits {
+				continue
+			}
+			for _, m := range part.moves {
+				rest.add(r.c, m)
+			}
+		}
+		if u = rest; len(u.moves) == 0 {
+			return deferred
+		}
+	}
+	t := r.trial(u)
+	swap := r.swaps(t)
+	if swap {
+		r.room -= len(t.bind) // the next round's
+	}
+	for _, m := range u.moves {
+		r.add(op{kind: opErase, k: m.k}, 1)
+		deferred = append(deferred, m.k)
+		if swap {
+			if r.swapped == nil {
+				r.swapped = map[key]bool{}
+			}
+			r.swapped[m.k] = true
+		}
+	}
+	r.addReleases(t)
+	r.settle(t)
+	return deferred
+}
+
+// unbindIdle releases the neighbors only unwritten groups are waiting for
+// (bound by a write that failed after it, or by an earlier controller) when
+// the resolver is short.
+func (r *round) unbindIdle(next []*unit) {
+	if !slices.ContainsFunc(next, func(u *unit) bool { return u.lacks == lacksHops }) {
+		return
+	}
+	busy := map[Neighbor]bool{}
+	for d := range r.used {
+		for _, n := range d.neighbors(nil) {
+			busy[n] = true
+		}
+	}
+	for _, u := range next {
+		for _, s := range u.sets {
+			for _, m := range s.members {
+				if id := r.c.hops[m.Neighbor].id; id != 0 && r.c.refs[id] == 0 && !busy[m.Neighbor] {
+					busy[m.Neighbor] = true
+					r.add(op{kind: opUnbind, id: id, n: m.Neighbor}, 1)
+				}
+			}
+		}
+	}
+}
+
+// feasible reports whether the desired neighbors and groups fit the resolver
+// room and the ranges at all, so withdrawing to make room can succeed.
+// scale: O(neighbors + sets), only when nothing fits.
 func (c *Controller) feasible() bool {
 	n := 0
 	for _, h := range c.hops {
@@ -1191,33 +1970,45 @@ func (c *Controller) feasible() bool {
 			n++
 		}
 	}
-	// A quarantined id still bound to a desired neighbor serves it; only
-	// the others are lost to the range.
-	lost := 0
+	groups := 0
+	for _, s := range c.sets {
+		if s.want > 0 {
+			groups++
+		}
+	}
+	// A quarantined id still bound to a desired neighbor serves it, and so a
+	// group's its set; only the others are lost to the range.
+	lost, lostGroups := 0, 0
 	for id := range c.quarantine {
-		if h := c.hops[c.ids[id]]; h == nil || h.id != id || h.want == 0 {
+		if id.group() {
+			if g := c.groups[id]; g == nil || g.s.id != id || g.s.want == 0 {
+				lostGroups++
+			}
+		} else if h := c.hops[c.ids[id]]; h == nil || h.id != id || h.want == 0 {
 			lost++
 		}
 	}
 	foreign := c.bound - len(c.ids)
-	return n <= int(c.target.MaxNeighbors)-foreign && n <= int(c.own.LastID-c.own.FirstID+1)-lost
-}
-
-func boolRank(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
+	return n <= int(c.target.MaxNeighbors)-foreign && n <= c.hopIDs.size()-lost && groups <= c.groupIDs.size()-lostGroups
 }
 
 // prune drops planning state nothing needs: a neighbor with no desired
-// route and no binding, a dirty key neither desired nor installed. It runs
-// after every flush, so refused calls do not accumulate history.
+// route and no binding, a set neither desired nor written, a dirty key neither
+// desired nor installed. It runs after every flush, so refused calls do not
+// accumulate history.
 func (c *Controller) prune() {
 	for n := range c.dirtyHops {
 		if h := c.hops[n]; h == nil || (h.id == 0 && h.want == 0) {
 			delete(c.hops, n)
 			delete(c.dirtyHops, n)
+		}
+	}
+	for s := range c.dirtySets {
+		if s.id == 0 && s.want == 0 {
+			delete(c.dirtySets, s)
+			if c.sets[s.key] == s {
+				delete(c.sets, s.key)
+			}
 		}
 	}
 	for k := range c.dirty {
@@ -1234,23 +2025,6 @@ func (c *Controller) wanted(k key) bool {
 	return ok && !c.collided[k]
 }
 
-// unbinds appends an unbind for each bound neighbor no desired route names
-// and no route will reference once ops apply.
-func (c *Controller) unbinds(ops []op, neighbors []Neighbor, delta map[uint32]int) []op {
-	for _, n := range neighbors {
-		if h := c.hops[n]; h != nil && h.id != 0 && h.want == 0 && c.refs[h.id]+delta[h.id] == 0 {
-			ops = append(ops, op{kind: opUnbind, id: h.id, n: n})
-		}
-	}
-	// scale: strays exist only after a late send, at most its batch.
-	for id := range c.strays {
-		if c.refs[id]+delta[id] == 0 {
-			ops = append(ops, op{kind: opUnbind, id: id, n: c.ids[id]})
-		}
-	}
-	return ops
-}
-
 // commit sends batches in order; confirmed batches stay confirmed if a later
 // one fails.
 func (c *Controller) commit(ctx context.Context, batches [][]op, res *Result) error {
@@ -1264,8 +2038,9 @@ func (c *Controller) commit(ctx context.Context, batches [][]op, res *Result) er
 	return nil
 }
 
-// send retries only a definite refusal of binds whose ids are still retiring:
-// the cursor wrapped onto an id released less than one grace period ago.
+// send retries only a definite refusal of binds and groups whose ids are still
+// retiring: the cursor wrapped onto an id released less than one grace period
+// ago.
 func (c *Controller) send(ctx context.Context, batch []op) error {
 	for delay := time.Millisecond; ; delay *= 2 {
 		tx := c.client.Transaction(bess.WithoutResendAfterUnknown())
@@ -1306,8 +2081,8 @@ func (c *Controller) send(ctx context.Context, batch []op) error {
 
 func retiring(batch []op, e *bess.RejectedError) bool {
 	for _, f := range e.Failures {
-		if f.Index < 0 || f.Index >= len(batch) || batch[f.Index].kind != opBind ||
-			!strings.HasSuffix(f.Error, " is still retiring") {
+		if f.Index < 0 || f.Index >= len(batch) || (batch[f.Index].kind != opBind && batch[f.Index].kind != opGroup) ||
+			!strings.Contains(f.Error, " is still retiring") {
 			return false
 		}
 	}
@@ -1315,7 +2090,8 @@ func retiring(batch []op, e *bess.RejectedError) bool {
 }
 
 // confirm records a batch the daemon applied. The batch is atomic, so its
-// effects apply binds first and unbinds last, whatever order it staged.
+// effects apply binds, groups, routes, group erases and unbinds, whatever
+// order it staged.
 func (c *Controller) confirm(batch []op, res *Result) {
 	for _, o := range batch {
 		if o.kind == opBind {
@@ -1330,9 +2106,17 @@ func (c *Controller) confirm(batch []op, res *Result) {
 		}
 	}
 	for _, o := range batch {
-		if o.kind == opUnbind {
-			continue
+		if o.kind == opGroup {
+			s := c.intern(dest{s: o.s}).s
+			s.id, c.groups[o.id] = o.id, &group{s: s, hops: o.hops}
+			for _, h := range o.hops {
+				c.refs[h]++
+			}
+			delete(c.reserved, o.id)
+			res.GroupsWritten++
 		}
+	}
+	for _, o := range batch {
 		switch o.kind {
 		case opUpsert:
 			if old, ok := c.applied[o.k]; ok {
@@ -1345,6 +2129,22 @@ func (c *Controller) confirm(batch []op, res *Result) {
 			c.refs[c.applied[o.k]]--
 			delete(c.applied, o.k)
 			res.Erased++
+		}
+	}
+	for _, o := range batch {
+		if o.kind == opUngroup {
+			g := c.groups[o.id]
+			for _, h := range g.hops {
+				c.refs[h]--
+			}
+			if c.strays[o.id] {
+				delete(c.strays, o.id)
+			} else {
+				g.s.id = 0
+			}
+			delete(c.groups, o.id)
+			delete(c.refs, o.id)
+			res.GroupsErased++
 		}
 	}
 	for _, o := range batch {
@@ -1383,16 +2183,25 @@ func (c *Controller) resolve(ctx context.Context) error {
 		// What it changed is planned again: a call since may have changed
 		// its mind about those keys and pruned them meanwhile.
 		for _, o := range p.ops {
-			if o.kind == opErase || o.kind == opUpsert {
+			switch o.kind {
+			case opErase, opUpsert:
 				c.dirty[o.k] = true
-			} else {
+			case opGroup:
+				c.markRef(o.id)
+			case opUngroup:
+				for _, h := range o.hops {
+					if n, ok := c.ids[h]; ok {
+						c.dirtyHops[n] = true
+					}
+				}
+			default:
 				c.dirtyHops[o.n] = true
 			}
 		}
 		return nil
 	case known:
 		for _, o := range p.ops {
-			if o.kind == opBind {
+			if o.kind == opBind || o.kind == opGroup {
 				delete(c.reserved, o.id)
 			}
 		}
@@ -1405,7 +2214,19 @@ func (c *Controller) resolve(ctx context.Context) error {
 			delete(c.reserved, o.id)
 			c.quarantine[o.id] = true
 		}
+		if o.kind == opGroup {
+			for _, h := range o.hops {
+				c.quarantine[h] = true
+			}
+		}
 	}
 	c.reload = true
 	return c.load(ctx)
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

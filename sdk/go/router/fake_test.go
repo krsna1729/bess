@@ -36,7 +36,8 @@ import (
 // static/bound exclusivity, rebinding a retiring id, resolver capacity,
 // per-family route capacity reserved before erases publish, the resolver's
 // bind rules (an interface address of the family, never its own, never
-// limited broadcast), and references checked on the transaction's final
+// limited broadcast), groups of 1 to 64 members, and references (of routes to
+// hops and groups, of groups to hops) checked on the transaction's final
 // state. All or nothing.
 type fakeRouter struct {
 	pb.UnimplementedControlServer
@@ -49,21 +50,27 @@ type fakeRouter struct {
 	module                         string
 
 	maxHops, maxNeighbors, domains uint32
+	maxGroups                      uint32
 	v4, v6                         int
 	budget                         int
 
 	ifaces   map[uint32][]netip.Prefix
 	static   map[uint32]bool
 	bound    map[uint32]Neighbor
-	routes   map[key]uint32 // value: next hop id (0 with a group)
-	groups   map[key]bool   // routes naming a group
+	routes   map[key]uint32      // value: next hop id, or group id
+	groups   map[key]bool        // routes naming a group
+	sets     map[uint32][]uint32 // groups: member ids
 	retiring map[uint32]time.Time
-	states   map[netip.Addr]int // RouterNeighborState; absent: incomplete
+	leaving  map[uint32]time.Time // groups retiring
+	states   map[netip.Addr]int   // RouterNeighborState; absent: incomplete
 	journal  map[string]*pb.TransactionRecord
 
-	applied, ops      int // committed transactions and their operations
-	lose, late, fails int // next applies: answer lost; held back unjournaled; next GetTransaction calls fail
-	readFails, reads  int // next filtered GetPipeline calls fail; filtered reads served
+	refused, rewrites int          // transactions refused, retiring ids apart; groups written over
+	watch             netip.Prefix // of domain 1
+	gaps              int          // transactions that left watch without a route
+	applied, ops      int          // committed transactions and their operations
+	lose, late, fails int          // next applies: answer lost; held back unjournaled; next GetTransaction calls fail
+	readFails, reads  int          // next filtered GetPipeline calls fail; filtered reads served
 	held              []*pb.ApplyTransactionRequest
 	asked             int  // neighbor reads served
 	deaf              bool // neighbor reads fail
@@ -110,6 +117,8 @@ func routerSchema() *descriptorpb.FileDescriptorProto {
 			msg("RouterNeighborBinding", field("interface_id", 1, u32, false, ""), field("ipv4", 2, str, false, ""), field("ipv6", 3, str, false, "")),
 			msg("RouterRouteKey", field("ipv4", 1, str, false, ""), field("prefix_length", 2, u32, false, ""), field("domain", 3, u32, false, ""), field("ipv6", 4, str, false, "")),
 			msg("RouterRouteValue", field("next_hop_id", 1, u32, false, ""), field("group_id", 2, u32, false, "")),
+			msg("RouterGroupIdKey", field("id", 1, u32, false, "")),
+			msg("RouterGroupValue", field("member_ids", 1, u32, true, ""), field("standby_member_ids", 2, u32, true, "")),
 			msg("RouterInterface", field("id", 1, u32, false, ""), field("egress_gate", 2, u32, false, ""), field("mac_addr", 3, str, false, ""), field("addresses", 4, str, true, "")),
 			msg("RouterArg", field("max_next_hops", 3, u64, false, ""), field("max_domains", 4, u64, false, ""),
 				field("mode", 6, descriptorpb.FieldDescriptorProto_TYPE_ENUM, false, ".bess.pb.RouteMode"),
@@ -124,12 +133,19 @@ func routerSchema() *descriptorpb.FileDescriptorProto {
 // route limits, one interface (id 1, gate 0) with both families.
 func newFake(t *testing.T, hops, neighbors uint32, v4, v6 int) (*fakeRouter, *bess.Client) {
 	t.Helper()
+	return newGroupFake(t, hops, neighbors, 0, v4, v6)
+}
+
+// newGroupFake is newFake with max_groups.
+func newGroupFake(t *testing.T, hops, neighbors, groups uint32, v4, v6 int) (*fakeRouter, *bess.Client) {
+	t.Helper()
 	file, err := protodesc.NewFile(routerSchema(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &fakeRouter{epoch: 7, generation: 3, files: &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{routerSchema()}},
-		types: map[string]pr.MessageDescriptor{}, module: "rt", maxHops: hops, maxNeighbors: neighbors, domains: 2, v4: v4, v6: v6,
+		types: map[string]pr.MessageDescriptor{}, module: "rt", maxHops: hops, maxNeighbors: neighbors, maxGroups: groups, domains: 2, v4: v4, v6: v6,
+		sets: map[uint32][]uint32{}, leaving: map[uint32]time.Time{},
 		budget: 1024, static: map[uint32]bool{}, bound: map[uint32]Neighbor{}, routes: map[key]uint32{}, groups: map[key]bool{},
 		retiring: map[uint32]time.Time{}, states: map[netip.Addr]int{}, journal: map[string]*pb.TransactionRecord{},
 		ifaces: map[uint32][]netip.Prefix{1: {netip.MustParsePrefix("192.0.2.1/24")}}}
@@ -138,7 +154,7 @@ func newFake(t *testing.T, hops, neighbors uint32, v4, v6 int) (*fakeRouter, *be
 		f.types[string(md.FullName())] = md
 	}
 	arg := f.msg("bess.pb.RouterArg", map[string]any{"max_next_hops": uint64(hops), "max_domains": uint64(2), "mode": 1,
-		"max_ipv4_routes": uint64(v4), "max_ipv6_routes": uint64(v6), "max_neighbors": uint64(neighbors)})
+		"max_ipv4_routes": uint64(v4), "max_ipv6_routes": uint64(v6), "max_neighbors": uint64(neighbors), "max_groups": uint64(groups)})
 	iface := f.msg("bess.pb.RouterInterface", map[string]any{"egress_gate": uint32(0), "mac_addr": "02:00:00:00:00:01"})
 	addrs := iface.Mutable(iface.Descriptor().Fields().ByName("addresses")).List()
 	addrs.Append(pr.ValueOfString("192.0.2.1/24"))
@@ -192,11 +208,24 @@ func (f *fakeRouter) ListTransactionResources(context.Context, *pb.ListTransacti
 	res := func(table, k, v string) *pb.TransactionResource {
 		return &pb.TransactionResource{Name: f.name(table), KeyType: "bess.pb." + k, ValueType: "bess.pb." + v, Kind: pb.TransactionResource_KIND_MAP}
 	}
-	return &pb.ListTransactionResourcesResponse{DaemonEpoch: f.epoch, Resources: []*pb.TransactionResource{
+	list := []*pb.TransactionResource{
 		res("next_hops", "RouterNextHopIdKey", "RouterNextHopValue"),
 		res("neighbors", "RouterNextHopIdKey", "RouterNeighborBinding"),
 		res("routes", "RouterRouteKey", "RouterRouteValue"),
-	}}, nil
+	}
+	if f.sets != nil { // a plugin's router may have none
+		list = append(list, res("groups", "RouterGroupIdKey", "RouterGroupValue"))
+	}
+	return &pb.ListTransactionResourcesResponse{DaemonEpoch: f.epoch, Resources: list}, nil
+}
+
+func (f *fakeRouter) group(members []uint32) *dynamicpb.Message {
+	m := f.msg("bess.pb.RouterGroupValue", nil)
+	list := m.Mutable(m.Descriptor().Fields().ByNumber(1)).List()
+	for _, id := range members {
+		list.Append(pr.ValueOfUint32(id))
+	}
+	return m
 }
 
 func (f *fakeRouter) entry(k, v proto.Message) *pb.ResourceEntry {
@@ -242,11 +271,15 @@ func (f *fakeRouter) GetPipeline(_ context.Context, in *pb.GetPipelineRequest) (
 		for k, n := range f.routes {
 			v := map[string]any{"next_hop_id": n}
 			if f.groups[k] {
-				v = map[string]any{"group_id": uint32(1)}
+				v = map[string]any{"group_id": n}
 			}
 			rts.Entries = append(rts.Entries, f.entry(f.routeKey(k), f.msg("bess.pb.RouterRouteValue", v)))
 		}
-		for _, r := range []*pb.ResourceContents{hops, nbs, rts} {
+		grs := &pb.ResourceContents{Name: f.name("groups")}
+		for n, members := range f.sets {
+			grs.Entries = append(grs.Entries, f.entry(f.msg("bess.pb.RouterGroupIdKey", map[string]any{"id": n}), f.group(members)))
+		}
+		for _, r := range []*pb.ResourceContents{hops, nbs, rts, grs} {
 			if len(in.GetResources()) == 0 || containsString(in.GetResources(), r.Name) {
 				p.Resources = append(p.Resources, r)
 			}
@@ -352,14 +385,19 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 		rec.Ops[i] = &pb.TransactionOpResult{}
 	}
 	reject := func(i int, format string, args ...any) *pb.TransactionRecord {
+		if !strings.Contains(format, "still retiring") {
+			f.refused++
+		}
 		rec.Outcome = pb.TransactionRecord_OUTCOME_REJECTED
 		rec.Ops[i] = &pb.TransactionOpResult{Status: pb.TransactionOpResult_STATUS_FAILED, Error: fmt.Sprintf(format, args...)}
 		return rec
 	}
 	bound, routes := maps.Clone(f.bound), maps.Clone(f.routes)
+	groups, sets := maps.Clone(f.groups), maps.Clone(f.sets)
 	inserted := map[[2]uint32]int{}
 	seen := map[string]bool{}
-	var unbinds []int
+	var unbinds, ungroups []int
+	rewrites := 0
 	retires := 0 // an erase, an unbind or a replaced route; a bind of a free id or a new route none
 	now := time.Now()
 	for i, op := range ops {
@@ -411,6 +449,36 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 				return reject(i, "neighbor capacity (%d bindings) exhausted", f.maxNeighbors)
 			}
 			bound[id] = nb
+		case f.name("groups"):
+			id := getUint(k, 1)
+			if id == 0 || id > f.maxGroups {
+				return reject(i, "invalid id")
+			}
+			if op.GetErase() {
+				if _, ok := sets[id]; !ok {
+					return reject(i, "group %d not found", id)
+				}
+				delete(sets, id)
+				ungroups = append(ungroups, i)
+				retires++
+				continue
+			}
+			v := dynamicpb.NewMessage(f.types["bess.pb.RouterGroupValue"])
+			if err := op.GetValue().UnmarshalTo(v); err != nil {
+				return reject(i, "bad value")
+			}
+			members := getUints(v, 1)
+			if len(members) == 0 || len(members) > 64 || slices.Contains(members, 0) {
+				return reject(i, "a group has 1 to 64 members")
+			}
+			if until, ok := f.leaving[id]; ok && now.Before(until) {
+				return reject(i, "id is still retiring (removed less than a grace period ago)")
+			}
+			if _, ok := sets[id]; ok {
+				retires++
+				rewrites++
+			}
+			sets[id] = members
 		case f.name("routes"):
 			a, err := getAddr(k, 1, 4)
 			if err != nil {
@@ -425,6 +493,7 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 					return reject(i, "route not found")
 				}
 				delete(routes, rk)
+				delete(groups, rk)
 				retires++
 				continue
 			}
@@ -451,7 +520,15 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 					return reject(i, "route capacity exhausted")
 				}
 			}
-			routes[rk] = getUint(v, 1)
+			hop, group := getUint(v, 1), getUint(v, 2)
+			if (hop == 0) == (group == 0) {
+				return reject(i, "a route names a next hop or a group")
+			}
+			routes[rk] = hop + group
+			delete(groups, rk)
+			if group != 0 {
+				groups[rk] = true
+			}
 		default:
 			return reject(i, "unknown resource %s", op.GetResource())
 		}
@@ -460,9 +537,25 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 		return reject(0, "transaction retires up to %d objects, more than one batch allows (%d); split it", retires, f.budget)
 	}
 	// References, on the final state.
-	refs := map[uint32]int{}
+	refs, groupRefs := map[uint32]int{}, map[uint32]int{}
+	for id, members := range sets {
+		distinct := map[uint32]bool{}
+		for _, m := range members {
+			if _, ok := bound[m]; !ok && !f.static[m] {
+				return reject(0, "group %d references missing next hop %d", id, m)
+			}
+			distinct[m] = true
+		}
+		for m := range distinct {
+			refs[m]++
+		}
+	}
 	for rk, id := range routes {
-		if f.groups[rk] {
+		if groups[rk] {
+			if _, ok := sets[id]; !ok {
+				return reject(0, "%s references missing group %d", rk.prefix, id)
+			}
+			groupRefs[id]++
 			continue
 		}
 		if _, ok := bound[id]; !ok && !f.static[id] {
@@ -482,12 +575,28 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 			return reject(i, "next hop %d is still referenced %d time(s)", id, refs[id])
 		}
 	}
+	for _, i := range ungroups {
+		k := dynamicpb.NewMessage(f.types["bess.pb.RouterGroupIdKey"])
+		_ = ops[i].GetKey().UnmarshalTo(k)
+		if id := getUint(k, 1); groupRefs[id] > 0 {
+			return reject(i, "group %d is still referenced %d time(s)", id, groupRefs[id])
+		}
+	}
 	for id := range f.bound {
 		if _, ok := bound[id]; !ok {
 			f.retiring[id] = now.Add(3 * time.Millisecond)
 		}
 	}
-	f.bound, f.routes = bound, routes
+	for id := range f.sets {
+		if _, ok := sets[id]; !ok {
+			f.leaving[id] = now.Add(3 * time.Millisecond)
+		}
+	}
+	f.bound, f.routes, f.groups, f.sets = bound, routes, groups, sets
+	f.rewrites += rewrites
+	if _, ok := routes[key{1, f.watch}]; !ok && f.watch.IsValid() {
+		f.gaps++
+	}
 	f.applied++
 	f.ops += len(ops)
 	f.resourceGen++
@@ -513,8 +622,8 @@ func (f *fakeRouter) seed(static []uint32, bound map[uint32]string, routes map[s
 		d, p, _ := strings.Cut(r, ":")
 		k := key{map[string]uint32{"0": 0, "1": 1}[d], netip.MustParsePrefix(p)}
 		f.routes[k] = id
-		if id == 0 {
-			f.groups[k] = true
+		if id == 0 { // a group of the graph's, over its static hop
+			f.routes[k], f.groups[k], f.sets[1] = 1, true, []uint32{1}
 		}
 	}
 }

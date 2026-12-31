@@ -13,8 +13,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math/rand/v2"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -123,7 +126,7 @@ func (l *live) contents() (map[netip.Prefix]uint32, map[uint32]string) {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	c, err := loadCodec(l.t.Context(), l.c, Target{Module: "rt", Epoch: snap.Version.DaemonEpoch})
+	c, err := loadCodec(l.t.Context(), l.c, Target{Module: "rt", Epoch: snap.Version.DaemonEpoch}, false)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -152,11 +155,11 @@ func TestLiveRouterController(t *testing.T) {
 	l := dialLive(t)
 	ctx := context.Background()
 	l.apply(3, 4, false)
-	own := Ownership{10, 12, []uint32{1}}
+	own := Ownership{10, 12, []uint32{1}, 0, 0}
 	ctl := l.attach(own)
 	six := Neighbor{1, netip.MustParseAddr("2001:db8::5")}
 	res, err := ctl.Replace(ctx, []Route{
-		v4(1, "198.51.100.0/24", gw(1)), v4(1, "0.0.0.0/0", gw(1)), {1, netip.MustParsePrefix("2001:db8:5::/48"), six},
+		v4(1, "198.51.100.0/24", gw(1)), v4(1, "0.0.0.0/0", gw(1)), {1, netip.MustParsePrefix("2001:db8:5::/48"), six, nil},
 	})
 	if err != nil || res.Collisions != 1 || res.Bound != 2 || res.Upserted != 2 {
 		t.Fatalf("install: %+v %v", res, err)
@@ -176,7 +179,7 @@ func TestLiveRouterController(t *testing.T) {
 	t.Run("a full resolver moves a gateway in one transaction", func(t *testing.T) {
 		// 3 bindings: the graph's and two owned. Moving one is an unbind and
 		// a bind at capacity.
-		res, err := ctl.Update(ctx, Change{Route: Route{1, netip.MustParsePrefix("2001:db8:5::/48"), Neighbor{1, netip.MustParseAddr("2001:db8::6")}}})
+		res, err := ctl.Update(ctx, Change{Route: Route{1, netip.MustParsePrefix("2001:db8:5::/48"), Neighbor{1, netip.MustParseAddr("2001:db8::6")}, nil}})
 		if err != nil || res.Transactions != 1 || res.Bound != 1 || res.Unbound != 1 {
 			t.Fatalf("%+v %v", res, err)
 		}
@@ -259,7 +262,7 @@ func TestLiveFullResolverMovesManyGateways(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctl, err := Attach(ctx, l.c, target, Ownership{1, 512, []uint32{1}})
+	ctl, err := Attach(ctx, l.c, target, Ownership{1, 512, []uint32{1}, 0, 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,4 +283,154 @@ func TestLiveFullResolverMovesManyGateways(t *testing.T) {
 	if res, err := ctl.Replace(ctx, nil); err != nil || res.Erased != n || res.Unbound != n {
 		t.Fatalf("%+v %v", res, err)
 	}
+}
+
+// Groups on the real engine: a set changes membership in one transaction with
+// the resolver full, and with the group range full once its id is free; the
+// neighbors groups share are released with the last; a restart writes nothing;
+// and 300 random changes between neighbors and sets, with little room, leave
+// exactly what was asked for, with no transaction refused.
+func TestLiveGroups(t *testing.T) {
+	l := dialLive(t)
+	ctx := t.Context()
+	snap, err := l.c.Pipeline(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bess.NewPipeline(nil).Module("out", "Sink", nil)
+	if len(snap.Pipeline.GetModules()) != 0 {
+		base := proto.Clone(snap.Pipeline).(*pb.Pipeline)
+		base.Resources = nil
+		b = bess.NewPipeline(base)
+	}
+	p, err := b.Module("rt_groups", "Router", l.msg("RouterArg", `{"mode":"ROUTE_MODE_DESTINATION","max_next_hops":"64",
+		"max_domains":"2","max_ipv4_routes":"512","max_neighbors":"4","max_groups":"4",
+		"interfaces":[{"egress_gate":0,"mac_addr":"02:00:00:00:00:03","addresses":["192.0.2.1/24"]}]}`)).
+		Connect("rt_groups", 0, "out", 0).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.c.ApplyPipeline(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	target, err := Discover(ctx, l.c, "rt_groups", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attach := func(own Ownership) *Controller {
+		t.Helper()
+		ctl, err := Attach(ctx, l.c, target, own)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ctl
+	}
+	// holds reads the router back through a new controller's view.
+	holds := func(own Ownership, routes ...Route) {
+		t.Helper()
+		got := attach(own)
+		neighbors, sets := map[Neighbor]bool{}, map[string]bool{}
+		for _, r := range routes {
+			want, err := got.dest(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := got.applied[key{1, r.Prefix}]
+			if want.s == nil {
+				if got.ids[id] != want.n {
+					t.Fatalf("%s names %v, want %v", r.Prefix, got.ids[id], want.n)
+				}
+			} else if g := got.groups[id]; g == nil || g.s.key != want.s.key {
+				t.Fatalf("%s names %v, want %v", r.Prefix, g, want.s.members)
+			} else {
+				sets[want.s.key] = true
+			}
+			for _, n := range want.neighbors(nil) {
+				neighbors[n] = true
+			}
+		}
+		if len(got.applied) != len(routes) || len(got.ids) != len(neighbors) || len(got.groups) != len(sets) {
+			t.Fatalf("%d routes, %d bindings, %d groups; want %d, %d, %d", len(got.applied), len(got.ids), len(got.groups),
+				len(routes), len(neighbors), len(sets))
+		}
+	}
+	replace := func(ctl *Controller, routes ...Route) Result {
+		t.Helper()
+		res, err := ctl.Replace(ctx, routes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	over := func(p string, ns ...Neighbor) Route {
+		r := Route{Domain: 1, Prefix: netip.MustParsePrefix(p)}
+		for _, n := range ns {
+			r.Paths = append(r.Paths, Path{n, 1})
+		}
+		return r
+	}
+	own := Ownership{10, 40, []uint32{1}, 1, 4}
+	const x, y = "10.0.0.0/16", "10.1.0.0/16"
+	ctl := attach(own)
+	replace(ctl, over(x, gw(1), gw(2), gw(3)), over(y, gw(3), gw(4)))
+	for i := range 20 { // both sets leave one neighbor for a new one, at a full resolver
+		want := []Route{over(x, gw(1), gw(2), gw(5+i)), over(y, gw(4), gw(5+i))}
+		if res := replace(ctl, want...); res.Transactions != 1 || res.Bound != 1 || res.Unbound != 1 || res.GroupsWritten != 2 || res.GroupsErased != 2 {
+			t.Fatalf("%d: %+v", i, res)
+		}
+		holds(own, want...)
+	}
+	want := []Route{over(y, gw(4), gw(24)), over(x, gw(24), gw(2), gw(1))}
+	if res := replace(attach(own), want...); res.Transactions != 0 {
+		t.Fatalf("a restart wrote %+v", res)
+	}
+	replace(ctl)
+	holds(own)
+
+	one := Ownership{10, 40, []uint32{1}, 4, 4}
+	ctl = attach(one)
+	replace(ctl, over(x, gw(1), gw(2)))
+	for i := range 10 {
+		want := over(x, gw(2+i), gw(3+i))
+		if res := replace(ctl, want); res.Transactions != 2 {
+			t.Fatalf("%+v", res)
+		}
+		holds(one, want)
+	}
+	replace(ctl)
+
+	ctl = attach(own)
+	r := rand.New(rand.NewPCG(1, 9))
+	desired := map[string]Route{}
+	short := 0
+	for step := range 300 {
+		var changes []Change
+		for range 1 + r.IntN(4) {
+			p := fmt.Sprintf("10.%d.0.0/16", r.IntN(8))
+			var ns []Neighbor
+			for range r.IntN(4) {
+				ns = append(ns, gw(r.IntN(5)))
+			}
+			if len(ns) == 0 {
+				delete(desired, p)
+				changes = append(changes, Change{Route: v4(1, p, gw(1)), Withdraw: true})
+				continue
+			}
+			desired[p] = over(p, ns...)
+			changes = append(changes, Change{Route: desired[p]})
+		}
+		_, err := ctl.Update(ctx, changes...)
+		var rejected *bess.RejectedError
+		if errors.As(err, &rejected) {
+			t.Fatalf("step %d: %v", step, err)
+		}
+		if err != nil {
+			short++
+			continue
+		}
+		holds(own, slices.Collect(maps.Values(desired))...)
+	}
+	t.Logf("%d of 300 changes did not fit", short)
+	replace(ctl)
+	holds(own)
 }

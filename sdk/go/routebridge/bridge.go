@@ -6,16 +6,19 @@
 //
 // Per prefix it mirrors the route with the lowest metric. It installs that
 // route when it is one unicast gateway (or an on-link host route) on a mapped
-// interface the target can resolve on; otherwise it withdraws the prefix, so
-// the router falls back to a covering route rather than forwarding where
-// Linux would not. A source-specific route withdraws its prefix, and so does
-// a winner with a gateway of another family or an encapsulation. Routes with
-// a nonzero TOS are ignored.
+// interface the target can resolve on, or, if the controller owns groups, a
+// multipath route whose live next hops all are, with their weights; otherwise
+// it withdraws the prefix, so the router falls back to a covering route rather
+// than forwarding where Linux would not. A source-specific route withdraws its
+// prefix, and so does a winner with a gateway of another family or an
+// encapsulation. Two routes of one metric are not a multipath route: Linux
+// uses one of them, and the prefix is withdrawn. Routes with a nonzero TOS are
+// ignored.
 //
 // Notifications are folded as they come. One the mirror cannot place
 // exactly -- a replace among equal-metric alternatives, a deletion of a
-// route it does not hold, a change beside a multipath route -- is answered
-// with a fresh dump on a fresh socket, as is a dropped notification.
+// route it does not hold, a change beside an IPv6 multipath route -- is
+// answered with a fresh dump on a fresh socket, as is a dropped notification.
 //
 // A newly bound gateway forwards once the router resolves it. A route whose
 // packets go another way meanwhile (its old gateway, or a covering route)
@@ -75,13 +78,14 @@ type Status struct {
 type Bridge struct {
 	cfg   Config
 	ctl   *router.Controller
+	ecmp  bool // the controller owns groups
 	check func(router.Route) error
 	log   *slog.Logger
 	ready chan struct{}
 
 	rib    *table
 	links  map[int]uint32 // ifindex -> router interface
-	wanted map[netip.Prefix]router.Neighbor
+	wanted map[netip.Prefix]target
 	carry  []event // decoded beyond MaxBatch, for the next update
 	held   bool    // the controller holds routes for a gateway: call settle
 	settle func(context.Context) (router.Result, error)
@@ -91,6 +95,20 @@ type Bridge struct {
 
 	mu     sync.Mutex
 	status Status
+}
+
+// target is where the router should forward a prefix: one neighbor, or paths.
+type target struct {
+	router.Neighbor
+	paths []router.Path
+}
+
+func (t target) equal(o target) bool {
+	return t.Neighbor == o.Neighbor && slices.Equal(t.paths, o.paths)
+}
+
+func (b *Bridge) route(p netip.Prefix, t target) router.Route {
+	return router.Route{Domain: b.cfg.Domain, Prefix: p, Via: t.Neighbor, Paths: t.paths}
 }
 
 // table is the mirrored Linux table: routes by prefix, their count, and how
@@ -120,7 +138,8 @@ func New(ctl *router.Controller, cfg Config) (*Bridge, error) {
 	if ctl == nil || len(cfg.Interfaces) == 0 || cfg.Table == 0 {
 		return nil, errors.New("routebridge: need a controller, a table and at least one interface")
 	}
-	if own := ctl.Ownership(); len(own.Domains) != 1 || own.Domains[0] != cfg.Domain {
+	own := ctl.Ownership()
+	if len(own.Domains) != 1 || own.Domains[0] != cfg.Domain {
 		return nil, fmt.Errorf("routebridge: the controller owns domains %v, not only domain %d", own.Domains, cfg.Domain)
 	}
 	ifaces := ctl.Target().Interfaces
@@ -137,7 +156,7 @@ func New(ctl *router.Controller, cfg Config) (*Bridge, error) {
 		log = slog.Default()
 	}
 	ctl.HoldUnresolved(ResolveWait)
-	return &Bridge{cfg: cfg, ctl: ctl, check: ctl.Check, log: log, ready: make(chan struct{}), settle: ctl.Settle}, nil
+	return &Bridge{cfg: cfg, ctl: ctl, ecmp: own.FirstGroup != 0, check: ctl.Check, log: log, ready: make(chan struct{}), settle: ctl.Settle}, nil
 }
 
 // Ready is closed once the router holds the first complete table: at most
@@ -361,12 +380,12 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 		return err
 	}
 	b.rib, b.links, b.carry = rib, links, nil
-	b.wanted = map[netip.Prefix]router.Neighbor{}
+	b.wanted = map[netip.Prefix]target{}
 	var routes []router.Route
 	for p := range rib.routes {
-		if n, ok := b.best(p); ok {
-			b.wanted[p] = n
-			routes = append(routes, router.Route{Domain: b.cfg.Domain, Prefix: p, Via: n})
+		if t, ok := b.best(p); ok {
+			b.wanted[p] = t
+			routes = append(routes, b.route(p, t))
 		}
 	}
 	b.setLinux()
@@ -518,16 +537,15 @@ func (b *Bridge) changes(events []event) ([]router.Change, bool) {
 	b.setLinux()
 	var changes []router.Change
 	for p := range touched {
-		n, ok := b.best(p)
+		t, ok := b.best(p)
 		old, had := b.wanted[p]
-		r := router.Route{Domain: b.cfg.Domain, Prefix: p, Via: n}
 		switch {
-		case ok && (!had || old != n):
-			b.wanted[p] = n
-			changes = append(changes, router.Change{Route: r})
+		case ok && (!had || !old.equal(t)):
+			b.wanted[p] = t
+			changes = append(changes, router.Change{Route: b.route(p, t)})
 		case !ok && had:
 			delete(b.wanted, p)
-			changes = append(changes, router.Change{Route: r, Withdraw: true})
+			changes = append(changes, router.Change{Route: b.route(p, t), Withdraw: true})
 		}
 	}
 	return changes, false
@@ -543,6 +561,10 @@ func (b *Bridge) setLinux() {
 // ambiguous when the kernel's change cannot be placed exactly. Linux
 // replaces the first alias of a metric, and IPv6 deletes one multipath
 // sibling by its own identity while a dump reported the group as one route.
+// An IPv4 multipath route has no siblings: it is one alias that Linux adds,
+// replaces and deletes whole, each with a message that lists all of it, so it
+// folds as a single gateway does (TestLiveFoldingFollowsLinux). What changes
+// it without one (a link, an address, a nexthop object) asks for a dump.
 // scale: O(routes of the prefix).
 func (b *Bridge) fold(t *table, ev event) (in, ambiguous bool) {
 	if ev.nexthop != 0 {
@@ -579,7 +601,8 @@ func (b *Bridge) fold(t *table, ev event) (in, ambiguous bool) {
 			}
 		}
 	}
-	if (others != 0 && multipath) || (ev.replace && aliases > 1) {
+	whole := b.ecmp && r.Prefix.Addr().Is4()
+	if (others != 0 && multipath && !whole) || (ev.replace && aliases > 1) {
 		return true, true
 	}
 	if ev.replace {
@@ -613,15 +636,15 @@ func (b *Bridge) insert(t *table, r linuxRoute) {
 }
 
 // best is what the router should do for p: false withdraws.
-func (b *Bridge) best(p netip.Prefix) (router.Neighbor, bool) {
+func (b *Bridge) best(p netip.Prefix) (target, bool) {
 	var top linuxRoute
 	ties := 0
 	for _, r := range b.rib.routes[p] {
 		if r.Source {
-			return router.Neighbor{}, false // destination-only would serve every source
+			return target{}, false // destination-only would serve every source
 		}
-		if r.Dead {
-			continue // Linux skips a dead next hop
+		if r.Dead || (b.ecmp && r.Multipath && len(r.Hops) == 0 && !r.Unrepresentable) {
+			continue // Linux skips a dead next hop, and a route of none but dead ones
 		}
 		switch {
 		case ties == 0 || r.Priority < top.Priority:
@@ -630,27 +653,47 @@ func (b *Bridge) best(p netip.Prefix) (router.Neighbor, bool) {
 			ties++
 		}
 	}
-	// Two routes of one metric are ECMP (IPv6 siblings) or an appended
-	// alternative; neither is one gateway.
-	if ties != 1 || top.Type != unix.RTN_UNICAST || top.Multipath || top.Unrepresentable {
-		return router.Neighbor{}, false
+	// Two routes of one metric are IPv6 siblings reported one by one or an
+	// appended alternative; neither is one route to install.
+	if ties != 1 || top.Type != unix.RTN_UNICAST || top.Unrepresentable || (top.Multipath && !b.ecmp) {
+		return target{}, false
 	}
-	iface, ok := b.links[top.OIF]
+	var t target
+	var ok bool
+	if !top.Multipath {
+		t.Neighbor, ok = b.neighbor(p, top.Gateway, top.OIF)
+	}
+	for _, h := range top.Hops {
+		var n router.Neighbor
+		if n, ok = b.neighbor(p, h.Gateway, h.OIF); !ok {
+			break
+		}
+		if t.Neighbor = n; len(top.Hops) > 1 {
+			t.paths = append(t.paths, router.Path{Neighbor: n, Weight: h.Weight})
+		}
+	}
+	if len(t.paths) != 0 {
+		t.Neighbor = router.Neighbor{}
+	}
+	if !ok || b.check(b.route(p, t)) != nil {
+		return target{}, false
+	}
+	return t, true
+}
+
+// neighbor is the router's neighbor for one next hop of p.
+func (b *Bridge) neighbor(p netip.Prefix, gw netip.Addr, oif int) (router.Neighbor, bool) {
+	iface, ok := b.links[oif]
 	if !ok {
 		return router.Neighbor{}, false
 	}
-	gw := top.Gateway
 	if !gw.IsValid() {
 		if !p.IsSingleIP() {
 			return router.Neighbor{}, false // a connected subnet names no neighbor
 		}
 		gw = p.Addr()
 	}
-	n := router.Neighbor{Interface: iface, Address: gw}
-	if b.check(router.Route{Domain: b.cfg.Domain, Prefix: p, Via: n}) != nil {
-		return router.Neighbor{}, false
-	}
-	return n, true
+	return router.Neighbor{Interface: iface, Address: gw}, true
 }
 
 func (b *Bridge) resolveLinks() (map[int]uint32, error) {
