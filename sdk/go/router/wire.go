@@ -35,6 +35,7 @@ func descriptor(files *protoregistry.Files, name pr.FullName) (pr.MessageDescrip
 type codec struct {
 	hops, neighbors, routes bess.Resource
 	id, binding, key, value pr.MessageDescriptor
+	empty, statuses         pr.MessageDescriptor // the neighbor action's messages; nil without one
 }
 
 func loadCodec(ctx context.Context, client *bess.Client, t Target) (*codec, error) {
@@ -99,7 +100,50 @@ func loadCodec(ctx context.Context, client *bess.Client, t Target) (*codec, erro
 		}
 		*s.dst = md
 	}
+	if t.NeighborAction == "" {
+		return &c, nil
+	}
+	if c.empty, err = descriptor(files, "bess.pb.EmptyArg"); err != nil {
+		return nil, err
+	}
+	if c.statuses, err = descriptor(files, "bess.pb.RouterCommandGetNeighborsResponse"); err != nil {
+		return nil, err
+	}
+	list := c.statuses.Fields().ByNumber(1)
+	if list == nil || !list.IsList() || list.Message() == nil {
+		return nil, errors.New("router: incompatible RouterCommandGetNeighborsResponse")
+	}
+	id, state := list.Message().Fields().ByNumber(1), list.Message().Fields().ByNumber(5)
+	if id == nil || id.Name() != "next_hop_id" || id.Kind() != pr.Uint32Kind ||
+		state == nil || state.Name() != "state" || state.Kind() != pr.EnumKind {
+		return nil, errors.New("router: incompatible RouterNeighborStatus")
+	}
 	return &c, nil
+}
+
+// settledIDs reads which bound ids need no more waiting: resolved (1) or
+// unreachable (3), not incomplete (2). The router publishes a resolved
+// neighbor's hop in the tick that resolves it, unless the engine is busy.
+// scale: O(bindings in the router).
+func (c *codec) settledIDs(ctx context.Context, client *bess.Client, t Target) (map[uint32]bool, error) {
+	a, err := client.InvokeAction(ctx, t.Module, t.NeighborAction, dynamicpb.NewMessage(c.empty))
+	if err != nil {
+		return nil, err
+	}
+	m, err := decode(a, c.statuses)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uint32]bool{}
+	list := m.Get(c.statuses.Fields().ByNumber(1)).List()
+	for i := range list.Len() {
+		s := list.Get(i).Message()
+		f := s.Descriptor().Fields()
+		if st := s.Get(f.ByNumber(5)).Enum(); st == 1 || st == 3 {
+			out[uint32(s.Get(f.ByNumber(1)).Uint())] = true
+		}
+	}
+	return out, nil
 }
 
 func decode(a *anypb.Any, md pr.MessageDescriptor) (*dynamicpb.Message, error) {

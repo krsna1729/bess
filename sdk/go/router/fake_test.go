@@ -58,12 +58,15 @@ type fakeRouter struct {
 	routes   map[key]uint32 // value: next hop id (0 with a group)
 	groups   map[key]bool   // routes naming a group
 	retiring map[uint32]time.Time
+	states   map[netip.Addr]int // RouterNeighborState; absent: incomplete
 	journal  map[string]*pb.TransactionRecord
 
 	applied, ops      int // committed transactions and their operations
 	lose, late, fails int // next applies: answer lost; held back unjournaled; next GetTransaction calls fail
 	readFails, reads  int // next filtered GetPipeline calls fail; filtered reads served
 	held              []*pb.ApplyTransactionRequest
+	asked             int  // neighbor reads served
+	deaf              bool // neighbor reads fail
 }
 
 func field(name string, n int32, t descriptorpb.FieldDescriptorProto_Type, repeated bool, typeName string) *descriptorpb.FieldDescriptorProto {
@@ -90,8 +93,18 @@ func routerSchema() *descriptorpb.FileDescriptorProto {
 		EnumType: []*descriptorpb.EnumDescriptorProto{{Name: proto.String("RouteMode"), Value: []*descriptorpb.EnumValueDescriptorProto{
 			{Name: proto.String("ROUTE_MODE_NEXT_HOP_ID"), Number: proto.Int32(0)},
 			{Name: proto.String("ROUTE_MODE_DESTINATION"), Number: proto.Int32(1)},
+		}}, {Name: proto.String("RouterNeighborState"), Value: []*descriptorpb.EnumValueDescriptorProto{
+			{Name: proto.String("ROUTER_NEIGHBOR_STATE_UNSPECIFIED"), Number: proto.Int32(0)},
+			{Name: proto.String("ROUTER_NEIGHBOR_STATE_RESOLVED"), Number: proto.Int32(1)},
+			{Name: proto.String("ROUTER_NEIGHBOR_STATE_INCOMPLETE"), Number: proto.Int32(2)},
+			{Name: proto.String("ROUTER_NEIGHBOR_STATE_UNREACHABLE"), Number: proto.Int32(3)},
 		}}},
 		MessageType: []*descriptorpb.DescriptorProto{
+			msg("EmptyArg"),
+			msg("RouterNeighborStatus", field("next_hop_id", 1, u32, false, ""),
+				field("state", 5, descriptorpb.FieldDescriptorProto_TYPE_ENUM, false, ".bess.pb.RouterNeighborState")),
+			msg("RouterCommandGetNeighborsResponse",
+				field("neighbors", 1, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, true, ".bess.pb.RouterNeighborStatus")),
 			msg("RouterNextHopIdKey", field("id", 1, u32, false, "")),
 			msg("RouterNextHopValue", field("egress_gate", 1, u32, false, "")),
 			msg("RouterNeighborBinding", field("interface_id", 1, u32, false, ""), field("ipv4", 2, str, false, ""), field("ipv6", 3, str, false, "")),
@@ -118,7 +131,7 @@ func newFake(t *testing.T, hops, neighbors uint32, v4, v6 int) (*fakeRouter, *be
 	f := &fakeRouter{epoch: 7, generation: 3, files: &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{routerSchema()}},
 		types: map[string]pr.MessageDescriptor{}, module: "rt", maxHops: hops, maxNeighbors: neighbors, domains: 2, v4: v4, v6: v6,
 		budget: 1024, static: map[uint32]bool{}, bound: map[uint32]Neighbor{}, routes: map[key]uint32{}, groups: map[key]bool{},
-		retiring: map[uint32]time.Time{}, journal: map[string]*pb.TransactionRecord{},
+		retiring: map[uint32]time.Time{}, states: map[netip.Addr]int{}, journal: map[string]*pb.TransactionRecord{},
 		ifaces: map[uint32][]netip.Prefix{1: {netip.MustParsePrefix("192.0.2.1/24")}}}
 	for i := range file.Messages().Len() {
 		md := file.Messages().Get(i)
@@ -240,6 +253,27 @@ func (f *fakeRouter) GetPipeline(_ context.Context, in *pb.GetPipelineRequest) (
 		}
 	}
 	return &pb.GetPipelineResponse{Pipeline: p, Generation: f.generation, DaemonEpoch: f.epoch, ResourceGeneration: f.resourceGen}, nil
+}
+
+// InvokeAction serves get_neighbors.
+func (f *fakeRouter) InvokeAction(_ context.Context, in *pb.InvokeActionRequest) (*pb.InvokeActionResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked++
+	if f.deaf || in.GetModule() != f.module || in.GetAction() != "get_neighbors" {
+		return nil, status.Error(codes.InvalidArgument, "fake: no such action")
+	}
+	m := f.msg("bess.pb.RouterCommandGetNeighborsResponse", nil)
+	list := m.Mutable(m.Descriptor().Fields().ByNumber(1)).List()
+	for id, n := range f.bound {
+		state, ok := f.states[n.Address]
+		if !ok {
+			state = 2
+		}
+		list.Append(pr.ValueOfMessage(f.msg("bess.pb.RouterNeighborStatus", map[string]any{"next_hop_id": id, "state": state})))
+	}
+	a, err := anypb.New(m)
+	return &pb.InvokeActionResponse{Result: a, DaemonEpoch: f.epoch}, err
 }
 
 // checkBind is NeighborResolver::CheckBind's refusal, "" when it binds.

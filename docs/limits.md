@@ -64,6 +64,7 @@ Columns:
 | Event log capacity | 16,384 events (about 8 MiB when full) | `EventHub::kDefaultLogCapacity` (`stats/event_hub.h`) | `EventHub` constructor argument | a memory-refused observation consumes its sequence and reaches readers as a gap; `memory_lost()` counts it |
 | Worker event ring capacity | 256 events per worker | `EventHub::kDefaultRingCapacity` (`stats/event_hub.h`) | `EventHub` constructor argument | `Post` returns false and the refusal is counted; with the maintenance loop off, a worker's 257th event is refused |
 | Operations in one Go router controller transaction | 256 | `router.MaxOps` (`sdk/go/router`) | No | more are sent as further transactions, in order (D-227) |
+| Wait of a route for its new gateway to resolve | 2 s | `routebridge.ResolveWait` (`sdk/go/routebridge`) | No (a `router.Controller` caller chooses its own) | the route moves anyway and drops packets until the gateway answers (D-228) |
 | Notifications held while routebridge reads a dump | 65,536 | `routebridge.MaxPending` (`sdk/go/routebridge`) | No | the dump is discarded and read again |
 | Notifications in one routebridge update | 4,096 | `routebridge.MaxBatch` (`sdk/go/routebridge`) | No | the rest go in the next update |
 

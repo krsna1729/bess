@@ -17,8 +17,10 @@
 // route it does not hold, a change beside a multipath route -- is answered
 // with a fresh dump on a fresh socket, as is a dropped notification.
 //
-// A newly bound gateway forwards once the router resolves it: until then a
-// more specific route can drop traffic a covering route would have carried.
+// A newly bound gateway forwards once the router resolves it. A route whose
+// packets go another way meanwhile (its old gateway, or a covering route)
+// moves to it then, or after ResolveWait at the latest, when it drops them
+// until the gateway answers.
 package routebridge
 
 import (
@@ -42,6 +44,14 @@ const MaxPending = 1 << 16
 
 // MaxBatch bounds the notifications folded into one controller update.
 const MaxBatch = 4096
+
+// ResolveWait is the longest a route keeps its old path while the router
+// resolves its new gateway: the router's default first solicitation (after a
+// second) and its answer fit.
+const ResolveWait = 2 * time.Second
+
+// settlePoll is the interval at which held routes are tried.
+const settlePoll = 10 * time.Millisecond
 
 // Config maps one Linux table onto one router domain.
 type Config struct {
@@ -73,6 +83,7 @@ type Bridge struct {
 	links  map[int]uint32 // ifindex -> router interface
 	wanted map[netip.Prefix]router.Neighbor
 	carry  []event // decoded beyond MaxBatch, for the next update
+	held   bool    // the controller holds routes for a gateway: call Settle
 
 	mu     sync.Mutex
 	status Status
@@ -121,6 +132,7 @@ func New(ctl *router.Controller, cfg Config) (*Bridge, error) {
 	if log == nil {
 		log = slog.Default()
 	}
+	ctl.HoldUnresolved(ResolveWait)
 	return &Bridge{cfg: cfg, ctl: ctl, check: ctl.Check, log: log, ready: make(chan struct{})}, nil
 }
 
@@ -200,10 +212,14 @@ func (b *Bridge) Run(ctx context.Context) error {
 			}
 			drainFirst = fired
 			if fired {
-				_, err = b.ctl.Resync(ctx)
+				err = b.wrote(b.ctl.Resync(ctx))
 			} else {
 				if len(b.carry) == 0 {
-					if werr := s.wait(100); werr != nil {
+					timeout := 100
+					if b.held {
+						timeout = int(settlePoll / time.Millisecond)
+					}
+					if werr := s.wait(timeout); werr != nil {
 						return fmt.Errorf("%w poll: %v", errSocket, werr)
 					}
 				}
@@ -233,6 +249,12 @@ func (b *Bridge) Run(ctx context.Context) error {
 	return nil
 }
 
+// wrote notes whether the controller holds routes after a call.
+func (b *Bridge) wrote(res router.Result, err error) error {
+	b.held = err == nil && res.Waiting != 0
+	return err
+}
+
 var errSocket = errors.New("routebridge: netlink")
 
 func (b *Bridge) succeed() {
@@ -243,7 +265,7 @@ func (b *Bridge) succeed() {
 	select {
 	case <-b.ready:
 	default:
-		if b.rib != nil {
+		if b.rib != nil && !b.held {
 			close(b.ready)
 		}
 	}
@@ -273,8 +295,7 @@ func (b *Bridge) full(ctx context.Context, s *socket) error {
 		}
 	}
 	b.setLinux()
-	_, err = b.ctl.Replace(ctx, routes)
-	return err
+	return b.wrote(b.ctl.Replace(ctx, routes))
 }
 
 // snapshot reads one complete dump, with the notifications that arrived
@@ -394,11 +415,13 @@ func (b *Bridge) drain(ctx context.Context, s *socket) (dump, wrote bool, err er
 	if ambiguous {
 		return true, false, nil
 	}
-	if len(changes) == 0 {
-		return false, false, nil
+	switch {
+	case len(changes) != 0:
+		return false, true, b.wrote(b.ctl.Update(ctx, changes...))
+	case b.held:
+		return false, true, b.wrote(b.ctl.Settle(ctx))
 	}
-	_, err = b.ctl.Update(ctx, changes...)
-	return false, true, err
+	return false, false, nil
 }
 
 // changes folds events into the mirror and returns what the router must
