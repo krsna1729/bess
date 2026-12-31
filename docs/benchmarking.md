@@ -81,10 +81,11 @@ tools/ab_bench.py OLD_BINARY NEW_BINARY --filter 'BM_Lookup' \
 ff89bae6, the last commit before the pin moved to DPDK 26.11 (D-218), with the
 tree on 26.11, in the same 6-pair ABBA matrix. The second was measured without
 CPU isolation, and its metadata marks it provisional. Each file's metadata has
-the revisions, builds and commands. Both A trees build only on a DPDK that is
-no longer the pin, so the tool that measured them is gone from the tree:
-`tools/run_m0_baseline.py` at ece6e146 is its last version. Compare new
-revisions with `tools/ab_bench.py` or `live_perf`.
+the revisions, build flags and benchmark filters. Both A trees build only on a
+DPDK that is no longer the pin, so the tool that measured them is gone from the
+tree: ece6e146 has its last version (`tools/run_m0_baseline.py`) and, in this
+section, the commands. Compare new revisions with `tools/ab_bench.py` or
+`live_perf`.
 
 ## Live packet rate under transactions
 

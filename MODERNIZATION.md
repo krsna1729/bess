@@ -967,39 +967,37 @@ The full Phase N catalogue (section 29) is in the
   the worker pause until this is decided.
   - **Landed groundwork, not used by the module:**
     - `core/utils/bpf_program.{h,cc}` (`BpfProgram`): `pcap_compile`, then
-      `rte_bpf_convert`, then a repair pass, then `rte_bpf_load`, then the
-      JIT;
+      `rte_bpf_convert`, then `rte_bpf_load`, then the JIT;
     - `core/utils/bpf_program_test.cc`: a differential test against
       libpcap's `bpf_filter()` covering 41 expressions and 4,000 generated
       packets, each whole and split across two mbufs.
   - **Two DPDK bugs found by that test**, both fixed in the pinned 26.11
     (D-218 removed their workaround, `BpfProgram::Repair`):
-    1. `lib/bpf/bpf_convert.c` gives classic indirect loads (`[x + k]`)
+    1. `lib/bpf/bpf_convert.c` gave classic indirect loads (`[x + k]`)
        the base register `BPF_SRC(code)`. Bit 0x08 is part of the size
-       field for loads, so halfword loads get X by accident, while byte and
-       word loads get A. `tcp[tcpflags]`, `tcp[13]` and `udp[8:4]` read the
+       field for loads, so halfword loads got X by accident, while byte and
+       word loads got A. `tcp[tcpflags]`, `tcp[13]` and `udp[8:4]` read the
        wrong offset.
-    2. In `lib/bpf/bpf_jit_x86.c`, `emit_tst_imm` emits TEST r/m64, imm32
+    2. In `lib/bpf/bpf_jit_x86.c`, `emit_tst_imm` emitted TEST r/m64, imm32
        (`F7 /0`) with an `imm_size()`-sized immediate, which is one byte
-       for k in −128..127. `jset #k` with a small k then corrupts the code
-       stream: a wrong verdict or SIGSEGV. The workaround rewrites such a
-       jset as `mov64 r9, #k; jset rA, r9` and remaps the jump offsets.
+       for k in −128..127. `jset #k` with a small k then corrupted the code
+       stream: a wrong verdict or SIGSEGV.
   - **What DPDK tests and claims:**
     - `app/test/test_bpf.c` `bpf_convert_autotest` converts and loads
       about 20 pcap filters, including flag tests. It executes only `ip`
       and `not ip` on one packet, and never compares verdicts;
     - the programmer's guide lists "cBPF" under unsupported features,
       although `rte_bpf_convert` exists and `dpdk-dumpcap` uses it for
-      capture filters, which are probably affected by both bugs.
+      capture filters.
   - **To do when resumed:**
-    1. **Upstream the fixes, following DPDK's contributing guide:**
-       - `git format-patch`, a `Fixes:` tag and `Cc: stable@dpdk.org`;
+    1. **Upstream a test, following DPDK's contributing guide:**
+       - `git format-patch`;
        - `devtools/checkpatches.sh` and `check-git-log.sh`, a
          `Signed-off-by`;
        - `git send-email` to dev@dpdk.org, Cc the lib/bpf maintainer from
          MAINTAINERS.
 
-       Include a test: extend `bpf_convert_autotest` to execute each
+       The test: extend `bpf_convert_autotest` to execute each
        sample filter and compare against libpcap `bpf_filter()` on crafted
        packets (a differential test), run with and without the JIT. Confirm
        with the user before sending (it is an outward-facing action).
@@ -1017,16 +1015,14 @@ The full Phase N catalogue (section 29) is in the
        - chained-packet semantics: `rte_bpf` reads across segments, while
          the BESS JIT sees only the first segment, a visible behaviour
          change for filters on long packets;
-       - verification on each architecture;
-       - an explicit decision on maintaining the two DPDK workarounds
-         until upstream fixes land.
+       - verification on each architecture.
 
        The D3 criteria themselves:
        - equivalence (above);
        - an ABBA comparison against the old BESS JIT;
        - maintenance and security.
 
-       Options: move to `rte_bpf` with the repair pass, or keep the BESS
+       Options: move to `rte_bpf`, or keep the BESS
        JIT (which reads only the first segment), or both behind a flag.
     4. **Longer term, offer eBPF to module users directly** (programs from
        ELF via `rte_bpf_elf_load`, clang-compiled C, maps and helpers

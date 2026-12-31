@@ -341,6 +341,21 @@ class Setup:
         return env
 
 
+def run_meson_setup(s, options):
+    """(Re)configures the build tree against the DPDK bootstrapped for it.
+
+    The path is an option as well as in the environment: a configured tree
+    keeps its first pkg_config_path, and a new pin's DPDK is in another
+    directory.
+    """
+    env = s.env_with_dpdk()
+    command = ['meson', 'setup']
+    if (s.build_dir / 'meson-private' / 'coredata.dat').exists():
+        command.append('--reconfigure')
+    paths = env['PKG_CONFIG_PATH'].split(os.pathsep)
+    s.run([*command, s.build_dir, f'-Dpkg_config_path={",".join(paths)}', *options], env=env)
+
+
 def step_bootstrap(s):
     s.run([sys.executable, s.root / 'tools' / 'bootstrap_dpdk.py',
            '--af-xdp', 'required', '--cpu', s.cpu, '--profile', DPDK_PROFILE,
@@ -348,11 +363,7 @@ def step_bootstrap(s):
 
 
 def step_configure(s):
-    command = ['meson', 'setup']
-    if (s.build_dir / 'meson-private' / 'coredata.dat').exists():
-        command.append('--reconfigure')
-    command += [s.build_dir, *meson_options(s)]
-    s.run(command, env=s.env_with_dpdk())
+    run_meson_setup(s, meson_options(s))
 
 
 def step_build(s):
@@ -816,11 +827,7 @@ def step_release_bootstrap(s):
 
 
 def step_release_configure(s):
-    command = ['meson', 'setup']
-    if (s.build_dir / 'meson-private' / 'coredata.dat').exists():
-        command.append('--reconfigure')
-    command += [s.build_dir, *release_meson_options(s)]
-    s.run(command, env=s.env_with_dpdk())
+    run_meson_setup(s, release_meson_options(s))
 
 
 def step_release_build(s):
