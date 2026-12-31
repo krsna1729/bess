@@ -246,6 +246,7 @@ file is the reasoning.
 | D-226 | Legacy bessctl commands retired; G1.7 closed | accepted (2026-12-24) |
 | D-227 | Go router controller and Linux route bridge in the SDK module | accepted (2026-12-29) |
 | D-228 | The route bridge resolves a gateway before it moves routes to it | accepted (2026-12-31) |
+| D-229 | Routing is tested with packets in this repository: the Go live tests, the bridge, and BESS against Linux and FRR on veths | accepted (2026-12-31) |
 
 
 ---
@@ -15901,7 +15902,8 @@ engine refuses, with counts at 64 and 1,000 installed routes; the live tests
 resolver and a full FIB, 100 gateway moves at resolver capacity in two
 transactions, a restart, a graph reapply and a graph change, and, in a
 network namespace, rtnetlink replace, metric fallback, IPv6, ECMP and the
-removal of one sibling, collision, on-link host and link down/up.
+removal of one sibling, collision, on-link host and link down/up. They run in
+CI since D-229.
 
 ## D-228 The route bridge resolves a gateway before it moves routes to it
 
@@ -15911,7 +15913,7 @@ removal of one sibling, collision, on-link host and link down/up.
 **Problem.** The controller bound a new gateway and pointed the route at it in
 one transaction, so the route dropped its packets until ARP or ND answered:
 1,057 ms with the Router's default `neighbor_first_probe_ms`, up to 4 ms with
-0 (UPF `ci/route-veth.sh`). The old gateway still worked. A gateway used
+0 (on the network of `tests/routing/veth.sh`). The old gateway still worked. A gateway used
 before is no better off: it is unbound with its last route, and its MAC
 forgotten.
 
@@ -15957,6 +15959,39 @@ gap are dropped.
 **Evidence.** `sdk/go/router/hold_test.go` (fake daemon): what waits, what does
 not, every end of a wait, one read and no write per unanswered try, a full
 resolver and range, a lost answer, one key planned for one change beside 500
-held routes, and 300 random sequences that end in the desired table. On `ci/route-veth.sh`'s topology a route
-moved to a new gateway lost no packet in three runs with
-`neighbor_first_probe_ms` 0 and two with the default.
+held routes, and 300 random sequences that end in the desired table.
+`live_routing_veth` moves a route to a gateway never resolved before, with
+`neighbor_first_probe_ms` 300: no packet is lost, where the bridge before this
+decision lost 310 to 326 per flow in both of two runs.
+
+## D-229 Routing is tested with packets in this repository
+
+**Status:** accepted (2026-12-31).
+**Code:** `tests/routing`, `.github/workflows/ci.yml`.
+
+**Problem.** The Go route controller and bridge live here (D-227), but CI ran
+only their unit tests, against a fake daemon. Their live tests ran by hand, and
+the packet tests of the Router and the bridge were lanes of the UPF, with no
+UPF module in their graphs. D-228 merged with its packet proof in another
+repository, and a regression would have shown at that repository's next pin.
+
+**Decision.**
+- **Four meson tests in suite `live`** (`tests/routing/meson.build`):
+  `live_routing_sdk` (the Go live tests), `live_routing_bridge` (the command, by
+  tables), `live_routing_veth` (packets, against the Linux forwarder),
+  `live_routing_frr` (the same, with FRR's BGP choosing the routes).
+- **Bash and Python, not the C++ harness.** Each is mostly `ip`, namespaces and
+  another program's daemons; the packets need raw sockets in three namespaces.
+  The other live tests stay C++ on the SDK.
+- **No root and no host network.** Each test makes a user and a network
+  namespace. A host that forbids them fails the test rather than skipping it.
+- **No test fetches.** FRR comes from its image, pinned by digest, by
+  `tests/routing/frr-tree.sh fetch`. Without it `live_routing_frr` is skipped;
+  CI fetches it for the lanes `gcc` and `gcc-arm64` and sets
+  `BESS_REQUIRE_FRR=1` there, so it cannot be skipped unseen.
+
+**Rejected.** Keeping the packet tests with a consumer: what they test changes
+here. A container per host: it needs root or a second engine in every lane.
+
+**Consequences.** A consumer tests only what it adds: its own target
+descriptions and the host that runs the bridge.

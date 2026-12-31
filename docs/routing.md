@@ -282,10 +282,38 @@ the SDK module write such routes into a running router without changing its grap
 - `sdk/go/routebridge` mirrors one Linux routing table into one domain through that controller, and
   `sdk/go/cmd/routebridge` runs it as a program next to FRR or another daemon.
 
+### What routebridge installs
+
+Per prefix, the route Linux would use: the lowest metric. It installs a route with one gateway, or an on-link
+host route (`/32`, `/128`), on a mapped interface that has an address of the route's family in the router.
+Otherwise it withdraws the prefix, so the router falls back to a covering route:
+
+- ECMP and multipath routes (they need a group, which the controller does not write);
+- blackhole, unreachable and other non-unicast routes;
+- connected prefixes without a gateway (the router binds one neighbor per route, not a whole subnet);
+- interfaces absent from the mapping.
+
+Routes with a nonzero TOS, routes in other tables, rules and VRF policy are not mirrored.
+
+```sh
+routebridge -bess /run/bessd/control.sock -router rt -domain 1 \
+  -first-id 1024 -last-id 2047 -iface eth0=1 -iface eth1=2
+```
+
+### New gateways
+
 A new gateway drops packets until ARP or ND answers. `Controller.HoldUnresolved` makes a route that still has
 another way (its old gateway, or a covering route) wait for that, for a bounded time, while every other change
 is written; the caller calls `Settle` while `Result.Waiting` is not zero. routebridge does this for up to 2 s
 (D-228).
+
+The wait covers the default first solicitation, sent `neighbor_first_probe_ms` (1000) after the binding. Where
+a route cannot wait (no other way, no room for both gateways, or a target that names no neighbor action), it
+drops packets for that long; set the field to 0 there. Then also set `neighbor_max_probe_interval_ms: 1000` and
+`neighbor_max_probes: 8`: three probes from 0 end after 3 s, and a gateway that comes up a little later waits
+for the next attempt.
+
+### Ownership
 
 Ownership is the deployment's promise, because the router stores no owner: the id range is used by nobody
 else in any domain, and the controller is the only dynamic writer of its domains. Any other route there is
@@ -297,8 +325,22 @@ generation; periodic `Resync` repairs that, and a topology change makes the targ
 discovery again. The reverse is not caught at once: a static route that an apply adds at a key the controller
 holds is seen at the next readback, and until then the controller may replace or erase it, so stop the
 controller before an apply that adds routes to its domains. A neighbor binding the graph makes inside the
-range is adopted as the controller's; keep the graph's bindings outside it. A newly bound gateway is incomplete until the router resolves it, so a more specific route
-can drop traffic that a covering route would have carried for that time.
+range is adopted as the controller's; keep the graph's bindings outside it.
+
+### What is tested
+
+`tests/routing` (suite `live`, D-229) runs the bridge and the Router as a router on veths, with packets:
+
+- `live_routing_veth` compares every forwarded frame with the Linux forwarder's on the same interfaces and
+  routes. Routes replaced, withdrawn, restored and moved to an unresolved gateway lose no packet. Its output
+  lists what the Router does unlike Linux: it sends no ICMP errors, drops later fragments, does not route to a
+  connected host no route names, and does not check the MTU, the IPv4 header checksum, or loopback and multicast
+  sources.
+- `live_routing_frr` does the same with FRR choosing the routes by BGP, the IPv6 ones through link-local
+  gateways: paths and prefixes come and go, a peer crashes and returns, the router's FRR crashes and restarts.
+  A prefix with two equal paths is balanced by Linux and withheld by the bridge.
+- `live_routing_bridge` checks the tables: collisions with the graph's defaults, a graph reapply, a restart.
+- `live_routing_sdk` runs the Go packages' live tests.
 
 ## Where to look next
 
