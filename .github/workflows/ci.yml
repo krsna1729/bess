@@ -283,6 +283,24 @@ jobs:
       - name: Curated clang-tidy (clang-asan lane only)
         run: python3 tools/ci_profile.py tidy $LANE
 
+      # tests/routing makes user namespaces; Ubuntu confines those to AppArmor
+      # profiles by default.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # One lane per architecture tests against FRR, and must (D-229).
+      - name: Restore FRR
+        if: matrix.name == 'gcc' || matrix.name == 'gcc-arm64'
+        uses: actions/cache@v6
+        with:
+          path: build/frr
+          key: frr-${{ hashFiles('tests/routing/frr-tree.sh') }}-${{ runner.arch }}
+      - name: Fetch FRR
+        if: matrix.name == 'gcc' || matrix.name == 'gcc-arm64'
+        run: |
+          tests/routing/frr-tree.sh fetch
+          echo "BESS_REQUIRE_FRR=1" >> "$GITHUB_ENV"
+
       - name: Run all Meson tests
         run: python3 tools/ci_profile.py test $LANE
 

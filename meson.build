@@ -443,6 +443,7 @@ subdir('core')
 install_symlink('bessctl', pointing_to: 'bessd', install_dir: get_option('bindir'))
 if get_option('build_tests')
   subdir('tests/live')
+  subdir('tests/routing')
   subdir('tests/perf')
 endif
 # Every test declares memory; the scheduled declaration sum at -j1 and -j3
