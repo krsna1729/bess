@@ -12772,7 +12772,7 @@ D-176) for the next hops bound in its `<router>/neighbors` resource.
   takes the default; an explicit 0 is "never" for the reachable lifetime and the unreachable retry, "at once"
   for the first probe, and refused for the probe interval, its ceiling and the probe count. Init refuses a
   resolver when the loop is disabled, since no neighbor would ever be solicited. The unreachable retry
-  defaults to the backoff ceiling (8 s).
+  defaults to the backoff ceiling (8 s; the ceiling is 1 s since D-230).
 - *Next-hop mode writes the IPv6 hop limit.* It decrements the IPv6 hop limit as destination mode does, so the
   two modes agree on every hop-count boundary (D-153). An interface `id` of 0 is derived as
   `egress_gate + 1`; `ingress_interface_attr` defaults to `vif_id`, what Vif writes.
@@ -16020,17 +16020,24 @@ longer, so a graph that sets only a longer interval is not refused.
 **Rejected.** Changing the first probe alone: a gateway that comes up 3 s after
 its binding would be found later than before.
 
-**Consequences.** Still one solicitation a second at most for a binding, the
-limit RFC 1122 (2.3.2.1) recommends for ARP. A gateway
-unbound and bound again is solicited at once each time, which the old delay
-prevented: there the rate is that of the control plane's transactions. A neighbor that never answers is
-unreachable 8 s after its binding, as before, and is then solicited eight times
-in 16 s rather than three times in 15 s. A resolved neighbor that stops
-answering fails 8 s after its lifetime ends, not 7 s. A graph that applies many
-bindings solicits them together, as before, at most 64 a tick. The packet path
-does not change: a packet for an unresolved hop is dropped and counted, never a
-reason to solicit. The maintenance tick decides, and a task that sleeps when its
-ring is empty sends at most 32 frames a run, so no further rate limit is needed.
+**Consequences.**
+- A neighbor that never answers is unreachable 8 s after its binding, as
+  before, and is then solicited eight times in 16 s rather than three times in
+  15 s. A resolved neighbor that stops answering fails 8 s after its lifetime
+  ends, not 7 s.
+- A graph that sets only a shorter interval detects a failure later, for it
+  now sends eight solicitations: with 100 ms, 5.5 s after the first one rather
+  than 0.7 s. Set `neighbor_max_probes` with it.
+- The packet path does not change: a packet for an unresolved hop is dropped
+  and counted, never a reason to solicit. The maintenance tick decides, at most
+  64 a tick, and a task that sleeps when its ring is empty sends at most 32
+  frames a run. With 8,192 neighbors down on one worker the busiest second
+  sent 8,192 frames with either defaults.
+- RFC 1122 (2.3.2.1) requires a mechanism against ARP flooding and recommends
+  at most one request a second per destination. A binding keeps to that. A
+  controller that unbinds and binds one gateway again and again can exceed it,
+  up to once a tick, which the old delay prevented. Accepted: each time costs
+  it committed transactions, and no packet can cause it.
 
 **Evidence.** `router_test` `UnsetNeighborTimingsProbeAtOnceAndEverySecond` and
 `AnUnsetProbeCeilingFollowsALongerInterval`: eight solicitations in the 8 s of

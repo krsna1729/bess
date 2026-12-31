@@ -470,7 +470,8 @@ since no neighbor would ever be solicited.
 | `neighbor_unreachable_retry_ms` | 8000 | never retry an unreachable neighbor |
 
 Unset, a new neighbor is solicited at once and then every second, and is
-unreachable after 8 s without an answer (D-230).
+unreachable after 8 s without an answer (D-230). To detect a failure sooner,
+set `neighbor_max_probes` as well as a shorter interval.
 
 The receive and solicitation rings each hold 1024 entries and the ARP request
 copy ring 256; a full ring drops that control frame or solicitation and the
