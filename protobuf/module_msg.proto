@@ -1859,12 +1859,12 @@ message RouterArg {
   string ingress_interface_attr = 19; /// The metadata attribute naming the RouterInterface a frame arrived on, read for ARP and Neighbor Discovery input (default "vif_id", what Vif writes).
   repeated RouterInterface interfaces = 20; /// The router's own interfaces that neighbor resolution solicits from; setting any enables neighbor resolution and the "<module>/neighbors" resource. Fixed at Init.
   uint64 max_neighbors = 21; /// Most bound next hops in "<module>/neighbors", and so most neighbors resolved (default 1024 or max_next_hops, whichever is smaller; above max_next_hops is refused).
-  optional uint64 neighbor_first_probe_ms = 22; /// Delay from a binding to its neighbor's first solicitation, counted from the maintenance tick that takes the binding up (absent: 1000; 0: on that tick).
+  optional uint64 neighbor_first_probe_ms = 22; /// Delay from a binding to its neighbor's first solicitation, counted from the maintenance tick that takes the binding up (absent or 0: on that tick, D-230).
   optional uint64 neighbor_probe_interval_ms = 23; /// First retry delay of an attempt; later retries double it (absent: 1000; 0 is refused).
-  optional uint64 neighbor_max_probe_interval_ms = 24; /// Retry backoff ceiling (absent: 8000; 0 or below the probe interval is refused).
-  optional uint64 neighbor_max_probes = 25; /// Solicitations per resolution attempt (absent: 3; 0 is refused).
+  optional uint64 neighbor_max_probe_interval_ms = 24; /// Retry backoff ceiling (absent: 1000, or the probe interval when that is longer; 0 or below the probe interval is refused).
+  optional uint64 neighbor_max_probes = 25; /// Solicitations per resolution attempt (absent: 8; 0 is refused).
   optional uint64 neighbor_reachable_lifetime_ms = 26; /// How long a resolved neighbor goes unconfirmed before it is solicited again; it keeps forwarding while that attempt runs and fails only when the attempt does (absent: 30000; 0: never re-solicit, D-183).
-  optional uint64 neighbor_unreachable_retry_ms = 27; /// How long an unreachable neighbor waits before another attempt (absent: 8000, the backoff ceiling's default; 0: no further attempt).
+  optional uint64 neighbor_unreachable_retry_ms = 27; /// How long an unreachable neighbor waits before another attempt (absent: 8000; 0: no further attempt).
 }
 
 /**

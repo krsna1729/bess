@@ -462,12 +462,16 @@ since no neighbor would ever be solicited.
 
 | field | unset | explicit 0 |
 |---|---|---|
-| `neighbor_first_probe_ms` | 1000 | solicit on the first tick |
+| `neighbor_first_probe_ms` | 0 | solicit on the first tick |
 | `neighbor_probe_interval_ms` | 1000 | refused |
-| `neighbor_max_probe_interval_ms` | 8000 | refused (also refused below the probe interval) |
-| `neighbor_max_probes` (a count) | 3 | refused |
+| `neighbor_max_probe_interval_ms` | 1000, or the probe interval when that is longer | refused (also refused below the probe interval) |
+| `neighbor_max_probes` (a count) | 8 | refused |
 | `neighbor_reachable_lifetime_ms` | 30000 | never re-solicit a resolved neighbor |
-| `neighbor_unreachable_retry_ms` | 8000 (the backoff ceiling) | never retry an unreachable neighbor |
+| `neighbor_unreachable_retry_ms` | 8000 | never retry an unreachable neighbor |
+
+Unset, a new neighbor is solicited at once and then every second, and is
+unreachable after 8 s without an answer (D-230). To detect a failure sooner,
+set `neighbor_max_probes` as well as a shorter interval.
 
 The receive and solicitation rings each hold 1024 entries and the ARP request
 copy ring 256; a full ring drops that control frame or solicitation and the
