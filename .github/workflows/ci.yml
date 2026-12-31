@@ -334,7 +334,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Live performance, report only (gcc lane, pushes and nightly)
-        # tests/perf/live_perf's F and M tests on the lane's build: a trend to
+        # tests/perf/live_perf's F, M and 1k C tests on the lane's build: a trend to
         # compare between runs' artifacts, never a gate (D-092, D-138).
         if: matrix.name == 'gcc' && github.event_name != 'pull_request'
         continue-on-error: true

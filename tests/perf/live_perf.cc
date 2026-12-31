@@ -19,6 +19,19 @@
 //        F.flowgen      FlowGen -> Sink: a source module, F.floor is its control
 //   M  module, localised -- ns per packet above M.base (Source -> Rewrite ->
 //        RandomUpdate -> Bypass -> Sink, the headers and flow mix every M test uses).
+//   C  route churn -- ns per packet through a destination-mode Router while a
+//        client commits route changes at a set rate, against the same table with
+//        the control plane silent (C.<v4|v6>.<1k|10k|64k>.silent):
+//        C.<family>.<table>.<change>.<changes per second, or max>
+//          idle      withdraw and re-add prefixes no packet uses
+//          withdraw  withdraw and re-add prefixes packets use (a default covers)
+//          move      re-point prefixes packets use at another next hop
+//          mac       rewrite next hops' destination MACs
+//          bulk      move, 256 routes per transaction
+//        After the window every packet the source sent must have left the gate
+//        its route names; a row that lost or misrouted one is an error.
+//   L  the same rows on the 10k tables with the Router between a Timestamp and
+//        a Measure: per-packet latency, and not a throughput.
 //
 // Runs: one or more builds, palindromic rounds (A B ... B A), each round a
 // fresh bessd (sudo -n) running every selected test, under an isolation tool
@@ -31,6 +44,7 @@
 // slower by more than P percent.
 
 #include <fcntl.h>
+#include <sched.h>
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/descriptor.pb.h>
 #include <google/protobuf/dynamic_message.h>
@@ -43,6 +57,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -57,7 +72,9 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -234,11 +251,23 @@ class Build {
 
 using Builder = std::function<std::vector<std::string>(Build &)>;
 
+enum class Change { kSilent, kIdle, kWithdraw, kMove, kMac, kBulk };
+
+// The route changes of a C or L test (see "route churn" below).
+struct Churn {
+  bool ipv6 = false;
+  int routes = 0;
+  Change change = Change::kSilent;
+  int rate = 0;  // changes per second; negative: as fast as one client commits
+  bool latency = false;
+};
+
 struct Test {
   std::string name;
   char cls;
   Builder build;
   bool two_workers = false;
+  std::optional<Churn> churn = std::nullopt;
 };
 
 std::string Source(Build &b, const std::string &name = "src", int size = 60,
@@ -561,6 +590,106 @@ Builder MRouterScale(int routes, uint64_t dest_span,
             "RouterRouteValue", R"({"next_hop_id": 2})");
     return MBase(b, {{"rt", 2}}, std::nullopt, dest_span);
   };
+}
+
+// -- route churn (C, L) -------------------------------------------------------------
+//
+// `routes` consecutive prefixes (/24 or /48), route i through next hop
+// 1 + i % kChurnHops on gate 1, and a default on gate 0. A moved route goes
+// through hop kChurnHops + 1 + i % kChurnHops, on gate 2. Packets draw their
+// destination from the first half of the prefixes, so the gate says which
+// route a packet took, and the second half can change without a packet using it.
+
+constexpr int kChurnHops = 64;
+constexpr int kChurnDefaultHop = 2 * kChurnHops + 1;
+constexpr int kChurnBulk = 256;
+
+std::string ChurnRouteKey(bool ipv6, int i) {
+  if (ipv6) {
+    char text[64];
+    std::snprintf(text, sizeof(text), R"({"ipv6": "2001:db8:%x::", "prefix_length": 48})",
+                  static_cast<unsigned>(i));
+    return text;
+  }
+  return R"({"ipv4": "11.)" + std::to_string(i / 256) + "." + std::to_string(i % 256) +
+         R"(.0", "prefix_length": 24})";
+}
+
+std::string ChurnRouteValue(int i, bool moved) {
+  return R"({"next_hop_id": )" +
+         std::to_string(1 + i % kChurnHops + (moved ? kChurnHops : 0)) + "}";
+}
+
+std::string ChurnHopValue(int gate, uint8_t last_mac_byte) {
+  const std::string dst = {0x02, 0, 0, 0, 0, static_cast<char>(last_mac_byte)};
+  return R"({"egress_gate": )" + std::to_string(gate) + R"(, "dst_mac": ")" + Base64(dst) +
+         R"(", "src_mac": "AgAAAAAB"})";
+}
+
+// An Ethernet/IPv6/UDP frame with no payload, to 2001:db8::1.
+std::string Ipv6Udp() {
+  return FromHex(
+      "02 00 00 00 00 02 02 00 00 00 00 01 86 dd 60 00 00 00 00 08 11 40"
+      " 20 01 0d b8 ff ff 00 00 00 00 00 00 0a 00 00 01"
+      " 20 01 0d b8 00 00 00 00 00 00 00 00 00 00 00 01"
+      " 9c 40 07 d0 00 08 00 00");
+}
+
+std::vector<std::string> ChurnPipeline(Build &b, const Churn &c) {
+  const std::string capacity = std::to_string(c.routes + 1);
+  // Every /48 reserves three tbl8 groups (RouterArg.max_ipv6_tbl8s).
+  const std::string family =
+      c.ipv6 ? R"("max_ipv6_routes": )" + capacity + R"(, "max_ipv6_tbl8s": )" +
+                   std::to_string(3 * (c.routes + 1))
+             : R"("max_ipv4_routes": )" + capacity;
+  b.Mod("Router", "rt",
+        R"({"mode": "ROUTE_MODE_DESTINATION", "max_next_hops": )" +
+            std::to_string(kChurnDefaultHop) + ", " + family + "}");
+  for (int id = 1; id <= kChurnDefaultHop; id++) {
+    const int gate = id == kChurnDefaultHop ? 0 : id > kChurnHops ? 2 : 1;
+    b.Entry("rt/next_hops", "RouterNextHopIdKey", R"({"id": )" + std::to_string(id) + "}",
+            "RouterNextHopValue", ChurnHopValue(gate, 2));
+  }
+  for (int i = 0; i < c.routes; i++) {
+    b.Entry("rt/routes", "RouterRouteKey", ChurnRouteKey(c.ipv6, i), "RouterRouteValue",
+            ChurnRouteValue(i, false));
+  }
+  b.Entry("rt/routes", "RouterRouteKey",
+          c.ipv6 ? R"({"ipv6": "::", "prefix_length": 0})"
+                 : R"({"ipv4": "0.0.0.0", "prefix_length": 0})",
+          "RouterRouteValue", R"({"next_hop_id": )" + std::to_string(kChurnDefaultHop) + "}");
+
+  const int used = c.routes / 2;
+  const auto field = [](int offset, int size, uint64_t min, uint64_t max) {
+    return R"({"offset": )" + std::to_string(offset) + R"(, "size": )" + std::to_string(size) +
+           R"(, "min": )" + std::to_string(min) + R"(, "max": )" + std::to_string(max) + "}";
+  };
+  const std::string source = field(c.ipv6 ? 34 : 26, 4, 0x0a000001, 0x0a000000 + kFlows);
+  const std::string destination =
+      c.ipv6 ? field(42, 2, 0, static_cast<uint64_t>(used) - 1)
+             : field(30, 4, 0x0b000000, 0x0b000000 + uint64_t{256} * static_cast<uint64_t>(used) - 1);
+  b.Mod("RandomUpdate", "ru", R"({"fields": [)" + source + ", " + destination + "]}");
+  b.Conn(Source(b, "src", 60, c.ipv6 ? Ipv6Udp() : Ipv4Udp()), "ru");
+  std::string last = "ru";
+  if (c.latency) {
+    b.Mod("Timestamp", "stamp", R"({"attr_name": "sent"})");
+    b.Mod("Measure", "latency",
+          R"({"attr_name": "sent", "latency_ns_max": 1000000, "latency_ns_resolution": 10})");
+    b.Mod("Sink", "sink");
+    b.Conn("ru", "stamp");
+    b.Conn("latency", "sink");
+    last = "stamp";
+  }
+  b.Conn(last, "rt");
+  for (int g = 0; g < 3; g++) {
+    if (c.latency) {
+      b.Conn("rt", "latency", g);
+    } else {
+      b.Mod("Sink", "sink" + std::to_string(g));
+      b.Conn("rt", "sink" + std::to_string(g), g);
+    }
+  }
+  return {"src"};
 }
 
 std::vector<std::string> ML2Forward(Build &b) {
@@ -1155,7 +1284,46 @@ std::vector<Test> Catalogue() {
       }
     }
   }
+  for (const bool latency : {false, true}) {
+    for (const bool ipv6 : {false, true}) {
+      for (const auto &[table, routes] :
+           {std::pair{"1k", 1024}, std::pair{"10k", 10240}, std::pair{"64k", 65536}}) {
+        if (latency && routes != 10240) {
+          continue;
+        }
+        const char cls = latency ? 'L' : 'C';
+        const std::string prefix =
+            std::string(1, cls) + (ipv6 ? ".v6." : ".v4.") + table + ".";
+        const auto add = [&](const std::string &name, Change change, int rate) {
+          const Churn c{ipv6, routes, change, rate, latency};
+          tests.push_back({prefix + name, cls,
+                           [c](Build &b) { return ChurnPipeline(b, c); }, false, c});
+        };
+        add("silent", Change::kSilent, 0);
+        for (const auto &[name, change] :
+             {std::pair{"idle", Change::kIdle}, std::pair{"withdraw", Change::kWithdraw},
+              std::pair{"move", Change::kMove}, std::pair{"mac", Change::kMac},
+              std::pair{"bulk", Change::kBulk}}) {
+          for (const int rate : {10, 100, 1000, 10000, -1}) {
+            if (change == Change::kBulk && rate > 0 && rate < 1000) {
+              continue;  // under four transactions a second
+            }
+            add(std::string(name) + "." + (rate < 0 ? "max" : std::to_string(rate)), change, rate);
+          }
+        }
+      }
+    }
+  }
   return tests;
+}
+
+// The row a C or L test is read against: its table with no route changes.
+std::string SilentRow(const std::string &name) {
+  size_t end = 0;
+  for (int dots = 0; dots < 3; dots++) {
+    end = name.find('.', end) + 1;
+  }
+  return name.substr(0, end) + "silent";
 }
 
 // -- one round: a fresh bessd, every test ------------------------------------------
@@ -1240,8 +1408,9 @@ int Run(const std::vector<std::string> &argv) {
   return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
-// Packets that left `modules` by any output gate.
-double OutPackets(bess::sdk::Client &client, const std::vector<std::string> &modules) {
+// Packets that left `modules` by output gate `gate` (none named: by any).
+double OutPackets(bess::sdk::Client &client, const std::vector<std::string> &modules,
+                  const std::optional<int> &gate = std::nullopt) {
   auto samples = client.Metrics();
   if (!samples) {
     throw std::runtime_error("metrics: " + samples.error().message);
@@ -1251,11 +1420,27 @@ double OutPackets(bess::sdk::Client &client, const std::vector<std::string> &mod
     const auto &l = s.labels();
     if (s.name() == "bess_gate_packets_total" && l.contains("direction") &&
         l.at("direction") == "out" && l.contains("module") &&
+        (!gate || (l.contains("gate") && l.at("gate") == std::to_string(*gate))) &&
         std::find(modules.begin(), modules.end(), l.at("module")) != modules.end()) {
       total += s.value();
     }
   }
   return total;
+}
+
+std::string Fmt(const char *format, double v) {
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), format, v);
+  return buf;
+}
+
+std::optional<double> Median(std::vector<double> v) {
+  if (v.empty()) {
+    return std::nullopt;
+  }
+  std::sort(v.begin(), v.end());
+  const size_t n = v.size();
+  return n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
 }
 
 void Check(const bess::sdk::Result<void> &r, const std::string &what) {
@@ -1289,6 +1474,206 @@ void ReportPlacement(bess::sdk::Client &client, const Options &o) {
   bess::perf::ReportWorkerPlacement(snapshot->workers, o.allow_dirty_placement);
 }
 
+double Percentile(const std::vector<double> &sorted, double p) {
+  return sorted[std::min(sorted.size() - 1,
+                         static_cast<size_t>(static_cast<double>(sorted.size()) * p))];
+}
+
+// Moves the calling thread off the worker CPUs, and off the daemon's control
+// CPU too while another allowed CPU is left.
+void LeaveWorkerCpus(const Options &o) {
+  cpu_set_t allowed;
+  if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+    return;
+  }
+  for (const int cpu : o.cpus) {
+    CPU_CLR(cpu, &allowed);
+  }
+  cpu_set_t apart = allowed;
+  if (o.control_cpu) {
+    CPU_CLR(*o.control_cpu, &apart);
+  }
+  const cpu_set_t &chosen = CPU_COUNT(&apart) > 0 ? apart : allowed;
+  if (CPU_COUNT(&chosen) == 0 || sched_setaffinity(0, sizeof(chosen), &chosen) != 0) {
+    throw std::runtime_error("route churn needs an allowed CPU that no worker uses");
+  }
+}
+
+// Commits a test's route changes from its own thread until Stop. Transactions
+// are due on a fixed schedule: a late one goes at once, so the rate falls short
+// only when one client's commits cannot keep up. One change per transaction up
+// to 1,000 a second, then a thousand transactions a second carry the rest.
+class RouteChurn {
+ public:
+  RouteChurn(bess::sdk::Client &client, Types &types, const Churn &c, const Options &o)
+      : client_(client), c_(c) {
+    batch_ = c.change == Change::kBulk ? kChurnBulk : c.rate > 1000 ? c.rate / 1000 : 1;
+    const auto encode = [&types](const char *type, const std::string &json) {
+      return types.Make(type, json)->SerializeAsString();
+    };
+    if (c.change == Change::kMac) {
+      resource_ = Find("rt/next_hops");
+      for (int id = 1; id <= kChurnHops; id++) {
+        keys_.push_back(encode("RouterNextHopIdKey", R"({"id": )" + std::to_string(id) + "}"));
+        values_[0].push_back(encode("RouterNextHopValue", ChurnHopValue(1, 2)));
+        values_[1].push_back(encode("RouterNextHopValue", ChurnHopValue(1, 3)));
+      }
+    } else {
+      resource_ = Find("rt/routes");
+      const int used = c.routes / 2;
+      const int from = c.change == Change::kIdle ? used : 0;
+      for (int i = from; i < from + used; i++) {
+        keys_.push_back(encode("RouterRouteKey", ChurnRouteKey(c.ipv6, i)));
+        values_[0].push_back(encode("RouterRouteValue", ChurnRouteValue(i, false)));
+        values_[1].push_back(encode("RouterRouteValue", ChurnRouteValue(i, true)));
+      }
+    }
+    thread_ = std::jthread([this, &o](const std::stop_token &stop) {
+      try {
+        LeaveWorkerCpus(o);
+        Run(stop);
+      } catch (const std::exception &e) {
+        error_ = e.what();
+      }
+    });
+  }
+
+  // Joins the thread and fails if a commit did.
+  void Stop() {
+    thread_.request_stop();
+    thread_.join();
+    if (!error_.empty()) {
+      throw std::runtime_error("route churn: " + error_);
+    }
+  }
+
+  // After Stop: what was committed within [from, to].
+  void Report(Clock::time_point from, Clock::time_point to,
+              std::map<std::string, double> &out) const {
+    std::vector<double> us;
+    for (const auto &[done, latency] : commits_) {
+      if (done >= from && done <= to) {
+        us.push_back(latency);
+      }
+    }
+    if (us.empty()) {
+      throw std::runtime_error("route churn: no transaction committed in the window");
+    }
+    std::sort(us.begin(), us.end());
+    const double seconds = std::chrono::duration<double>(to - from).count();
+    out["changes_per_s"] = static_cast<double>(us.size()) * batch_ / seconds;
+    out["commit_p50_us"] = Percentile(us, 0.50);
+    out["commit_p99_us"] = Percentile(us, 0.99);
+  }
+
+ private:
+  bess::sdk::Resource Find(const std::string &name) {
+    auto r = client_.Resource(name);
+    if (!r) {
+      throw std::runtime_error(name + ": " + r.error().message);
+    }
+    return *r;
+  }
+
+  // Changes keys [first, first + batch_) to their other state, then (the next
+  // transaction) back, then the keys after them.
+  void Run(const std::stop_token &stop) {
+    const bool withdraws = c_.change == Change::kIdle || c_.change == Change::kWithdraw;
+    const auto start = Clock::now();
+    size_t first = 0;
+    for (uint64_t n = 0; !stop.stop_requested(); n++) {
+      if (c_.rate > 0) {
+        const auto due =
+            start + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(
+                        static_cast<double>(n) * batch_ / c_.rate));
+        // In short sleeps: a stop does not wait for a slow rate's next change.
+        while (Clock::now() < due && !stop.stop_requested()) {
+          std::this_thread::sleep_until(std::min(due, Clock::now() + std::chrono::milliseconds(20)));
+        }
+        if (stop.stop_requested()) {
+          return;
+        }
+      }
+      const bool changed = n % 2 == 0;
+      auto tx = client_.NewTransaction();
+      for (int i = 0; i < batch_; i++) {
+        const size_t k = (first + static_cast<size_t>(i)) % keys_.size();
+        const auto staged = changed && withdraws
+                                ? tx.EraseEncoded(resource_, keys_[k])
+                                : tx.UpsertEncoded(resource_, keys_[k], values_[changed][k]);
+        if (!staged) {
+          throw std::runtime_error(staged.error().message);
+        }
+      }
+      if (!changed) {
+        first = (first + static_cast<size_t>(batch_)) % keys_.size();
+      }
+      const auto sent = Clock::now();
+      const auto applied = tx.Commit();
+      const auto done = Clock::now();
+      if (!applied) {
+        const auto &e = applied.error();
+        throw std::runtime_error(e.failures.empty() ? e.message : e.failures.front().error);
+      }
+      commits_.emplace_back(done, std::chrono::duration<double, std::micro>(done - sent).count());
+    }
+  }
+
+  bess::sdk::Client &client_;
+  const Churn c_;
+  int batch_ = 1;
+  bess::sdk::Resource resource_;
+  std::vector<std::string> keys_;
+  std::array<std::vector<std::string>, 2> values_;  // [0] as built, [1] changed
+  std::vector<std::pair<Clock::time_point, double>> commits_;  // the thread's until Stop
+  std::string error_;                                          // the thread's until Stop
+  std::jthread thread_;  // last: joined before what it uses is destroyed
+};
+
+// With the workers paused: every packet the source sent left the router, by a
+// gate its route may have named, and changes to routes in use reached packets.
+void CheckForwarding(bess::sdk::Client &client, Change change) {
+  const double sent = OutPackets(client, {"src"});
+  const double fallback = OutPackets(client, {"rt"}, 0);
+  const double original = OutPackets(client, {"rt"}, 1);
+  const double moved = OutPackets(client, {"rt"}, 2);
+  const bool withdraws = change == Change::kWithdraw;
+  const bool moves = change == Change::kMove || change == Change::kBulk;
+  if (sent <= 0 || fallback + original + moved != sent || (fallback > 0) != withdraws ||
+      (moved > 0) != moves) {
+    throw std::runtime_error("forwarding: sent " + Fmt("%.0f", sent) + ", route " +
+                             Fmt("%.0f", original) + ", moved " + Fmt("%.0f", moved) +
+                             ", default " + Fmt("%.0f", fallback));
+  }
+}
+
+// The latency histogram since the last clear, in ns.
+void ReportLatency(bess::sdk::Client &client, Types &types, std::map<std::string, double> &out) {
+  const auto arg =
+      types.Make("MeasureCommandGetSummaryArg", R"({"latency_percentiles": [50, 99, 99.9]})");
+  auto any = client.InvokeAction("latency", "get_summary", *arg);
+  if (!any) {
+    throw std::runtime_error("get_summary: " + any.error().message);
+  }
+  const auto summary = types.Make("MeasureCommandGetSummaryResponse", "{}");
+  if (!summary->ParseFromString(any->value())) {
+    throw std::runtime_error("get_summary: unreadable response");
+  }
+  const gp::Message &h = summary->GetReflection()->GetMessage(
+      *summary, summary->GetDescriptor()->FindFieldByName("latency"));
+  const auto field = [&h](const char *name) { return h.GetDescriptor()->FindFieldByName(name); };
+  if (h.GetReflection()->GetUInt64(h, field("count")) == 0) {
+    throw std::runtime_error("no latency sample");
+  }
+  const char *const keys[] = {"latency_p50_ns", "latency_p99_ns", "latency_p999_ns"};
+  for (int i = 0; i < 3; i++) {
+    out[keys[i]] = static_cast<double>(
+        h.GetReflection()->GetRepeatedUInt64(h, field("percentile_values_ns"), i));
+  }
+  out["latency_over_1ms"] =
+      static_cast<double>(h.GetReflection()->GetUInt64(h, field("above_range")));
+}
+
 Sample RunTest(bess::sdk::Client &client, Types &types, const Test &test, const Options &o) {
   Sample out;
   try {
@@ -1310,7 +1695,16 @@ Sample RunTest(bess::sdk::Client &client, Types &types, const Test &test, const 
     }
     ReportPlacement(client, o);
     Check(client.ResumeWorkers(), "resume");
+    std::unique_ptr<RouteChurn> churn;
+    if (test.churn && test.churn->change != Change::kSilent) {
+      churn = std::make_unique<RouteChurn>(client, types, *test.churn, o);
+    }
     std::this_thread::sleep_for(std::chrono::duration<double>(o.warmup));
+    if (test.churn && test.churn->latency) {
+      if (auto r = client.InvokeAction("latency", "clear", *types.Make("EmptyArg", "{}")); !r) {
+        throw std::runtime_error("clear: " + r.error().message);
+      }
+    }
     // Hardware counters on worker 0's CPU over the window: per packet, more
     // instructions is more code; more cycles at equal instructions is stalls.
     pid_t perf = -1;
@@ -1319,11 +1713,17 @@ Sample RunTest(bess::sdk::Client &client, Types &types, const Test &test, const 
       perf = Spawn({"perf", "stat", "-x", ",", "-o", perf_out, "-C", std::to_string(o.cpus[0]),
                     "-e", kCounters, "sleep", std::to_string(o.duration)});
     }
-    const auto t0 = Clock::now();
-    const double p0 = OutPackets(client, modules);
+    // Each count is timed at the middle of its call: route changes make the
+    // calls slower, and not equally.
+    const auto count = [&](double *packets) {
+      const auto before = Clock::now();
+      *packets = OutPackets(client, modules);
+      return before + (Clock::now() - before) / 2;
+    };
+    double p0 = 0, p1 = 0;
+    const auto t0 = count(&p0);
     std::this_thread::sleep_for(std::chrono::duration<double>(o.duration));
-    const auto t1 = Clock::now();
-    const double p1 = OutPackets(client, modules);
+    const auto t1 = count(&p1);
     const double seconds = std::chrono::duration<double>(t1 - t0).count();
     if (p1 > p0) {
       out.ns = seconds * 1e9 / (p1 - p0);
@@ -1360,6 +1760,17 @@ Sample RunTest(bess::sdk::Client &client, Types &types, const Test &test, const 
         }
       }
       fs::remove(perf_out);
+    }
+    if (test.churn) {
+      if (test.churn->latency) {
+        ReportLatency(client, types, out.counters);
+      }
+      if (churn) {
+        churn->Stop();
+        churn->Report(t0, t1, out.counters);
+      }
+      Check(client.PauseWorkers(), "pause for the forwarding check");
+      CheckForwarding(client, test.churn->change);
     }
     if (test.name.starts_with("M.place/")) {
       Check(client.PauseWorkers(), "pause for placement validation");
@@ -1408,6 +1819,82 @@ Sample RunTest(bess::sdk::Client &client, Types &types, const Test &test, const 
     out.error = "error: " + what.substr(0, std::min<size_t>(160, what.find('\n')));
   }
   return out;
+}
+
+// The C and L rows of one build: medians over the rounds, and each round's ns
+// against the same round's silent row as median [lowest, highest]. Returns the
+// number of rounds that failed.
+int ReportChurn(const std::string &build, const std::vector<Test> &tests,
+                std::map<std::string, std::vector<Sample>> &samples) {
+  int failed = 0;
+  for (const char cls : {'C', 'L'}) {
+    if (std::none_of(tests.begin(), tests.end(), [cls](const Test &t) { return t.cls == cls; })) {
+      continue;
+    }
+    if (cls == 'C') {
+      std::printf("\n-- route churn (%s)\n%-24s %8s %8s %24s %11s %9s %9s\n", build.c_str(), "test",
+                  "Mpps", "ns/pkt", "vs silent", "changes/s", "p50 us", "p99 us");
+    } else {
+      std::printf("\n-- route churn, router latency (%s)\n%-24s %9s %9s %9s %9s %11s\n",
+                  build.c_str(), "test", "p50 ns", "p99 ns", "p99.9 ns", "over 1ms", "changes/s");
+    }
+    for (const Test &t : tests) {
+      if (t.cls != cls) {
+        continue;
+      }
+      const std::vector<Sample> &rows = samples[t.name];
+      const std::vector<Sample> &silent = samples[SilentRow(t.name)];
+      std::vector<double> ns, change;
+      std::set<std::string> errors;
+      for (size_t i = 0; i < rows.size(); i++) {
+        if (!rows[i].ns) {
+          failed++;
+          errors.insert(rows[i].error.empty() ? "error: no packets" : rows[i].error);
+          continue;
+        }
+        ns.push_back(*rows[i].ns);
+        if (i < silent.size() && silent[i].ns) {
+          change.push_back((*rows[i].ns / *silent[i].ns - 1) * 100);
+        }
+      }
+      const auto counter = [&rows](const char *key, const char *format) -> std::string {
+        std::vector<double> v;
+        for (const Sample &s : rows) {
+          if (const auto it = s.counters.find(key); it != s.counters.end()) {
+            v.push_back(it->second);
+          }
+        }
+        const auto m = Median(v);
+        return m ? Fmt(format, *m) : "-";
+      };
+      std::printf("%-24s", t.name.c_str());
+      if (cls == 'C') {
+        const auto m = Median(ns);
+        std::string against = "-";
+        if (t.churn->change != Change::kSilent && !change.empty()) {
+          const auto [low, high] = std::minmax_element(change.begin(), change.end());
+          against = Fmt("%+.1f%%", *Median(change)) + " [" + Fmt("%+.1f", *low) + ", " +
+                    Fmt("%+.1f", *high) + "]";
+        }
+        std::printf(" %8s %8s %24s %11s %9s %9s", m ? Fmt("%.2f", 1000 / *m).c_str() : "n/a",
+                    m ? Fmt("%.2f", *m).c_str() : "n/a", against.c_str(),
+                    counter("changes_per_s", "%.0f").c_str(),
+                    counter("commit_p50_us", "%.0f").c_str(),
+                    counter("commit_p99_us", "%.0f").c_str());
+      } else {
+        std::printf(" %9s %9s %9s %9s %11s", counter("latency_p50_ns", "%.0f").c_str(),
+                    counter("latency_p99_ns", "%.0f").c_str(),
+                    counter("latency_p999_ns", "%.0f").c_str(),
+                    counter("latency_over_1ms", "%.0f").c_str(),
+                    counter("changes_per_s", "%.0f").c_str());
+      }
+      for (const std::string &e : errors) {
+        std::printf("  %s", e.c_str());
+      }
+      std::printf("\n");
+    }
+  }
+  return failed;
 }
 
 std::map<std::string, Sample> RunRound(const BuildSpec &spec, const std::vector<Test> &tests,
@@ -1522,21 +2009,6 @@ BuildSpec ParseBuild(const std::string &text) {
   return spec;
 }
 
-std::optional<double> Median(std::vector<double> v) {
-  if (v.empty()) {
-    return std::nullopt;
-  }
-  std::sort(v.begin(), v.end());
-  const size_t n = v.size();
-  return n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
-}
-
-std::string Fmt(const char *format, double v) {
-  char buf[64];
-  std::snprintf(buf, sizeof(buf), format, v);
-  return buf;
-}
-
 std::string JsonString(const std::string &s) {
   std::string out = "\"";
   for (const char c : s) {
@@ -1607,7 +2079,7 @@ int Main(int argc, char **argv) {
       return 0;
     } else {
       std::fprintf(stderr,
-                   "usage: live_perf [--tests NAME|F|M,...] [--build SPEC]... [--rounds N]\n"
+                   "usage: live_perf [--tests NAME|F|M|C|L,...] [--build SPEC]... [--rounds N]\n"
                    "  [--cpu W0[,W1]] [--control-cpu C] [--duration S] [--warmup S] [--counters]\n"
                    "  [--allow-dirty-placement] [--save FILE] [--baseline FILE [--threshold PCT]]\n"
                    "  [--plugin DIR] [--list]\n"
@@ -1659,6 +2131,18 @@ int Main(int argc, char **argv) {
                             [](const Test &t) { return t.name == "M.base"; })) {
     tests.insert(tests.begin(), *std::find_if(all.begin(), all.end(),
                                               [](const Test &t) { return t.name == "M.base"; }));
+  }
+
+  for (size_t i = 0; i < tests.size(); i++) {
+    if (!tests[i].churn) {
+      continue;
+    }
+    const std::string silent = SilentRow(tests[i].name);
+    const auto named = [&silent](const Test &t) { return t.name == silent; };
+    if (std::none_of(tests.begin(), tests.end(), named)) {
+      tests.insert(tests.begin() + static_cast<std::ptrdiff_t>(i),
+                   *std::find_if(all.begin(), all.end(), named));
+    }
   }
 
   // build -> test -> samples in round order.
@@ -1742,6 +2226,10 @@ int Main(int argc, char **argv) {
       }
       std::printf("\n");
     }
+  }
+  int churn_failures = 0;
+  for (const BuildSpec &b : builds) {
+    churn_failures += ReportChurn(b.name, tests, data[b.name]);
   }
   if (o.counters) {
     std::printf("\n-- counters per packet on worker 0 (median): instructions / cycles / L1D misses"
@@ -1880,9 +2368,9 @@ int Main(int argc, char **argv) {
     if (!uncompared.empty()) {
       std::printf("not in %s: %s\n", o.baseline.c_str(), join(uncompared).c_str());
     }
-    return failed.empty() ? 0 : 1;
+    return failed.empty() && churn_failures == 0 ? 0 : 1;
   }
-  return 0;
+  return churn_failures == 0 ? 0 : 1;
 }
 
 }  // namespace

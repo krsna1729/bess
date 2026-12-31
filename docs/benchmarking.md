@@ -824,6 +824,40 @@ entries go in as one `PipelineBuilder` transaction, the same path a controller u
   real, and the frame is the chain the compiler writes a charged session into. Measuring a module that needs a
   tunnel frame against `M.base` would report the frame size, not the module.
 
+- **C, route churn:** the packet rate of a Router in destination mode while a client commits route changes, against
+  the same table with a silent control plane. A row is `C.<v4|v6>.<1k|10k|64k>.<change>.<rate>`; `silent` is each
+  table's baseline and is added to any selection. The source and sink are in memory, so a row is an upper bound for
+  the datapath, not the rate of a NIC.
+  - Changes: `idle` withdraws and re-adds prefixes no packet uses; `withdraw` does so to prefixes packets use, which
+    a default route then covers; `move` points prefixes packets use at another next hop; `mac` rewrites the MACs of
+    next hops in use; `bulk` is `move` with 256 routes in each transaction.
+  - Rate: changes per second, open loop from one client. A transaction carries one change up to 1,000 a second and
+    a thousandth of the rate above that; `max` sends single changes (`bulk`: 256) back to back. The report gives the
+    rate reached and the commit latency beside Mpps and ns per packet.
+  - Check: after the window the workers pause, and every packet the source sent must have left the router by a gate
+    its route may name. `idle` and `mac` must use only the original gate, `withdraw` must also reach the default's,
+    `move` and `bulk` the new hop's. A lost or misrouted packet, a change that reached no packet, and a refused
+    commit are errors, and `live_perf` exits 1.
+  - Traffic uses the first half of the prefixes. An IPv6 table is /48s and an IPv4 table /24s.
+- **L, router latency under churn:** the C rows of the 10k tables with the Router between a Timestamp and a Measure.
+  It reports the p50, p99 and p99.9 of the time from the stamp to the measurement, which is one batch's time in the
+  router. The two modules cost time, so an L row is not a throughput.
+
+The thread that commits a C or L row's changes runs off the worker CPUs, and off `--control-cpu` when another
+allowed CPU is left. Give the isolated set a fourth CPU:
+
+    omarchy-benchmark --isolate --diagnose --cpu 2,4,6,10 -- taskset -c 2,4,6,10 build/perf-release/tests/perf/live_perf \
+        --cpu 4,6 --control-cpu 2 --counters --rounds 3 --tests F.floor,M.base,C,L
+
+That run (i9-13900H, release `x86-64-v3`, GCC 16.2.1, DPDK 26.11, turbo off, balanced profile; medians of three
+one-second windows) lost and misrouted nothing in 192 rows. The silent tables forward 24.1-24.7 Mpps of IPv4 and
+20.1-20.8 Mpps of IPv6 on one core. Read an `idle` or `mac` row for what the control plane itself costs the worker:
+their instructions per packet stay within 2 of the silent row's at every rate and size. `withdraw`, `move` and
+`bulk` also split bursts over two output gates while part of the table is changed, and that is a cost of the
+traffic: `bulk` adds 28-29 instructions per packet at 1k routes and 6-7 at 64k, where fewer of the packets
+meet a moved route. One client's single-change commits reach 4,800-6,400 a second, and 256-route transactions
+74,000-151,000 changes a second. In the L rows p50 moves by at most 60 ns and p99.9 by at most 230 ns.
+
 If `F.floor` or the `F.hop` slope moves, every pipeline moves: look at the scheduler, Source/Sink, the packet
 pool and batch dispatch. If one `M` delta moves alone, the cost is in that module. `live_perf --list` prints the
 tests.
@@ -854,10 +888,10 @@ old recipe), master ran its gRPC threads on worker 0's CPU. `--diagnose` reports
 set and allows the perf counters (`--counters`) for the run. The wrapper takes the SMT siblings (here 3, 5 and 7)
 offline and restores everything on exit.
 
-CI runs it report-only: the gcc lane, on pushes and the nightly run, runs one round of every F and M test on its own
-build (`ci_profile.py live-perf`) and uploads `live-perf.json` as the artifact `live-perf-<sha>`. A shared runner is
-not an isolated machine, and the lane is not a release build, so compare runs with each other, never with a local
-baseline; decisions still come from isolated paired runs.
+CI runs it report-only: the gcc lane, on pushes and the nightly run, runs one round of every F and M test, and of the
+C rows on the 1k tables, on its own build (`ci_profile.py live-perf`) and uploads `live-perf.json` as the artifact
+`live-perf-<sha>`. A shared runner is not an isolated machine, and the lane is not a release build, so compare runs
+with each other, never with a local baseline; decisions still come from isolated paired runs.
 
 `live_perf` reports the same verdict itself before it measures: the daemon's placement line and a warning for any worker it reports
 on a shared physical core, on a control CPU, or off its memory node — once per distinct placement, since a round reuses the same
