@@ -168,6 +168,10 @@ type dest struct {
 	s *set
 }
 
+func (d dest) equal(o dest) bool {
+	return d == o || (d.s != nil && o.s != nil && d.s.key == o.s.key)
+}
+
 // group is a written, immutable group: its content and the distinct next-hop
 // ids it names.
 type group struct {
@@ -265,12 +269,11 @@ type Controller struct {
 	held    map[key]dest          // routes waiting, and for what; not dirty
 	heldFor map[dest]map[key]bool // the same, by destination
 
-	starved map[key]bool      // routes without room, as last tried; not dirty
-	lacking map[Neighbor]bool // the unbound neighbors they need
-	short   shortage          // why
-	eased   bool              // since then, something happened that may let one in
-	planned int               // keys flushes planned, so tests count the work
-	visited int               // neighbors and sets flushes planned, likewise
+	starved map[key]bool // routes without room, as last tried: neither dirty nor in any want
+	short   shortage     // why
+	eased   bool         // since then, something happened that may let one in
+	planned int          // keys flushes planned, so tests count the work
+	visited int          // neighbors and sets flushes planned, likewise
 }
 
 // shortage is what starved routes lack, and whose release may help them: a
@@ -328,7 +331,7 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 		hopIDs:  idRange{first: ref(own.FirstID), last: ref(own.LastID)},
 		desired: map[key]dest{}, collided: map[key]bool{}, reserved: map[ref]bool{},
 		quarantine: map[ref]bool{}, dirty: map[key]bool{}, dirtyHops: map[Neighbor]bool{}, dirtySets: map[*set]bool{},
-		held: map[key]dest{}, heldFor: map[dest]map[key]bool{}, starved: map[key]bool{}, lacking: map[Neighbor]bool{}}
+		held: map[key]dest{}, heldFor: map[dest]map[key]bool{}, starved: map[key]bool{}}
 	if groups {
 		ctl.groupIDs = idRange{first: groupBit | ref(own.FirstGroup), last: groupBit | ref(own.LastGroup)}
 	}
@@ -346,9 +349,9 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 // its gateways is waited for. The gateway is bound at once, and everything
 // else is written at once; Result.Waiting counts what is held, and Settle
 // writes it. Nothing waits when d is 0 (the default) or when the target does
-// not report its neighbors (Capabilities.NeighborAction), and a route does not
-// wait when the resolver, the id range or the group range has no room for its
-// old and new destination together.
+// not report its neighbors (Capabilities.NeighborAction), nor when the resolver,
+// the id range or the group range has no room for the old and the new together.
+// In a shortage (ShortageError) only the routes without room do not wait.
 func (c *Controller) HoldUnresolved(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -418,56 +421,65 @@ func (c *Controller) shortageReason() string {
 	return strings.Join(why, ", ")
 }
 
-// starve sets keys aside after round r found no room for them. They are
-// planned again when something is released that could let one in (ease), or
-// when their own desired state changes, so that an update beside them costs
-// its own changes and no reread. scale: O(keys), and O(members) per distinct
-// set.
-func (c *Controller) starve(keys []key, r *round) {
+// starve sets keys aside after round r, which planned every desired route, found
+// no room for them. A starved route wants nothing: a binding or a group that
+// only starved routes would use is released here, as one that nobody wants is
+// anywhere else, and offered to all of them. They are planned again together
+// when something happens that could let one in (ease), or with one of them that
+// changes, so an update beside them costs its own changes and no reread.
+// scale: O(keys), and O(members) per distinct set.
+func (c *Controller) starve(ctx context.Context, keys []key, r *round, res *Result) error {
 	hops, groups := c.feasible()
-	if len(c.starved) == 0 {
-		c.unstarve() // what earlier ones lacked
-	}
-	c.short.ids = c.short.ids || r.short[0] != 0
-	c.short.groups = c.short.groups || r.short[1] != 0
-	c.short.room = c.short.room || r.full
-	c.short.onHops = c.short.onHops || r.short[0] != 0 || r.full || !hops
-	c.short.onGroups = c.short.onGroups || r.short[1] != 0 || !groups
-	seen := map[dest]bool{}
+	c.short = shortage{ids: r.short[0] != 0, groups: r.short[1] != 0, room: r.full}
+	c.short.onHops = c.short.ids || c.short.room || !hops
+	c.short.onGroups = c.short.groups || !groups
+	idle := map[Neighbor]bool{}
 	for _, k := range keys {
-		c.starved[k] = true
-		d := c.desired[k]
-		if seen[d] {
+		if c.starved[k] {
 			continue
 		}
-		seen[d] = true
-		for _, n := range d.neighbors(nil) {
-			if c.hops[n].id == 0 {
-				c.lacking[n] = true
+		c.starved[k] = true
+		d := c.desired[k]
+		if d.s == nil || d.s.want == 1 {
+			for _, n := range d.neighbors(nil) {
+				idle[n] = true
 			}
 		}
+		c.want(d, -1)
 	}
+	c.eased = false
+	t := c.newRound().trial()
+	t.idle(slices.SortedFunc(maps.Keys(idle), compareNeighbor), nil)
+	err := c.commit(ctx, slices.Collect(slices.Chunk(t.unbind, min(MaxOps, c.budget))), res)
+	if err != nil {
+		c.retryStarved() // with the next call
+	}
+	return err
 }
 
-// ease notes a release, or the end of a demand, of a binding or a group.
+// ease notes that a binding or a group was released, that one nobody wants has
+// a user less, or that a demand ended: a starved route may take its place, or
+// be the one that releases it, or everything may fit now.
 func (c *Controller) ease(group bool) {
 	if len(c.starved) != 0 && ((group && c.short.onGroups) || (!group && c.short.onHops)) {
 		c.eased = true
 	}
 }
 
-// retryStarved plans every starved route again. scale: O(starved), at most
-// twice in a call.
+// retryStarved wants and plans every starved route again. scale: O(starved),
+// once for each release that it brings about.
 func (c *Controller) retryStarved() {
 	for k := range c.starved {
-		c.replan(k, c.desired[k])
+		d := c.intern(c.desired[k]) // its set may have been forgotten
+		c.desired[k] = d
+		c.want(d, 1)
+		c.replan(k, d)
 	}
 	c.unstarve()
 }
 
 func (c *Controller) unstarve() {
 	clear(c.starved)
-	clear(c.lacking)
 	c.short, c.eased = shortage{}, false
 }
 
@@ -1050,19 +1062,26 @@ func (c *Controller) dest(r Route) (dest, error) {
 
 // set records one desired route (ok) or its absence.
 func (c *Controller) set(k key, d dest, ok bool) {
+	old, had := c.desired[k]
+	if had && ok && old.equal(d) {
+		return
+	}
 	if ok {
 		d = c.intern(d)
 	}
-	if old, had := c.desired[k]; had {
-		if ok && old == d {
-			return
-		}
+	if had {
 		c.release(k) // it waited for old
-		if c.starved[k] {
-			delete(c.starved, k)
-			c.replan(k, old)
-		}
-		if !c.collided[k] {
+		switch {
+		case c.starved[k]: // it wanted nothing, but everything else may fit now
+			if delete(c.starved, k); len(c.starved) == 0 {
+				c.unstarve()
+			} else {
+				c.eased = true
+			}
+			if id, on := c.applied[k]; on {
+				c.markRef(id)
+			}
+		case !c.collided[k]:
 			c.want(old, -1)
 		}
 		delete(c.desired, k)
@@ -1230,21 +1249,22 @@ func (c *Controller) allocate(r *idRange) (ref, bool) {
 // phases: its gateway is bound, and Settle plans it again. A route that finds
 // no room is starved: it stays as it is, and the rest is written.
 func (c *Controller) flush(ctx context.Context) (Result, error) {
-	if c.eased {
-		c.retryStarved()
-	}
-	res, err := c.plan(ctx, true, true)
-	if err == nil && c.eased {
-		// Released by routes that were planned without the starved ones.
-		c.retryStarved()
-		var again Result
-		again, err = c.plan(ctx, true, true)
+	var res Result
+	for {
+		if c.eased {
+			c.retryStarved()
+		}
+		again, err := c.plan(ctx, true, true)
 		res = res.plus(again)
+		if err != nil {
+			return res, err
+		}
+		if !c.eased {
+			return res, c.shortageError()
+		}
+		// Each turn follows a release, and what a starved route has no use
+		// for is not bound again, so the turns end.
 	}
-	if err == nil {
-		err = c.shortageError()
-	}
-	return res, err
 }
 
 // plus adds the writes of two plans; the rest is the later one's.
@@ -1322,8 +1342,17 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 	}
 
 	if hold {
-		if keys, err = c.holdBack(ctx, keys, &res); err != nil {
+		var fits bool
+		if keys, fits, err = c.holdBack(ctx, keys, &res); err != nil {
 			return res, err
+		}
+		if !fits && len(c.held) != 0 {
+			// Held routes keep two gateways bound each: plan again with none.
+			for k := range c.held {
+				c.release(k)
+			}
+			again, ferr := c.plan(ctx, false, false)
+			return res.plus(again), ferr
 		}
 	}
 	if reread && c.reload {
@@ -1363,8 +1392,8 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 		if res.Unbound+res.GroupsErased == released {
 			retry := false
 			if len(c.starved) != 0 {
-				// Routes starved before may hold idle bindings, or be the
-				// ones to move first: plan them all together.
+				// Those starved before may be the ones to move first: plan
+				// them all together.
 				c.retryStarved()
 				retry = true
 			}
@@ -1380,7 +1409,9 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 				again, ferr := c.plan(ctx, hold, reread)
 				return res.plus(again), ferr
 			}
-			c.starve(deferred, r)
+			if err = c.starve(ctx, deferred, r, &res); err != nil {
+				return res, err
+			}
 			break
 		}
 		remaining, swapped = deferred, r.swapped
@@ -1394,14 +1425,16 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 
 // holdBack splits phase two's keys into those to write now and those held
 // for an unresolved gateway, and binds the held ones' gateways and writes
-// their groups, so that nothing can take the room a held route needs. A
-// destination that finds no room beside what is there, after those that do
-// not wait, is not held: schedule frees as it binds, or starves it.
+// their groups, so that nothing can take the room a held route needs. fits is
+// false when there is no room for everything new beside the old, though there
+// is without the old: nothing may wait then, since schedule frees as it binds.
+// In a shortage that would end every wait for as long as it lasts, so there
+// only a destination without room, after those that do not wait, is not held.
 // scale: O(keys), and O(members) per distinct set; a covering prefix is found
 // in at most 128 lookups, only for a new route to an unresolved gateway.
-func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now []key, err error) {
+func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now []key, fits bool, err error) {
 	if c.hold == 0 || c.target.NeighborAction == "" {
-		return keys, nil
+		return keys, true, nil
 	}
 	start := time.Now()
 	fresh := map[Neighbor]bool{}
@@ -1448,11 +1481,15 @@ func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now
 			waited = append(waited, d)
 		}
 	}
-	if len(waits) == 0 {
-		return keys, nil
-	}
 	hops, groups := min(int(c.target.MaxNeighbors)-c.bound, c.free(&c.hopIDs)), c.free(&c.groupIDs)
-	if len(binds) > hops || len(writes) > groups {
+	full := len(binds) > hops || len(writes) > groups
+	if full && len(c.starved) == 0 && fitsAll(c.feasible()) {
+		return keys, false, nil
+	}
+	if len(waits) == 0 {
+		return keys, true, nil
+	}
+	if full {
 		// Keep what fits, those that do not wait first.
 		taken, room := map[Neighbor]bool{}, map[dest]bool{}
 		for _, d := range slices.Concat(direct, waited) {
@@ -1485,7 +1522,7 @@ func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now
 		binds = slices.DeleteFunc(binds, func(n Neighbor) bool { return !taken[n] })
 		writes = slices.DeleteFunc(writes, func(s *set) bool { return !room[dest{s: s}] })
 		if len(on) == 0 {
-			return keys, nil
+			return keys, true, nil
 		}
 	}
 	known := map[Neighbor]bool{}
@@ -1502,7 +1539,7 @@ func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now
 	for _, n := range binds {
 		id, ok := c.allocate(&c.hopIDs)
 		if !ok {
-			return nil, errors.New("router: the id range is not as counted")
+			return nil, true, errors.New("router: the id range is not as counted")
 		}
 		ids[n] = id
 		ops = append(ops, op{kind: opBind, id: id, n: n})
@@ -1510,12 +1547,12 @@ func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now
 	for _, s := range writes {
 		id, ok := c.allocate(&c.groupIDs)
 		if !ok {
-			return nil, errors.New("router: the group range is not as counted")
+			return nil, true, errors.New("router: the group range is not as counted")
 		}
 		ops = append(ops, c.write(s, id, ids))
 	}
 	if err = c.commit(ctx, slices.Collect(slices.Chunk(ops, MaxOps)), res); err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	if len(bound) != 0 {
 		c.ask(ctx, bound)
@@ -1531,7 +1568,7 @@ func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now
 			now = append(now, k)
 		}
 	}
-	return now, nil
+	return now, true, nil
 }
 
 // write is the operation that writes s as group id. ids holds the bindings
@@ -1649,19 +1686,21 @@ type round struct {
 
 	ids      map[Neighbor]ref // allocated by the round
 	groups   map[*set]ref
-	used     map[dest]bool // where its transactions point routes
-	left     map[ref]int   // references its transactions drop
-	room     int           // bindings the resolver still takes
-	released int           // bindings and groups
-	short    [2]int        // the smallest request a range could not serve, 0: none
-	full     bool          // the resolver had no room for a unit
-	fit      bool          // withdrawable: everything desired fits at all
+	left     map[ref]int // references its transactions drop
+	room     int         // bindings the resolver still takes
+	released int         // bindings and groups
+	short    [2]int      // the smallest request a range could not serve, 0: none
+	full     bool        // the resolver had no room for a unit
+	fit      bool        // withdrawable: everything desired fits at all
+	scarce   bool        // withdrawable: it does not
+	free     [2]int      // ids and groups, when last counted
+	kept     []ref       // of those, what a swap takes in the next round
 	swapped  map[key]bool
 	scratch  trial
 }
 
 func (c *Controller) newRound() *round {
-	return &round{c: c, ids: map[Neighbor]ref{}, groups: map[*set]ref{}, used: map[dest]bool{}, left: map[ref]int{},
+	return &round{c: c, ids: map[Neighbor]ref{}, groups: map[*set]ref{}, left: map[ref]int{},
 		room: int(c.target.MaxNeighbors) - c.bound}
 }
 
@@ -1889,7 +1928,6 @@ func (r *round) place(t *trial) lack {
 			if m.old != 0 {
 				retire = 1
 			}
-			r.used[m.d] = true
 			r.add(op{kind: opUpsert, k: m.k, id: r.ref(m.d)}, retire)
 		}
 	}
@@ -2022,7 +2060,6 @@ func (r *round) schedule(moves []move, neighbors []Neighbor, sets []*set) (defer
 					pending = parts
 					continue
 				}
-				r.unbindIdle(next)
 			}
 			if joined == 0 {
 				for _, u := range next {
@@ -2037,6 +2074,7 @@ func (r *round) schedule(moves []move, neighbors []Neighbor, sets []*set) (defer
 		pending = next
 	}
 	r.cut()
+	r.give(r.kept)
 	return deferred
 }
 
@@ -2067,14 +2105,14 @@ func (r *round) join(next []*unit) int {
 	return 0
 }
 
-// split makes one unit per destination of each unit that goes to several, a
-// set among them: a set that does not fit must not keep the unit's other
-// routes. nil: nothing to split. Each unit is split at most once.
+// split makes one unit per destination of each unit that goes to several, if a
+// set is among them or not everything can fit: a destination without room must
+// not keep the unit's other routes. nil: nothing to split. Each unit is split at most once.
 func (r *round) split(next []*unit) []*unit {
 	var out []*unit
 	for _, u := range next {
 		multi := slices.ContainsFunc(u.moves, func(m move) bool { return m.d != u.moves[0].d })
-		if !multi || !slices.ContainsFunc(u.moves, func(m move) bool { return m.d.s != nil }) {
+		if !multi || !(r.scarce || slices.ContainsFunc(u.moves, func(m move) bool { return m.d.s != nil })) {
 			out = append(out, u)
 			continue
 		}
@@ -2100,12 +2138,15 @@ func (r *round) split(next []*unit) []*unit {
 // covering route in between. Everything desired must fit at all, or the unit
 // must release what it needs itself: the next round takes such a swap first.
 // While routes are held their old and new neighbors are both bound, so only a
-// swap is sure to return; plan releases them if that makes everything fit.
+// swap is sure to return; plan releases them if that makes everything fit. So
+// it is while routes are starved that this round does not plan.
 // scale: O(units) and feasible's per round. A round withdraws one unit, so n
 // sets that change with no spare group id take n rounds and O(n^2) units
 // (TestChangesWithoutASpareGroupAreBounded).
 func (r *round) withdrawable(next []*unit) int {
-	r.fit = len(r.c.held) == 0 && fitsAll(r.c.feasible())
+	r.scarce = !fitsAll(r.c.feasible())
+	r.count()
+	r.fit = !r.scarce && len(r.c.held) == 0 && len(r.c.starved) == 0
 	noHops, noGroups := false, false
 	for _, u := range next {
 		noHops, noGroups = noHops || u.lacks == lacksHops, noGroups || u.lacks == lacksGroups
@@ -2133,8 +2174,9 @@ func (r *round) withdrawable(next []*unit) int {
 	return best
 }
 
-// covers reports whether what t releases serves all it needs. A quarantined id
-// is never allocated again, so releasing it serves nothing.
+// covers reports whether what t releases, with what is free (count), serves all
+// it needs. A quarantined id is never allocated again, so releasing it serves
+// nothing.
 func (r *round) covers(t *trial) bool {
 	usable := func(ops []op) (n int) {
 		for _, o := range ops {
@@ -2144,7 +2186,13 @@ func (r *round) covers(t *trial) bool {
 		}
 		return n
 	}
-	return len(t.group) <= usable(t.ungroup) && len(t.bind) <= usable(t.unbind)
+	return len(t.group) <= r.free[1]+usable(t.ungroup) && len(t.bind) <= r.free[0]+usable(t.unbind) &&
+		len(t.bind) <= r.room+len(t.unbind)
+}
+
+// count notes the ids still free, for covers. scale: Controller.free's.
+func (r *round) count() {
+	r.free = [2]int{r.c.free(&r.c.hopIDs), r.c.free(&r.c.groupIDs)}
 }
 
 // withdraw erases u's routes with what they release, and defers them. Those
@@ -2166,6 +2214,7 @@ func (r *round) withdraw(u *unit, deferred []key) []key {
 			return deferred
 		}
 	}
+	r.count()
 	t := r.trial(u)
 	swap := sets && r.covers(t)
 	if !swap && !r.fit {
@@ -2175,7 +2224,11 @@ func (r *round) withdraw(u *unit, deferred []key) []key {
 		return deferred
 	}
 	if swap {
-		r.room -= len(t.bind) // the next round's
+		// The next round's, before anything else of it: this one leaves them.
+		r.room -= len(t.bind)
+		hops, _ := r.take(&r.c.hopIDs, min(len(t.bind), r.free[0]))
+		groups, _ := r.take(&r.c.groupIDs, min(len(t.group), r.free[1]))
+		r.kept = append(append(r.kept, hops...), groups...)
 	}
 	for _, m := range u.moves {
 		r.add(op{kind: opErase, k: m.k}, 1)
@@ -2190,31 +2243,6 @@ func (r *round) withdraw(u *unit, deferred []key) []key {
 	r.addReleases(t)
 	r.settle(t)
 	return deferred
-}
-
-// unbindIdle releases the neighbors only unwritten groups are waiting for
-// (bound by a write that failed after it, or by an earlier controller) when
-// the resolver is short.
-func (r *round) unbindIdle(next []*unit) {
-	if !slices.ContainsFunc(next, func(u *unit) bool { return u.lacks == lacksHops }) {
-		return
-	}
-	busy := map[Neighbor]bool{}
-	for d := range r.used {
-		for _, n := range d.neighbors(nil) {
-			busy[n] = true
-		}
-	}
-	for _, u := range next {
-		for _, s := range u.sets {
-			for _, m := range s.members {
-				if id := r.c.hops[m.Neighbor].id; id != 0 && r.c.refs[id] == 0 && !busy[m.Neighbor] {
-					busy[m.Neighbor] = true
-					r.add(op{kind: opUnbind, id: id, n: m.Neighbor}, 1)
-				}
-			}
-		}
-	}
 }
 
 func fitsAll(hops, groups bool) bool { return hops && groups }
@@ -2371,9 +2399,6 @@ func (c *Controller) confirm(batch []op, res *Result) {
 			delete(c.reserved, o.id)
 			c.bound++
 			res.Bound++
-			if c.lacking[o.n] {
-				c.ease(false) // a starved route needs one binding less
-			}
 		}
 	}
 	for _, o := range batch {
@@ -2391,13 +2416,13 @@ func (c *Controller) confirm(batch []op, res *Result) {
 		switch o.kind {
 		case opUpsert:
 			if old, ok := c.applied[o.k]; ok {
-				c.refs[old]--
+				c.unref(old)
 			}
 			c.applied[o.k] = o.id
 			c.refs[o.id]++
 			res.Upserted++
 		case opErase:
-			c.refs[c.applied[o.k]]--
+			c.unref(c.applied[o.k])
 			delete(c.applied, o.k)
 			res.Erased++
 		}
@@ -2406,7 +2431,7 @@ func (c *Controller) confirm(batch []op, res *Result) {
 		if o.kind == opUngroup {
 			g := c.groups[o.id]
 			for _, h := range g.hops {
-				c.refs[h]--
+				c.unref(h)
 			}
 			if c.strays[o.id] {
 				delete(c.strays, o.id)
@@ -2432,6 +2457,14 @@ func (c *Controller) confirm(batch []op, res *Result) {
 			res.Unbound++
 			c.ease(false)
 		}
+	}
+}
+
+// unref drops one reference to id.
+func (c *Controller) unref(id ref) {
+	c.refs[id]--
+	if c.unwanted(id) {
+		c.ease(id.group())
 	}
 }
 

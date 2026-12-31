@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/krsna1729/bess/sdk/go/bess"
 	"github.com/krsna1729/bess/sdk/go/router"
 )
 
@@ -42,6 +43,25 @@ func (l *liveGroups) within(limit time.Duration, prefix, via string) time.Durati
 	}
 }
 
+// other is another writer with n bindings, not yet written.
+func (l *liveGroups) other(n uint32) (*router.Controller, []router.Route) {
+	l.t.Helper()
+	target, err := router.Discover(l.t.Context(), l.c, l.name, nil)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	ctl, err := router.Attach(l.t.Context(), l.c, target, router.Ownership{FirstID: 41, LastID: 60, Domains: []uint32{0}})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	var routes []router.Route
+	for i := range n {
+		routes = append(routes, router.Route{Prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 19, byte(i), 0}), 24),
+			Via: router.Neighbor{Interface: 1, Address: netip.AddrFrom4([4]byte{192, 0, 21, byte(100 + i)})}})
+	}
+	return ctl, routes
+}
+
 // A route that the router has no group, no id or no resolver room for delays
 // no other: 4 s into the shortage, changes of a plain route still arrive at
 // once. The starved route is written as soon as Linux withdraws one that has
@@ -55,22 +75,6 @@ func TestLiveAShortageDelaysNothing(t *testing.T) {
 		return []string{"route", "replace", p, "nexthop", "via", a, "dev", "m1", "nexthop", "via", second, "dev", "m2"}
 	}
 	one := func(p, gw string) []string { return []string{"route", "replace", p, "via", gw} }
-	other := func(first, last, n uint32) (*router.Controller, []router.Route) {
-		target, err := router.Discover(t.Context(), l.c, "short", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctl, err := router.Attach(t.Context(), l.c, target, router.Ownership{FirstID: first, LastID: last, Domains: []uint32{0}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var routes []router.Route
-		for i := range n {
-			routes = append(routes, router.Route{Prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 19, byte(i), 0}), 24),
-				Via: router.Neighbor{Interface: 1, Address: netip.AddrFrom4([4]byte{192, 0, 21, byte(100 + i)})}})
-		}
-		return ctl, routes
-	}
 	for _, tc := range []struct {
 		name         string
 		own          router.Ownership
@@ -86,7 +90,7 @@ func TestLiveAShortageDelaysNothing(t *testing.T) {
 			outer := l.t
 			l.t = t
 			defer func() { l.t = outer }()
-			ctl, routes := other(41, 60, tc.others)
+			ctl, routes := l.other(tc.others)
 			if _, err := ctl.Replace(t.Context(), routes); err != nil {
 				t.Fatal(err)
 			}
@@ -175,4 +179,59 @@ func TestLiveGroupsLeftBehind(t *testing.T) {
 	stop = l.run(br)
 	defer stop()
 	l.eventually("the range owned again", br, map[string]string{q: b})
+}
+
+// A multipath route starving over the gateway that another route waits for does
+// not take it away: the wait ends with its time, and nothing is written
+// meanwhile or after.
+func TestLiveAWaitEndsBesideAShortage(t *testing.T) {
+	l := newLiveGroups(t, "wait")
+	twoLinks(t)
+	const p, q, s = "198.18.1.0/24", "198.18.2.0/24", "198.18.3.0/24"
+	const five, six, seven = "192.0.21.5", "192.0.21.6", "192.0.21.7"
+	other, routes := l.other(9) // of 12 bindings
+	if _, err := other.Replace(t.Context(), routes); err != nil {
+		t.Fatal(err)
+	}
+	ip(t, "route", "add", p, "via", five)
+	ip(t, "route", "add", q, "via", six)
+	br, _ := l.attachOwning(router.Ownership{FirstID: 10, LastID: 40, Domains: []uint32{1}, FirstGroup: 2, LastGroup: 7})
+	stop := l.run(br)
+	defer stop()
+	<-br.Ready()
+	ip(t, "route", "add", s, "nexthop", "via", seven, "dev", "m1", "nexthop", "via", "192.0.22.5", "dev", "m2", "nexthop", "via", "192.0.22.6", "dev", "m2")
+	for deadline := time.Now().Add(5 * time.Second); br.Status().Router.Starved != 1; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("status %+v", br.Status())
+		}
+	}
+	ip(t, "route", "replace", q, "via", seven)
+	for deadline := time.Now().Add(time.Second); br.Status().Router.Waiting != 1; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("status %+v", br.Status())
+		}
+	}
+	version := func() uint64 {
+		snap, err := l.c.Pipeline(t.Context(), bess.WithResources("wait/routes"))
+		if err == nil && snap.Version.ResourceGeneration == nil {
+			t.Fatal("the daemon does not count its transactions")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *snap.Version.ResourceGeneration
+	}
+	time.Sleep(100 * time.Millisecond)
+	before := version()
+	time.Sleep(500 * time.Millisecond)
+	if n := version() - before; n != 0 {
+		t.Errorf("%d transactions in half a second of waiting", n)
+	}
+	t.Logf("the wait ended after %v more", l.within(ResolveWait+time.Second, q, seven))
+	time.Sleep(200 * time.Millisecond)
+	before = version()
+	time.Sleep(500 * time.Millisecond)
+	if n := version() - before; n != 0 || br.Status().Router.Waiting != 0 || br.Status().LastError != "" {
+		t.Errorf("%d transactions after the wait, status %+v", n, br.Status())
+	}
 }
