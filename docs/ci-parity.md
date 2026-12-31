@@ -183,6 +183,10 @@ same script (`env/install-deps.sh`). The container is limited to 8 CPUs and
   and the tests use the no-hugepage mode.
 - **CPU.** The code is built for the floor (`x86-64-v3` or `armv8.2-a`), but
   only a CPU with it can run it; `check-cpu` tells.
+- **Routing tests.** The runner allows unprivileged user namespaces
+  (`kernel.apparmor_restrict_unprivileged_userns=0`), which `live_routing_*`
+  need, and the `gcc` lanes fetch FRR (`tests/routing/frr-tree.sh fetch`) and set
+  `BESS_REQUIRE_FRR=1`. Without FRR a local run skips `live_routing_frr`.
 - **Cache and runner image.** CI restores DPDK from a cache and starts from a
   fresh runner image; a local tree is incremental.
 - **Ubuntu 26.04 lanes.** `gcc-u26` and `clang-u26` (GCC 15, Clang 22) run in CI

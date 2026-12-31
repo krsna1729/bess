@@ -14,6 +14,9 @@ if [ "${BESS_ROUTING_NETNS:-}" != 1 ]; then
     [ "${BESS_SKIP_GO:-}" != 1 ] || { echo "skipped: no Go toolchain (BESS_SKIP_GO=1)"; exit 77; }
     fail "no Go toolchain: install Go, or set BESS_SKIP_GO=1"
   fi
+  # Modules (and the toolchain go.mod names) must be here before the network is not.
+  GOWORK=off go -C "$BESS_SOURCE_ROOT/sdk/go" list -deps -test -tags live ./router ./routebridge ./cmd/routebridge \
+    >/dev/null || fail "the Go SDK's packages do not load"
   unshare -Urnm true || fail "no unprivileged user namespaces (Ubuntu: sysctl kernel.apparmor_restrict_unprivileged_userns=0)"
   exec unshare -Urnm env BESS_ROUTING_NETNS=1 "$0" "$@"
 fi
@@ -21,6 +24,10 @@ ip link set lo up
 export GOWORK=off GOFLAGS=-p=2
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bess-$TEST-XXXXXX")
 export GLOG_log_dir=$WORK
+# DPDK's runtime directory. Without it a bessd that is uid 0 only in its
+# namespace puts its telemetry socket at one fixed path in /tmp, and a second
+# bessd, or one after a crash, does not start.
+export RUNTIME_DIRECTORY=$WORK
 SERVER=127.0.0.1:10514 # the namespace's own
 BESSD_PID="" BRIDGE_PID="" HOST_PIDS=()
 test_cleanup() { :; } # a test's own, run first
@@ -34,7 +41,8 @@ cleanup() {
     rm -rf "$WORK"
   else
     echo "$TEST: failed ($rc); logs in $WORK" >&2
-    tail -n 20 "$WORK"/bridge.log "$WORK"/bessd.log >&2 2>/dev/null || true
+    # All of them: CI keeps the test's output, not $WORK.
+    find "$WORK" -name '*.log' ! -type l -size +0 -exec tail -v -n 40 {} + >&2 || true
   fi
 }
 trap cleanup EXIT

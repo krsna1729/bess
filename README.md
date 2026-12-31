@@ -135,8 +135,8 @@ meson test -C build-meson --no-rebuild                      # every suite
 meson test -C build-meson --no-rebuild --suite architecture # package, layer and ISA boundaries
 meson test -C build-meson --no-rebuild --suite bessctl      # the CLI and the daemon it starts
 meson test -C build-meson --no-rebuild --suite live         # a real bessd, workers and packets
-# The routing tests of `live` need Go and unprivileged user namespaces, and
-# live_routing_frr also FRR, fetched once by tests/routing/frr-tree.sh fetch.
+# Its routing tests need Go, python3, ip, ping, nsenter and unprivileged user
+# namespaces; live_routing_frr also FRR (tests/routing/frr-tree.sh fetch, once).
 meson test -C build-meson --no-rebuild --suite plugin       # the sample plugin, loaded
 meson test -C build-meson --no-rebuild --suite sdk          # the C++ SDK client
 # -Dbuild_benchmarks=true adds the benchmarks suite; -Dbuild_fuzzers=true
