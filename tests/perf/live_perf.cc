@@ -28,8 +28,10 @@
 //          move      re-point prefixes packets use at another next hop
 //          mac       rewrite next hops' destination MACs
 //          bulk      move, 256 routes per transaction
-//        After the window every packet the source sent must have left the gate
-//        its route names; a row that lost or misrouted one is an error.
+//        After the window every packet the source sent must have left by a gate
+//        the changes allow, and with the changes undone every packet must leave
+//        by the original one; else the row is an error. C and L run only when
+//        --tests names them.
 //   L  the same rows on the 10k tables with the Router between a Timestamp and
 //        a Measure: per-packet latency, and not a throughput.
 //
@@ -1479,23 +1481,28 @@ double Percentile(const std::vector<double> &sorted, double p) {
                          static_cast<size_t>(static_cast<double>(sorted.size()) * p))];
 }
 
-// Moves the calling thread off the worker CPUs, and off the daemon's control
-// CPU too while another allowed CPU is left.
-void LeaveWorkerCpus(const Options &o) {
-  cpu_set_t allowed;
-  if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
-    return;
+// Moves the calling thread off worker 0's CPU (the only worker of a churn
+// test) and, while an allowed CPU is left, off the daemon's control CPU and
+// then off the other --cpu CPUs, where the daemon starts its threads.
+void LeaveWorkerCpu(const Options &o) {
+  cpu_set_t chosen;
+  if (sched_getaffinity(0, sizeof(chosen), &chosen) != 0) {
+    throw std::runtime_error("route churn: cannot read the CPU affinity");
   }
-  for (const int cpu : o.cpus) {
-    CPU_CLR(cpu, &allowed);
-  }
-  cpu_set_t apart = allowed;
+  CPU_CLR(o.cpus[0], &chosen);
+  std::vector<int> avoid(o.cpus.begin() + 1, o.cpus.end());
   if (o.control_cpu) {
-    CPU_CLR(*o.control_cpu, &apart);
+    avoid.insert(avoid.begin(), *o.control_cpu);
   }
-  const cpu_set_t &chosen = CPU_COUNT(&apart) > 0 ? apart : allowed;
+  for (const int cpu : avoid) {
+    cpu_set_t without = chosen;
+    CPU_CLR(cpu, &without);
+    if (CPU_COUNT(&without) > 0) {
+      chosen = without;
+    }
+  }
   if (CPU_COUNT(&chosen) == 0 || sched_setaffinity(0, sizeof(chosen), &chosen) != 0) {
-    throw std::runtime_error("route churn needs an allowed CPU that no worker uses");
+    throw std::runtime_error("route churn needs an allowed CPU besides worker 0's");
   }
 }
 
@@ -1530,7 +1537,7 @@ class RouteChurn {
     }
     thread_ = std::jthread([this, &o](const std::stop_token &stop) {
       try {
-        LeaveWorkerCpus(o);
+        LeaveWorkerCpu(o);
         Run(stop);
       } catch (const std::exception &e) {
         error_ = e.what();
@@ -1538,7 +1545,8 @@ class RouteChurn {
     });
   }
 
-  // Joins the thread and fails if a commit did.
+  // Joins the thread, which first undoes a change it left, and fails if a
+  // commit did.
   void Stop() {
     thread_.request_stop();
     thread_.join();
@@ -1547,7 +1555,8 @@ class RouteChurn {
     }
   }
 
-  // After Stop: what was committed within [from, to].
+  // After Stop: what was committed within [from, to]; no latency if nothing
+  // was (a window shorter than the rate's period).
   void Report(Clock::time_point from, Clock::time_point to,
               std::map<std::string, double> &out) const {
     std::vector<double> us;
@@ -1556,12 +1565,12 @@ class RouteChurn {
         us.push_back(latency);
       }
     }
-    if (us.empty()) {
-      throw std::runtime_error("route churn: no transaction committed in the window");
-    }
-    std::sort(us.begin(), us.end());
     const double seconds = std::chrono::duration<double>(to - from).count();
     out["changes_per_s"] = static_cast<double>(us.size()) * batch_ / seconds;
+    if (us.empty()) {
+      return;
+    }
+    std::sort(us.begin(), us.end());
     out["commit_p50_us"] = Percentile(us, 0.50);
     out["commit_p99_us"] = Percentile(us, 0.99);
   }
@@ -1576,12 +1585,13 @@ class RouteChurn {
   }
 
   // Changes keys [first, first + batch_) to their other state, then (the next
-  // transaction) back, then the keys after them.
+  // transaction) back, then the keys after them. Stops only with every key as
+  // built: a change already made is undone at once.
   void Run(const std::stop_token &stop) {
     const bool withdraws = c_.change == Change::kIdle || c_.change == Change::kWithdraw;
     const auto start = Clock::now();
     size_t first = 0;
-    for (uint64_t n = 0; !stop.stop_requested(); n++) {
+    for (uint64_t n = 0; n % 2 == 1 || !stop.stop_requested(); n++) {
       if (c_.rate > 0) {
         const auto due =
             start + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(
@@ -1590,7 +1600,7 @@ class RouteChurn {
         while (Clock::now() < due && !stop.stop_requested()) {
           std::this_thread::sleep_until(std::min(due, Clock::now() + std::chrono::milliseconds(20)));
         }
-        if (stop.stop_requested()) {
+        if (stop.stop_requested() && n % 2 == 0) {
           return;
         }
       }
@@ -1630,8 +1640,10 @@ class RouteChurn {
   std::jthread thread_;  // last: joined before what it uses is destroyed
 };
 
-// With the workers paused: every packet the source sent left the router, by a
-// gate its route may have named, and changes to routes in use reached packets.
+// With the workers paused and every change undone. The packets so far: each
+// left the router, by a gate the changes allow, and changes that move packets
+// to another gate moved some. Then the packets of a further 50 ms: each left by
+// the original gate, so every change took effect both ways.
 void CheckForwarding(bess::sdk::Client &client, Change change) {
   const double sent = OutPackets(client, {"src"});
   const double fallback = OutPackets(client, {"rt"}, 0);
@@ -1644,6 +1656,15 @@ void CheckForwarding(bess::sdk::Client &client, Change change) {
     throw std::runtime_error("forwarding: sent " + Fmt("%.0f", sent) + ", route " +
                              Fmt("%.0f", original) + ", moved " + Fmt("%.0f", moved) +
                              ", default " + Fmt("%.0f", fallback));
+  }
+  Check(client.ResumeWorkers(), "resume for the restored routes");
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  Check(client.PauseWorkers(), "pause after the restored routes");
+  const double after = OutPackets(client, {"src"}) - sent;
+  const double restored = OutPackets(client, {"rt"}, 1) - original;
+  if (after <= 0 || restored != after) {
+    throw std::runtime_error("forwarding with the changes undone: sent " + Fmt("%.0f", after) +
+                             ", by the original route " + Fmt("%.0f", restored));
   }
 }
 
@@ -2033,7 +2054,7 @@ std::string JsonNumber(const std::optional<double> &v) {
 int Main(int argc, char **argv) {
   Options o;
   std::vector<BuildSpec> builds;
-  std::string tests_arg;
+  std::string tests_arg = "F,M";
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
     const auto value = [&]() -> std::string {
@@ -2079,7 +2100,7 @@ int Main(int argc, char **argv) {
       return 0;
     } else {
       std::fprintf(stderr,
-                   "usage: live_perf [--tests NAME|F|M|C|L,...] [--build SPEC]... [--rounds N]\n"
+                   "usage: live_perf [--tests NAME|F|M|C|L,... (default F,M)] [--build SPEC]... [--rounds N]\n"
                    "  [--cpu W0[,W1]] [--control-cpu C] [--duration S] [--warmup S] [--counters]\n"
                    "  [--allow-dirty-placement] [--save FILE] [--baseline FILE [--threshold PCT]]\n"
                    "  [--plugin DIR] [--list]\n"
@@ -2103,7 +2124,7 @@ int Main(int argc, char **argv) {
   int skipped_plugin = 0;
   for (const Test &t : all) {
     const bool selected =
-        wanted.empty() || std::any_of(wanted.begin(), wanted.end(), [&](const std::string &w) {
+        std::any_of(wanted.begin(), wanted.end(), [&](const std::string &w) {
           return t.name == w || t.name.starts_with(w + ".");
         });
     if (!selected) {
@@ -2186,7 +2207,11 @@ int Main(int argc, char **argv) {
   std::printf(" %9s  pairs %s>%s\n", "change", last.c_str(), first.c_str());
   for (const auto &[cls, title] :
        {std::pair{'F', "framework (cross-cutting): ns/packet"},
-        std::pair{'M', "modules (localised): ns/packet above M.base"}}) {
+        std::pair{'M', "modules (localised): ns/packet above M.base"},
+        std::pair{'C', "route churn: ns/packet"}}) {
+    if (cls == 'C' && builds.size() < 2) {
+      continue;  // ReportChurn's table has it
+    }
     std::printf("-- %s\n", title);
     for (const Test &t : tests) {
       if (t.cls != cls) {

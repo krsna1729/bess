@@ -835,16 +835,21 @@ entries go in as one `PipelineBuilder` transaction, the same path a controller u
     a thousandth of the rate above that; `max` sends single changes (`bulk`: 256) back to back. The report gives the
     rate reached and the commit latency beside Mpps and ns per packet.
   - Check: after the window the workers pause, and every packet the source sent must have left the router by a gate
-    its route may name. `idle` and `mac` must use only the original gate, `withdraw` must also reach the default's,
-    `move` and `bulk` the new hop's. A lost or misrouted packet, a change that reached no packet, and a refused
-    commit are errors, and `live_perf` exits 1.
+    the changes allow: only the original one for `idle` and `mac`, also the default's for `withdraw`, also the new
+    hop's for `move` and `bulk`, and these three must have used it. Then, with the last change undone, every packet
+    of a further 50 ms must leave by the original gate. A row that fails either, and one with a refused commit, is an
+    error, and `live_perf` exits 1. The check reads gates only: it does not see whether a `mac` or `idle` change took
+    effect, nor which route a packet took while changes ran.
   - Traffic uses the first half of the prefixes. An IPv6 table is /48s and an IPv4 table /24s.
+  - With two builds, the comparison table has the C rows too, with the change and the pairs.
 - **L, router latency under churn:** the C rows of the 10k tables with the Router between a Timestamp and a Measure.
   It reports the p50, p99 and p99.9 of the time from the stamp to the measurement, which is one batch's time in the
   router. The two modules cost time, so an L row is not a throughput.
 
-The thread that commits a C or L row's changes runs off the worker CPUs, and off `--control-cpu` when another
-allowed CPU is left. Give the isolated set a fourth CPU:
+C and L run only when `--tests` names them; the default is `F,M`.
+
+The thread that commits a C or L row's changes runs off the worker's CPU, and off `--control-cpu` and the other
+`--cpu` CPUs while an allowed CPU is left. Give the isolated set a fourth CPU:
 
     omarchy-benchmark --isolate --diagnose --cpu 2,4,6,10 -- taskset -c 2,4,6,10 build/perf-release/tests/perf/live_perf \
         --cpu 4,6 --control-cpu 2 --counters --rounds 3 --tests F.floor,M.base,C,L
