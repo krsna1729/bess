@@ -245,6 +245,7 @@ file is the reasoning.
 | D-225 | GetSystem returns one coherent system snapshot | accepted (2026-12-24) |
 | D-226 | Legacy bessctl commands retired; G1.7 closed | accepted (2026-12-24) |
 | D-227 | Go router controller and Linux route bridge in the SDK module | accepted (2026-12-29) |
+| D-228 | The route bridge resolves a gateway before it moves routes to it | accepted (2026-12-31) |
 
 
 ---
@@ -15890,7 +15891,8 @@ the same code again.
 **Consequences.** A graph reapply that lists the tables removes dynamic
 routes without changing the pipeline generation; `Resync` (periodic in the
 program) repairs it, and a topology change answers `ErrStaleTarget`. A
-newly bound gateway forwards only once resolved. Groups, availability and
+newly bound gateway forwards only once resolved (D-228 holds routes for it).
+Groups, availability and
 next-hop mode bindings are not covered.
 
 **Evidence.** `sdk/go/router` tests run against a fake that refuses what the
@@ -15900,3 +15902,61 @@ resolver and a full FIB, 100 gateway moves at resolver capacity in two
 transactions, a restart, a graph reapply and a graph change, and, in a
 network namespace, rtnetlink replace, metric fallback, IPv6, ECMP and the
 removal of one sibling, collision, on-link host and link down/up.
+
+## D-228 The route bridge resolves a gateway before it moves routes to it
+
+**Status:** accepted (2026-12-31).
+**Code:** `sdk/go/router` (`HoldUnresolved`, `Settle`), `sdk/go/routebridge`.
+
+**Problem.** The controller bound a new gateway and pointed the route at it in
+one transaction, so the route dropped its packets until ARP or ND answered:
+1,057 ms with the Router's default `neighbor_first_probe_ms`, up to 4 ms with
+0 (UPF `ci/route-veth.sh`). The old gateway still worked. A gateway used
+before is no better off: it is unbound with its last route, and its MAC
+forgotten.
+
+**Decision.**
+- **Bind first, move later.** With `HoldUnresolved(d)` a flush binds the new
+  gateway in its own transaction and leaves the routes that need it as they
+  are. Everything else in the flush is written. `Settle` moves the held routes
+  once the router reports the gateway resolved.
+- **Only a route with another way waits**: one that moves from another
+  gateway, or one that an installed shorter prefix covers. For any other route
+  waiting gains nothing.
+- **A wait is bounded.** It ends when the gateway is found unreachable, after
+  `d`, or when the router cannot be asked; the route is then written as
+  before. Linux chose that gateway, and the bridge does not overrule it. The
+  bridge also settles between a dump's reads and while a dump or a failed write
+  backs off, so a table that changes during every dump does not prolong a wait.
+  A settle that fails is tried again after 100 ms, backing off to 10 s.
+- **The caller polls; the controller does not block.** A wait inside a write
+  would hold up every other route. routebridge uses 2 s, which covers the
+  default first solicitation, and tries every 10 ms while routes are held.
+- **Held routes are set aside.** They are planned again when their gateway
+  settles or their own desired state changes, so an update beside them costs
+  its own changes. A resync plans every route, held ones included.
+- **An adopted binding is asked about.** One that no route uses may never have
+  resolved: routes wait for it as for a new one.
+- **No room, no wait.** Old and new gateways are bound together meanwhile.
+  When the resolver or the id range cannot hold both, D-227's order applies
+  unchanged.
+- **Off by default** in the controller. A target names the action that reports
+  its neighbors (`NeighborAction`, `get_neighbors` for a Router); a target
+  without one never waits. The UPF appliances have none.
+
+**Rejected.** Keeping an unused gateway bound for a while: it helps only a
+return to that gateway, and holds resolver room. Ordering the old and new hop
+in the Router itself: a route names one hop, and the fallback is policy.
+
+**Consequences.** A move takes one more transaction and the resolution time. A
+failover to a gateway that never answers takes effect up to 2 s later; the old
+path carries or drops the packets meanwhile. The router publishes a resolved
+hop in the tick that resolves it unless the engine is busy; packets in that
+gap are dropped.
+
+**Evidence.** `sdk/go/router/hold_test.go` (fake daemon): what waits, what does
+not, every end of a wait, one read and no write per unanswered try, a full
+resolver and range, a lost answer, one key planned for one change beside 500
+held routes, and 300 random sequences that end in the desired table. On `ci/route-veth.sh`'s topology a route
+moved to a new gateway lost no packet in three runs with
+`neighbor_first_probe_ms` 0 and two with the default.

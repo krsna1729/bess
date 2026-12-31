@@ -39,6 +39,10 @@ type Capabilities struct {
 	MaxIPv6Routes uint32                    `json:"max_ipv6_routes"`
 	MaxGroups     uint32                    `json:"max_groups"`
 	Interfaces    map[uint32][]netip.Prefix `json:"interfaces"`
+	// NeighborAction is the module action (EmptyArg) that answers a
+	// bess.pb.RouterCommandGetNeighborsResponse for this router. Empty: the
+	// router does not report its neighbors, and no route waits for one.
+	NeighborAction string `json:"neighbor_action,omitempty"`
 }
 
 // Target is a trusted host's description of one router in one applied
@@ -201,6 +205,7 @@ func native(_ string, arg protoreflect.Message) (Capabilities, error) {
 	if c.MaxNeighbors == 0 {
 		c.MaxNeighbors = min(1024, c.MaxNextHops)
 	}
+	c.NeighborAction = "get_neighbors"
 	c.Interfaces = make(map[uint32][]netip.Prefix, ifaces.Len())
 	ff := list.Message().Fields()
 	gate, addresses := ff.ByName("egress_gate"), ff.ByName("addresses")

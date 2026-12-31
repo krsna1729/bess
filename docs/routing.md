@@ -282,6 +282,11 @@ the SDK module write such routes into a running router without changing its grap
 - `sdk/go/routebridge` mirrors one Linux routing table into one domain through that controller, and
   `sdk/go/cmd/routebridge` runs it as a program next to FRR or another daemon.
 
+A new gateway drops packets until ARP or ND answers. `Controller.HoldUnresolved` makes a route that still has
+another way (its old gateway, or a covering route) wait for that, for a bounded time, while every other change
+is written; the caller calls `Settle` while `Result.Waiting` is not zero. routebridge does this for up to 2 s
+(D-228).
+
 Ownership is the deployment's promise, because the router stores no owner: the id range is used by nobody
 else in any domain, and the controller is the only dynamic writer of its domains. Any other route there is
 foreign. A desired route on a foreign key is withheld and reported as a collision, never overwritten; a more
