@@ -156,8 +156,10 @@ const rtnexthopLen = 8
 // weight - 1, ifindex), each with its own attributes. Linux flags a next hop
 // it forwards around RTNH_F_DEAD (its link is down, or has no carrier and the
 // interface ignores such routes) and keeps it listed; only the live ones are
-// returned. IPv4, IPv6 and nexthop-object groups are reported alike. ok is
-// false if a live one cannot be represented, or the list is malformed.
+// returned. IPv4, IPv6 and nexthop-object groups are reported alike, but the
+// kernel cuts a nexthop object's weight to the 8 bits of this list: 257 reads
+// as 1, and nothing here tells. ok is false if a live one cannot be
+// represented, or the list is malformed.
 func parseMultipath(b []byte, size int) (hops []nextHop, ok bool) {
 	for len(b) != 0 {
 		if len(b) < rtnexthopLen {

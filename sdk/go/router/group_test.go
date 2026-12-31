@@ -242,7 +242,7 @@ func TestAttachChecksGroups(t *testing.T) {
 		"an owned group over the graph's hop": {1, 8, func(f *fakeRouter) { f.sets[3] = []uint32{1} }, false},
 		"a graph's group over an owned id": {1, 8, func(f *fakeRouter) {
 			f.sets[9], f.bound[10] = []uint32{10}, gw(1)
-		}, false},
+		}, true},
 		"an owned group named elsewhere": {1, 8, func(f *fakeRouter) {
 			q := key{0, p.prefix}
 			f.sets[3], f.bound[10], f.routes[q], f.groups[q] = []uint32{10}, gw(1), 3, true
@@ -257,7 +257,7 @@ func TestAttachChecksGroups(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctl, err := Attach(t.Context(), c, target, Ownership{10, 20, []uint32{1}, tc.first, tc.last})
+			ctl, err := Attach(t.Context(), c, target, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}, FirstGroup: tc.first, LastGroup: tc.last})
 			if (err == nil) != tc.ok {
 				t.Fatalf("attach: %v", err)
 			}
@@ -670,7 +670,9 @@ func TestGroupsFitTheRetireBudget(t *testing.T) {
 }
 
 // Random changes between neighbors and sets of any weight, with and without
-// room, waits, lost sends and readbacks. Without lost sends no transaction is
+// room, waits, sends lost or arriving late, and readbacks. No call that succeeds
+// or reports a shortage leaves out a route that was installed and is still
+// wanted. Without lost sends no transaction is
 // refused, a route with a way keeps one after every call, and with room it is
 // never missing between calls. Every sequence ends in the desired table with
 // no orphan.
@@ -688,13 +690,17 @@ func TestRandomSetsConverge(t *testing.T) {
 		if seed%2 == 0 {
 			ctl.HoldUnresolved(time.Hour)
 		}
+		gateways, weight := 5, 3
+		if faulty { // few sets, so that a lost send often names an installed one
+			gateways, weight = 3, 1
+		}
 		dest := func(p string) Route {
 			if r.IntN(3) == 0 {
-				return v4(1, p, gw(r.IntN(5)))
+				return v4(1, p, gw(r.IntN(gateways)))
 			}
 			out := Route{Domain: 1, Prefix: netip.MustParsePrefix(p)}
 			for range 1 + r.IntN(4) {
-				out.Paths = append(out.Paths, Path{gw(r.IntN(5)), uint32(1 + r.IntN(3))})
+				out.Paths = append(out.Paths, Path{gw(r.IntN(gateways)), uint32(1 + r.IntN(weight))})
 			}
 			return out
 		}
@@ -710,9 +716,18 @@ func TestRandomSetsConverge(t *testing.T) {
 					sets[s.key] = true
 				}
 			}
-			return len(used) <= min(neighbors, ids-len(ctl.quarantine)) && len(sets) <= groups-len(ctl.quarantine)
+			lost := 0
+			for id := range ctl.quarantine {
+				if id.group() {
+					lost++
+				}
+			}
+			return len(used) <= min(neighbors, ids-(len(ctl.quarantine)-lost)) && len(sets) <= groups-lost
 		}
 		for step := range 40 {
+			if r.IntN(4) == 0 {
+				f.release() // at once, or after the controller gave the send up
+			}
 			lost := faulty && r.IntN(10) == 0
 			if lost {
 				f.late, f.fails = 1, r.IntN(4)
@@ -764,7 +779,15 @@ func TestRandomSetsConverge(t *testing.T) {
 			}
 			if lost {
 				f.late = 0
-				f.release()
+			}
+			// With lost sends too: a shortage takes no way that it does not give back.
+			var short *ShortageError
+			if err == nil || errors.As(err, &short) {
+				for p, ok := range had {
+					if _, still := want[p]; still && ok && f.shares(p) == nil {
+						t.Fatalf("seed %d step %d: %s lost its way (%v)", seed, step, p, err)
+					}
+				}
 			}
 			if faulty {
 				continue
@@ -775,14 +798,10 @@ func TestRandomSetsConverge(t *testing.T) {
 			if f.refused != 0 {
 				t.Fatalf("seed %d step %d: a transaction was refused: %v", seed, step, err)
 			}
-			for p, ok := range had {
-				if _, still := want[p]; still && ok && f.shares(p) == nil {
-					t.Fatalf("seed %d step %d: %s lost its way (%v)", seed, step, p, err)
-				}
-			}
 		}
 		// The end: everything answers, and what is desired fits.
 		f.late, f.fails = 0, 0
+		f.release()
 		for i := range 5 {
 			f.answer(gw(i), 1)
 		}

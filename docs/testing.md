@@ -174,7 +174,7 @@ their own `test()`.
 | `flow_bench` | 696 | - | 551.1 |
 | `route_bench` | 656 | - | 518.9 |
 | `classifier_cuckoo_scale_bench` | 648 | - | 516.0 |
-| `live_routing_sdk` | 656 | 525.0 | - |
+| `live_routing_sdk` | 752 | 599.1 | - |
 | `modules_exact_match_transaction_bench` | 600 | - | 475.1 |
 | `utils_memory_backing_bench` | 552 | - | 444.8 |
 | `live_strict_budget` | 528 | 420.0 | 422.4 |

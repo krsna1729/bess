@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+//go:build live
+
+package routebridge
+
+import (
+	"context"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/krsna1729/bess/sdk/go/router"
+)
+
+// run starts b and returns what stops it.
+func (l *liveGroups) run(b *Bridge) (stop func()) {
+	ctx, cancel := context.WithCancel(l.t.Context())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	return func() {
+		cancel()
+		if err := <-done; err != nil {
+			l.t.Error("Run:", err)
+		}
+	}
+}
+
+// within waits until prefix goes to via, and returns how long it took.
+func (l *liveGroups) within(limit time.Duration, prefix, via string) time.Duration {
+	l.t.Helper()
+	start := time.Now()
+	for {
+		got, _ := l.routes()
+		if took := time.Since(start); got[prefix] == via {
+			return took
+		} else if took > limit {
+			l.t.Fatalf("%s goes to %q after %v, want %q: %v", prefix, got[prefix], took, via, got)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A route that the router has no group, no id or no resolver room for delays
+// no other: 4 s into the shortage, changes of a plain route still arrive at
+// once. The starved route is written as soon as Linux withdraws one that has
+// what it lacks, and within the reread interval when another writer releases it.
+func TestLiveAShortageDelaysNothing(t *testing.T) {
+	l := newLiveGroups(t, "short")
+	twoLinks(t)
+	const plain, holder, starved = "198.18.1.0/24", "198.18.2.0/24", "198.18.3.0/24"
+	const a, b, c, d = "192.0.21.5", "192.0.21.6", "192.0.22.5", "192.0.22.6"
+	set := func(p, second string) []string {
+		return []string{"route", "replace", p, "nexthop", "via", a, "dev", "m1", "nexthop", "via", second, "dev", "m2"}
+	}
+	one := func(p, gw string) []string { return []string{"route", "replace", p, "via", gw} }
+	other := func(first, last, n uint32) (*router.Controller, []router.Route) {
+		target, err := router.Discover(t.Context(), l.c, "short", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctl, err := router.Attach(t.Context(), l.c, target, router.Ownership{FirstID: first, LastID: last, Domains: []uint32{0}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var routes []router.Route
+		for i := range n {
+			routes = append(routes, router.Route{Prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 19, byte(i), 0}), 24),
+				Via: router.Neighbor{Interface: 1, Address: netip.AddrFrom4([4]byte{192, 0, 21, byte(100 + i)})}})
+		}
+		return ctl, routes
+	}
+	for _, tc := range []struct {
+		name         string
+		own          router.Ownership
+		holds, wants []string
+		via          string
+		others       uint32 // bindings of another writer
+	}{
+		{"owned groups", router.Ownership{FirstID: 10, LastID: 40, FirstGroup: 2, LastGroup: 2}, set(holder, c), set(starved, d), a + " " + d, 0},
+		{"owned ids", router.Ownership{FirstID: 10, LastID: 12}, one(holder, c), one(starved, d), d, 0},
+		{"resolver", router.Ownership{FirstID: 10, LastID: 40}, one(holder, c), one(starved, d), d, 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outer := l.t
+			l.t = t
+			defer func() { l.t = outer }()
+			ctl, routes := other(41, 60, tc.others)
+			if _, err := ctl.Replace(t.Context(), routes); err != nil {
+				t.Fatal(err)
+			}
+			// Both gateways of the plain route stay bound: no change waits for one.
+			ip(t, one(plain, a)...)
+			ip(t, one("198.18.4.0/24", a)...)
+			ip(t, one("198.18.5.0/24", b)...)
+			ip(t, tc.holds...)
+			tc.own.Domains = []uint32{1}
+			br, _ := l.attachOwning(tc.own)
+			stop := l.run(br)
+			defer func() {
+				for _, p := range []string{plain, "198.18.4.0/24", "198.18.5.0/24", starved} {
+					ip(t, "route", "del", p)
+				}
+				l.within(5*time.Second, plain, "")
+				l.within(5*time.Second, "198.18.4.0/24", "")
+				stop()
+				if _, err := ctl.Replace(t.Context(), nil); err != nil {
+					t.Error(err)
+				}
+			}()
+			<-br.Ready()
+			ip(t, tc.wants...)
+			time.Sleep(4 * time.Second)
+			if s := br.Status(); s.Router.Starved != 1 || !strings.Contains(s.Router.Shortage, tc.name) || s.LastError != "" {
+				t.Errorf("status %+v", s)
+			}
+			var worst time.Duration
+			for i := range 8 {
+				gw := []string{b, a}[i%2]
+				ip(t, one(plain, gw)...)
+				worst = max(worst, l.within(20*time.Second, plain, gw))
+			}
+			if t.Logf("the slowest of 8 changes took %v", worst); worst > 500*time.Millisecond {
+				t.Errorf("a change took %v beside a shortage", worst)
+			}
+			if tc.others != 0 { // another writer's room is found by a reread
+				if _, err := ctl.Replace(t.Context(), routes[1:]); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("room another writer released was used after %v", l.within(starveMax+time.Second, starved, tc.via))
+				ip(t, "route", "del", holder)
+			} else {
+				ip(t, "route", "del", holder)
+				if took := l.within(20*time.Second, starved, tc.via); took > 500*time.Millisecond {
+					t.Errorf("released room was used after %v", took)
+				}
+			}
+			l.within(5*time.Second, holder, "")
+			if s := br.Status(); s.Router.Starved != 0 || s.Router.Shortage != "" {
+				t.Errorf("status %+v", s)
+			}
+		})
+	}
+}
+
+// A bridge restarted without its group range leaves the groups, their
+// bindings and their routes, and writes every other route; restarted with the
+// range, it takes them back.
+func TestLiveGroupsLeftBehind(t *testing.T) {
+	l := newLiveGroups(t, "left")
+	twoLinks(t)
+	const p, q = "198.18.0.0/24", "198.18.1.0/24"
+	const a, b, c = "192.0.21.5", "192.0.22.5", "192.0.22.6"
+	ip(t, "route", "add", p, "nexthop", "via", a, "dev", "m1", "nexthop", "via", b, "dev", "m2")
+	br, _ := l.attach()
+	stop := l.run(br)
+	l.within(5*time.Second, p, a+" "+b)
+	stop()
+
+	br, _ = l.attachOwning(router.Ownership{FirstID: 10, LastID: 60, Domains: []uint32{1}})
+	stop = l.run(br)
+	ip(t, "route", "add", q, "via", c)
+	l.within(5*time.Second, q, c)
+	ip(t, "route", "replace", q, "via", b)
+	l.within(5*time.Second, q, b)
+	l.within(0, p, a+" "+b)
+	if s := br.Status(); s.Router.ForeignGroups != 1 || s.LastError != "" {
+		t.Errorf("status %+v", s)
+	}
+	stop()
+
+	ip(t, "route", "del", p)
+	br, _ = l.attach()
+	stop = l.run(br)
+	defer stop()
+	l.eventually("the range owned again", br, map[string]string{q: b})
+}

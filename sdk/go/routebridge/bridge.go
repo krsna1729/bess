@@ -24,6 +24,9 @@
 // packets go another way meanwhile (its old gateway, or a covering route)
 // moves to it then, or after ResolveWait at the latest, when it drops them
 // until the gateway answers.
+//
+// A route the router has no room for (next-hop ids, group ids, resolver) stays
+// as it was, and delays no other: Status.Router names the shortage.
 package routebridge
 
 import (
@@ -53,6 +56,14 @@ const MaxBatch = 4096
 // again after a second, and an answer to either fits.
 const ResolveWait = 2 * time.Second
 
+// starvePoll and starveMax bound how often a shortage makes the bridge read
+// the router again, for room that another writer released: the interval doubles
+// from the one to the other. What the bridge itself releases is used at once.
+const (
+	starvePoll = 100 * time.Millisecond
+	starveMax  = 10 * time.Second
+)
+
 // settlePoll is the interval at which held routes are tried.
 const settlePoll = 10 * time.Millisecond
 
@@ -67,9 +78,9 @@ type Config struct {
 
 // Status is the bridge's last observation.
 type Status struct {
-	LinuxRoutes int // routes held from the table
-	Installed   int // prefixes the bridge asked the router for
-	Router      router.Status
+	LinuxRoutes int           // routes held from the table
+	Installed   int           // prefixes the bridge asked the router for
+	Router      router.Status // Starved and Shortage: those it has no room for
 	LastError   string
 	LastSync    time.Time // last success of the controller
 }
@@ -92,6 +103,10 @@ type Bridge struct {
 	next   time.Time // no settle before
 	fails  int       // settles failed in a row
 	first  time.Time // the first complete table was written
+
+	shortage string        // what starved routes lack, "" without any
+	reread   time.Time     // when to read the router for them again
+	every    time.Duration // and then after this
 
 	mu     sync.Mutex
 	status Status
@@ -156,11 +171,15 @@ func New(ctl *router.Controller, cfg Config) (*Bridge, error) {
 		log = slog.Default()
 	}
 	ctl.HoldUnresolved(ResolveWait)
+	if n := ctl.Status().ForeignGroups; n != 0 {
+		log.Warn("routebridge: groups outside the owned range name owned next hops, which stay bound; routes to those groups are left alone. Own their ids to release them", "groups", n)
+	}
 	return &Bridge{cfg: cfg, ctl: ctl, ecmp: own.FirstGroup != 0, check: ctl.Check, log: log, ready: make(chan struct{}), settle: ctl.Settle}, nil
 }
 
-// Ready is closed once the router holds the first complete table: at most
-// ResolveWait after it was written, routes held for a gateway included.
+// Ready is closed once the router holds the first complete table, but for
+// routes it has no room for: at most ResolveWait after it was written, routes
+// held for a gateway included.
 func (b *Bridge) Ready() <-chan struct{} { return b.ready }
 
 // Status reports the last observation.
@@ -175,9 +194,10 @@ func (b *Bridge) Status() Status {
 // Run mirrors the table until ctx ends (nil) or the target goes stale, the
 // netlink socket fails, or the router refuses the configuration (an error).
 // A failed write is retried with backoff from a fresh dump, so Linux changes
-// made meanwhile (one that frees what the write lacked) are seen; the
-// controller keeps what it has not confirmed. scale: a retry is O(table), at
-// most one per backoff (up to 10 s).
+// made meanwhile are seen; the controller keeps what it has not confirmed.
+// A shortage is no failure: notifications are folded as before, and the router
+// is read again for it at growing intervals. scale: a retry, or a reread, is
+// O(table), at most one per backoff (up to 10 s).
 func (b *Bridge) Run(ctx context.Context) error {
 	var s *socket
 	defer func() {
@@ -234,10 +254,13 @@ func (b *Bridge) Run(ctx context.Context) error {
 				case <-tick:
 					fired = true
 				default:
+					fired = b.shortage != "" && !time.Now().Before(b.reread)
 				}
 			}
 			drainFirst = fired
 			if fired {
+				b.every = min(2*b.every, starveMax)
+				b.reread = time.Now().Add(b.every)
 				err = b.wrote(b.ctl.Resync(ctx))
 			} else {
 				if len(b.carry) == 0 {
@@ -272,8 +295,23 @@ func (b *Bridge) Run(ctx context.Context) error {
 }
 
 // wrote notes whether the controller has routes to settle after a call: held
-// ones, or what a failed call left unwritten.
+// ones, or what a failed call left unwritten. A shortage is noted, logged when
+// its reason changes, and no error: everything else was written.
 func (b *Bridge) wrote(res router.Result, err error) error {
+	var short *router.ShortageError
+	switch {
+	case errors.As(err, &short):
+		if b.shortage == "" {
+			b.every, b.reread = starvePoll, time.Now().Add(starvePoll)
+		}
+		if b.shortage != short.Reason {
+			b.log.Warn("routebridge: no room for some routes; they stay as they were", "lacks", short.Reason, "routes", short.Routes)
+		}
+		b.shortage, err = short.Reason, nil
+	case err == nil && b.shortage != "":
+		b.log.Info("routebridge: every route has room again")
+		b.shortage = ""
+	}
 	b.held = res.Waiting != 0 || err != nil
 	if err == nil {
 		b.next, b.fails = time.Time{}, 0 // the failures before are over

@@ -37,12 +37,12 @@ type codec struct {
 	id, binding, key, value pr.MessageDescriptor
 	empty, statuses         pr.MessageDescriptor // the neighbor action's messages; nil without one
 
-	groups         bess.Resource // with owned groups only
+	groups         bess.Resource // no name: the router has no such table
 	groupID, group pr.MessageDescriptor
 }
 
-// loadCodec resolves the tables, that of the groups only if the caller owns
-// some: a router without one is no error to the others.
+// loadCodec resolves the tables. A router without one of groups is an error
+// only to a caller that owns some.
 func loadCodec(ctx context.Context, client *bess.Client, t Target, groups bool) (*codec, error) {
 	resources, err := client.Resources(ctx, true)
 	if err != nil {
@@ -69,8 +69,12 @@ func loadCodec(ctx context.Context, client *bess.Client, t Target, groups bool) 
 		{&c.neighbors, "neighbors", "bess.pb.RouterNextHopIdKey", "bess.pb.RouterNeighborBinding"},
 		{&c.routes, "routes", "bess.pb.RouterRouteKey", "bess.pb.RouterRouteValue"},
 	}
+	const groupKey, groupValue = "bess.pb.RouterGroupIdKey", "bess.pb.RouterGroupValue"
+	if r, ok := resources[t.name("groups")]; ok && r.KeyType == groupKey && r.ValueType == groupValue {
+		groups = true
+	}
 	if groups {
-		tables = append(tables, table{&c.groups, "groups", "bess.pb.RouterGroupIdKey", "bess.pb.RouterGroupValue"})
+		tables = append(tables, table{&c.groups, "groups", groupKey, groupValue})
 	}
 	for _, s := range tables {
 		name := t.name(s.table)

@@ -152,7 +152,7 @@ test_memory_mb = {
   'live_module_traffic': 312,
   'live_routing_bridge': 440,
   'live_routing_frr': 464,
-  'live_routing_sdk': 656,
+  'live_routing_sdk': 752,
   'live_routing_veth': 432,
   'live_simd_width': 312,
   'live_stateful_modules': 312,

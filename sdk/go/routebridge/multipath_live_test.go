@@ -49,15 +49,16 @@ func twoLinks(t *testing.T) {
 	}
 }
 
-// liveGroups is a Router "mp" with two interfaces and 6 groups, added to the
+// liveGroups is a Router with two interfaces, room for 12 neighbors and 8 groups, added to the
 // daemon's graph.
 type liveGroups struct {
 	t     *testing.T
+	name  string
 	c     *bess.Client
 	types func(string) *dynamicpb.Message
 }
 
-func newLiveGroups(t *testing.T) *liveGroups {
+func newLiveGroups(t *testing.T, name string) *liveGroups {
 	t.Helper()
 	addr := os.Getenv("BESS_ROUTER_LIVE")
 	if addr == "" || os.Getenv("ROUTEBRIDGE_NETNS") != "1" {
@@ -76,7 +77,7 @@ func newLiveGroups(t *testing.T) *liveGroups {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &liveGroups{t: t, c: c, types: func(name string) *dynamicpb.Message {
+	l := &liveGroups{t: t, name: name, c: c, types: func(name string) *dynamicpb.Message {
 		d, err := files.FindDescriptorByName(pr.FullName(name))
 		if err != nil {
 			t.Fatal(err)
@@ -84,7 +85,7 @@ func newLiveGroups(t *testing.T) *liveGroups {
 		return dynamicpb.NewMessage(d.(pr.MessageDescriptor))
 	}}
 	arg := l.types("bess.pb.RouterArg")
-	if err := protojson.Unmarshal([]byte(`{"mode":"ROUTE_MODE_DESTINATION","max_next_hops":"64","max_domains":"2","max_groups":"8",
+	if err := protojson.Unmarshal([]byte(`{"mode":"ROUTE_MODE_DESTINATION","max_next_hops":"64","max_domains":"2","max_groups":"8","max_neighbors":"12",
 		"max_ipv4_routes":"16","max_ipv6_routes":"16","interfaces":[
 		{"egress_gate":0,"mac_addr":"02:00:00:00:21:01","addresses":["192.0.21.1/24","2001:db8:21::1/64"]},
 		{"egress_gate":1,"mac_addr":"02:00:00:00:22:01","addresses":["192.0.22.1/24","2001:db8:22::1/64"]}]}`), arg); err != nil {
@@ -100,8 +101,8 @@ func newLiveGroups(t *testing.T) *liveGroups {
 		base.Resources = nil
 		b = bess.NewPipeline(base)
 	}
-	p, err := b.Module("mp", "Router", arg).Module("mp_out", "Sink", nil).
-		Connect("mp", 0, "mp_out", 0).Connect("mp", 1, "mp_out", 0).Build()
+	p, err := b.Module(name, "Router", arg).Module(name+"_out", "Sink", nil).
+		Connect(name, 0, name+"_out", 0).Connect(name, 1, name+"_out", 0).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,11 +114,16 @@ func newLiveGroups(t *testing.T) *liveGroups {
 
 func (l *liveGroups) attach() (*Bridge, *router.Controller) {
 	l.t.Helper()
-	target, err := router.Discover(l.t.Context(), l.c, "mp", nil)
+	return l.attachOwning(router.Ownership{FirstID: 10, LastID: 60, Domains: []uint32{1}, FirstGroup: 2, LastGroup: 7})
+}
+
+func (l *liveGroups) attachOwning(own router.Ownership) (*Bridge, *router.Controller) {
+	l.t.Helper()
+	target, err := router.Discover(l.t.Context(), l.c, l.name, nil)
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	ctl, err := router.Attach(l.t.Context(), l.c, target, router.Ownership{FirstID: 10, LastID: 60, Domains: []uint32{1}, FirstGroup: 2, LastGroup: 7})
+	ctl, err := router.Attach(l.t.Context(), l.c, target, own)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -150,7 +156,7 @@ func (l *liveGroups) fields(a *anypb.Any) map[string]any {
 // ids of groups and of bindings that nothing names.
 func (l *liveGroups) routes() (map[string]string, []string) {
 	l.t.Helper()
-	snap, err := l.c.Pipeline(l.t.Context(), bess.WithResources("mp/routes", "mp/neighbors", "mp/groups"))
+	snap, err := l.c.Pipeline(l.t.Context(), bess.WithResources(l.name+"/routes", l.name+"/neighbors", l.name+"/groups"))
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -159,7 +165,7 @@ func (l *liveGroups) routes() (map[string]string, []string) {
 		tables[r.GetName()] = r.GetEntries()
 	}
 	bound, groups, orphans := map[any]string{}, map[any][]any{}, map[string]bool{}
-	for _, e := range tables["mp/neighbors"] {
+	for _, e := range tables[l.name+"/neighbors"] {
 		v := l.fields(e.GetValue())
 		a, ok := v["ipv4"]
 		if !ok {
@@ -169,7 +175,7 @@ func (l *liveGroups) routes() (map[string]string, []string) {
 		bound[id] = a.(string)
 		orphans[fmt.Sprint("hop ", id)] = true
 	}
-	for _, e := range tables["mp/groups"] {
+	for _, e := range tables[l.name+"/groups"] {
 		id := l.fields(e.GetKey())["id"]
 		groups[id] = l.fields(e.GetValue())["member_ids"].([]any)
 		orphans[fmt.Sprint("group ", id)] = true
@@ -178,7 +184,7 @@ func (l *liveGroups) routes() (map[string]string, []string) {
 		}
 	}
 	out := map[string]string{}
-	for _, e := range tables["mp/routes"] {
+	for _, e := range tables[l.name+"/routes"] {
 		k, v := l.fields(e.GetKey()), l.fields(e.GetValue())
 		a, ok := k["ipv4"]
 		if !ok {
@@ -215,7 +221,7 @@ func (l *liveGroups) eventually(what string, b *Bridge, want map[string]string) 
 // Multipath routes of both families follow Linux: added, a member removed and
 // added, a nexthop object group, a link down and up, and a restart.
 func TestLiveMultipathFollowsTheKernel(t *testing.T) {
-	l := newLiveGroups(t)
+	l := newLiveGroups(t, "mp")
 	twoLinks(t)
 	const p4, p6 = "198.18.0.0/24", "2001:db8:55::/48"
 	const a4, b4, c4 = "192.0.21.5", "192.0.22.5", "192.0.22.6"
@@ -283,7 +289,7 @@ func TestLiveMultipathFollowsTheKernel(t *testing.T) {
 	// A restarted bridge adopts the groups: the ids stay.
 	stop()
 	raw := func() string {
-		snap, err := l.c.Pipeline(t.Context(), bess.WithResources("mp/routes", "mp/groups", "mp/neighbors"))
+		snap, err := l.c.Pipeline(t.Context(), bess.WithResources(l.name+"/routes", l.name+"/groups", l.name+"/neighbors"))
 		if err != nil {
 			t.Fatal(err)
 		}

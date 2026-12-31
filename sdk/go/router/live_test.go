@@ -155,7 +155,7 @@ func TestLiveRouterController(t *testing.T) {
 	l := dialLive(t)
 	ctx := context.Background()
 	l.apply(3, 4, false)
-	own := Ownership{10, 12, []uint32{1}, 0, 0}
+	own := Ownership{FirstID: 10, LastID: 12, Domains: []uint32{1}}
 	ctl := l.attach(own)
 	six := Neighbor{1, netip.MustParseAddr("2001:db8::5")}
 	res, err := ctl.Replace(ctx, []Route{
@@ -262,7 +262,7 @@ func TestLiveFullResolverMovesManyGateways(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctl, err := Attach(ctx, l.c, target, Ownership{1, 512, []uint32{1}, 0, 0})
+	ctl, err := Attach(ctx, l.c, target, Ownership{FirstID: 1, LastID: 512, Domains: []uint32{1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func TestLiveGroups(t *testing.T) {
 		}
 		return r
 	}
-	own := Ownership{10, 40, []uint32{1}, 1, 4}
+	own := Ownership{FirstID: 10, LastID: 40, Domains: []uint32{1}, FirstGroup: 1, LastGroup: 4}
 	const x, y = "10.0.0.0/16", "10.1.0.0/16"
 	ctl := attach(own)
 	replace(ctl, over(x, gw(1), gw(2), gw(3)), over(y, gw(3), gw(4)))
@@ -387,7 +387,7 @@ func TestLiveGroups(t *testing.T) {
 	replace(ctl)
 	holds(own)
 
-	one := Ownership{10, 40, []uint32{1}, 4, 4}
+	one := Ownership{FirstID: 10, LastID: 40, Domains: []uint32{1}, FirstGroup: 4, LastGroup: 4}
 	ctl = attach(one)
 	replace(ctl, over(x, gw(1), gw(2)))
 	for i := range 10 {
@@ -402,7 +402,7 @@ func TestLiveGroups(t *testing.T) {
 	ctl = attach(own)
 	r := rand.New(rand.NewPCG(1, 9))
 	desired := map[string]Route{}
-	short := 0
+	shorts := 0
 	for step := range 300 {
 		var changes []Change
 		for range 1 + r.IntN(4) {
@@ -420,17 +420,17 @@ func TestLiveGroups(t *testing.T) {
 			changes = append(changes, Change{Route: desired[p]})
 		}
 		_, err := ctl.Update(ctx, changes...)
-		var rejected *bess.RejectedError
-		if errors.As(err, &rejected) {
-			t.Fatalf("step %d: %v", step, err)
-		}
-		if err != nil {
-			short++
+		if short := (*ShortageError)(nil); errors.As(err, &short) {
+			shorts++
 			continue
+		} else if err != nil {
+			t.Fatalf("step %d: %v", step, err)
 		}
 		holds(own, slices.Collect(maps.Values(desired))...)
 	}
-	t.Logf("%d of 300 changes did not fit", short)
+	if t.Logf("%d of 300 changes did not fit", shorts); shorts > 220 {
+		t.Fatal("too few changes were read back")
+	}
 	replace(ctl)
 	holds(own)
 }

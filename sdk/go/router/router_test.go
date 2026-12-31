@@ -74,7 +74,7 @@ func TestAttachRefusesWhatItDoesNotOwn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Attach(t.Context(), c, target, Ownership{10, 20, []uint32{1}, 0, 0}); err == nil {
+			if _, err := Attach(t.Context(), c, target, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}}); err == nil {
 				t.Fatal("attached")
 			}
 		})
@@ -88,7 +88,7 @@ func TestRestartConvergesWithoutTouchingForeignRoutes(t *testing.T) {
 	f.seed([]uint32{1}, map[uint32]string{11: "192.0.2.11", 12: "192.0.2.12", 13: "192.0.2.13"}, map[string]uint32{
 		"1:0.0.0.0/0": 1, "1:203.0.113.0/24": 0, "1:198.51.100.0/24": 11, "1:192.0.2.128/25": 12,
 	})
-	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	before, _ := f.counts()
 	res, err := ctl.Replace(t.Context(), []Route{
 		v4(1, "198.51.100.0/24", gw(1)), v4(1, "0.0.0.0/0", gw(2)), v4(1, "203.0.113.0/24", gw(2)),
@@ -115,7 +115,7 @@ func TestRestartConvergesWithoutTouchingForeignRoutes(t *testing.T) {
 // reaches a just-retired id and waits it out.
 func TestGatewayChurnStaysInTheRange(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 12, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 12, Domains: []uint32{1}})
 	for i := range 100 {
 		if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(i))}); err != nil {
 			t.Fatal(i, err)
@@ -130,7 +130,7 @@ func TestGatewayChurnStaysInTheRange(t *testing.T) {
 // staged before the bind that takes its place.
 func TestFullResolverMovesAGatewayAtomically(t *testing.T) {
 	f, c := newFake(t, 64, 2, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "203.0.113.0/24", gw(2))}); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestFullResolverMovesAGatewayAtomically(t *testing.T) {
 // A full IPv4 table exchanges a prefix: the withdrawal lands first.
 func TestFullTableExchangesAPrefix(t *testing.T) {
 	f, c := newFake(t, 64, 16, 2, 2)
-	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "203.0.113.0/24", gw(1))}); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestCostFollowsWhatChanged(t *testing.T) {
 	for _, n := range []int{64, 1000} {
 		f, c := newFake(t, 4096, 2048, 4096, 16)
 		f.budget = MaxOps
-		ctl := attach(t, f, c, Ownership{1, 4096, []uint32{1}, 0, 0})
+		ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 4096, Domains: []uint32{1}})
 		routes := make([]Route, n)
 		for i := range n {
 			routes[i] = Route{1, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 0}), 24),
@@ -193,7 +193,7 @@ func TestCostFollowsWhatChanged(t *testing.T) {
 // quarantines its ids and rereads; its late arrival is repaired.
 func TestUncertainOutcomes(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	f.lose = 1
 	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err != nil {
 		t.Fatal("a lost answer the journal holds:", err)
@@ -236,7 +236,7 @@ func TestUncertainOutcomes(t *testing.T) {
 
 func TestGraphChangeNeedsDiscovery(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	f.generation++
 	if _, err := ctl.Resync(t.Context()); !errors.Is(err, ErrStaleTarget) {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestCheckRefusesWhatTheTargetCannotRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	target.Interfaces[2] = []netip.Prefix{netip.MustParsePrefix("192.0.2.1/24")}
-	ctl, err := Attach(t.Context(), c, target, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl, err := Attach(t.Context(), c, target, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestCheckRefusesWhatTheTargetCannotRoute(t *testing.T) {
 func TestFullResolverMovesManyGatewaysAcrossTransactions(t *testing.T) {
 	const n = 100 // 300 operations: two transactions
 	f, c := newFake(t, 512, n, 128, 0)
-	ctl := attach(t, f, c, Ownership{1, 512, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 512, Domains: []uint32{1}})
 	routes := make([]Route, n)
 	for i := range n {
 		routes[i] = v4(1, fmt.Sprintf("10.%d.0.0/16", i), gw(i))
@@ -306,7 +306,7 @@ func TestFullResolverMovesManyGatewaysAcrossTransactions(t *testing.T) {
 // withdrew its route: the reread view plans without the old dirty state.
 func TestJournalMissAfterAWithdrawal(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	f.late = 1
 	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err == nil {
 		t.Fatal("a held send was answered")
@@ -324,7 +324,7 @@ func TestJournalMissAfterAWithdrawal(t *testing.T) {
 // gateway.
 func TestJournalMissQuarantinesEveryIdItNames(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +344,7 @@ func TestJournalMissQuarantinesEveryIdItNames(t *testing.T) {
 // succeeds.
 func TestFailedReadbackBlocksWrites(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	f.late = 1
 	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err == nil {
 		t.Fatal("a held send was answered")
@@ -367,7 +367,7 @@ func TestFailedReadbackBlocksWrites(t *testing.T) {
 // 100 gateways leave only what the last desired set names.
 func TestRefusedCallsKeepNoHistory(t *testing.T) {
 	f, c := newFake(t, 256, 16, 1, 0)
-	ctl := attach(t, f, c, Ownership{1, 256, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 256, Domains: []uint32{1}})
 	for i := range 100 {
 		nb := Neighbor{1, netip.AddrFrom4([4]byte{192, 0, 2, byte(2 + i)})}
 		if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", nb), v4(1, "203.0.113.0/24", nb)}); err == nil {
@@ -390,7 +390,7 @@ func TestFullResolverMovesSharedGateways(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			n := tc.gateways * tc.each
 			f, c := newFake(t, 512, uint32(tc.gateways), n, 0)
-			ctl := attach(t, f, c, Ownership{1, 512, []uint32{1}, 0, 0})
+			ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 512, Domains: []uint32{1}})
 			routes := make([]Route, n)
 			for i := range n { // sorted keys alternate between gateways
 				routes[i] = v4(1, fmt.Sprintf("10.%d.%d.0/24", i>>8, i&255), gw(i%tc.gateways))
@@ -418,7 +418,7 @@ func TestFullResolverMovesSharedGateways(t *testing.T) {
 // gateways, both replaced at once.
 func TestMovesWaitForReleasedIds(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 12, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 12, Domains: []uint32{1}})
 	if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "203.0.113.0/24", gw(2))}); err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +440,7 @@ func TestMovesWaitForReleasedIds(t *testing.T) {
 func TestTransactionsFitTheRetireBudget(t *testing.T) {
 	f, c := newFake(t, 512, 64, 64, 0)
 	f.budget = 32
-	ctl := attach(t, f, c, Ownership{1, 512, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 512, Domains: []uint32{1}})
 	routes := make([]Route, 40)
 	for i := range routes {
 		routes[i] = v4(1, fmt.Sprintf("10.%d.0.0/16", i), gw(i))
@@ -457,7 +457,7 @@ func TestTransactionsFitTheRetireBudget(t *testing.T) {
 // the installed routes and bindings, and Linux then withdrew one of them.
 func TestARefusalRereadsTheRouter(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", gw(1)), v4(1, "203.0.113.0/24", gw(2))}); err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func TestARefusalRereadsTheRouter(t *testing.T) {
 // either.
 func TestUnresolvedCallsKeepNoHistory(t *testing.T) {
 	f, c := newFake(t, 256, 16, 8, 0)
-	ctl := attach(t, f, c, Ownership{1, 256, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 256, Domains: []uint32{1}})
 	f.late = 1
 	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err == nil {
 		t.Fatal("a held send was answered")
@@ -500,7 +500,7 @@ func TestUnresolvedCallsKeepNoHistory(t *testing.T) {
 // The controller keeps its own copy of what it was given.
 func TestOwnershipIsCopied(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	own := Ownership{10, 20, []uint32{1}, 0, 0}
+	own := Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}}
 	ctl := attach(t, f, c, own)
 	own.Domains[0] = 0
 	ctl.Target().Interfaces[1][0] = netip.Prefix{}
@@ -513,7 +513,7 @@ func TestOwnershipIsCopied(t *testing.T) {
 // its outcome was unknown is not lost.
 func TestALateConfirmationIsReplanned(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 20, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 20, Domains: []uint32{1}})
 	f.late = 1
 	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err == nil {
 		t.Fatal("a held send was answered")
@@ -538,7 +538,7 @@ func TestSchedulingFollowsResolverRoom(t *testing.T) {
 	t.Run("a gateway splitting across two", func(t *testing.T) {
 		// A serves 253 prefixes and B one; A's move to X and Y and B's to X.
 		f, c := newFake(t, 64, 2, 256, 0)
-		ctl := attach(t, f, c, Ownership{1, 4, []uint32{1}, 0, 0})
+		ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 4, Domains: []uint32{1}})
 		routes := make([]Route, 254)
 		for i := range routes {
 			routes[i] = v4(1, fmt.Sprintf("10.0.%d.0/24", i), gw(1))
@@ -559,7 +559,7 @@ func TestSchedulingFollowsResolverRoom(t *testing.T) {
 		// 256 prefixes alternate between A and B at a resolver of two. A's
 		// first moves to D and the rest to C; all of B's move to D.
 		f, c := newFake(t, 512, 2, 256, 0)
-		ctl := attach(t, f, c, Ownership{1, 512, []uint32{1}, 0, 0})
+		ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 512, Domains: []uint32{1}})
 		routes := make([]Route, 256)
 		for i := range routes {
 			routes[i] = v4(1, fmt.Sprintf("10.0.%d.0/24", i), gw(i%2))
@@ -579,7 +579,7 @@ func TestSchedulingFollowsResolverRoom(t *testing.T) {
 		// A B A B to D D C C at a resolver of two: neither old gateway's
 		// routes fit alone, both together do.
 		f, c := newFake(t, 64, 2, 8, 0)
-		ctl := attach(t, f, c, Ownership{1, 8, []uint32{1}, 0, 0})
+		ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 8, Domains: []uint32{1}})
 		routes := make([]Route, 4)
 		for i := range routes {
 			routes[i] = v4(1, fmt.Sprintf("10.0.%d.0/24", i), gw(i%2))
@@ -609,7 +609,7 @@ func TestSchedulingFollowsResolverRoom(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, c := newFake(t, 64, tc.resolver, 512, 0)
-			ctl := attach(t, f, c, Ownership{1, tc.ids, []uint32{1}, 0, 0})
+			ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: tc.ids, Domains: []uint32{1}})
 			routes := make([]Route, len(tc.before))
 			for i, g := range tc.before {
 				routes[i] = v4(1, fmt.Sprintf("10.%d.%d.0/24", i/256, i%256), gw(g))
@@ -633,7 +633,7 @@ func TestSchedulingFollowsResolverRoom(t *testing.T) {
 	}
 	t.Run("a new route waits for the id a move releases", func(t *testing.T) {
 		f, c := newFake(t, 64, 2, 8, 0)
-		ctl := attach(t, f, c, Ownership{1, 2, []uint32{1}, 0, 0})
+		ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 2, Domains: []uint32{1}})
 		if _, err := ctl.Replace(t.Context(), []Route{v4(1, "192.0.2.0/25", gw(1))}); err != nil {
 			t.Fatal(err)
 		}
@@ -648,7 +648,7 @@ func TestSchedulingFollowsResolverRoom(t *testing.T) {
 // the only id the view still holds.
 func TestAShortageRereads(t *testing.T) {
 	f, c := newFake(t, 64, 16, 8, 8)
-	ctl := attach(t, f, c, Ownership{10, 10, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 10, Domains: []uint32{1}})
 	if _, err := ctl.Update(t.Context(), Change{Route: v4(1, "198.51.100.0/24", gw(1))}); err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +672,7 @@ func TestAShortageRereads(t *testing.T) {
 func TestTheRetireBudgetCountsRetirements(t *testing.T) {
 	f, c := newFake(t, 64, 1, 64, 0)
 	f.budget = 32
-	ctl := attach(t, f, c, Ownership{1, 2, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 2, Domains: []uint32{1}})
 	routes := make([]Route, 31)
 	for i := range routes {
 		routes[i] = v4(1, fmt.Sprintf("10.%d.0.0/16", i), gw(1))
@@ -692,7 +692,7 @@ func TestTheRetireBudgetCountsRetirements(t *testing.T) {
 // once does: a graph apply removed what the late send named.
 func TestALateRefusalRereads(t *testing.T) {
 	f, c := newFake(t, 64, 2, 8, 0)
-	ctl := attach(t, f, c, Ownership{1, 2, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 2, Domains: []uint32{1}})
 	p := v4(1, "198.51.100.0/24", gw(1))
 	if _, err := ctl.Update(t.Context(), Change{Route: p}); err != nil {
 		t.Fatal(err)
@@ -719,7 +719,7 @@ func TestALateRefusalRereads(t *testing.T) {
 // the withdrawal fallback still runs when the rest of the range is short.
 func TestAQuarantinedBoundIdStillServes(t *testing.T) {
 	f, c := newFake(t, 64, 3, 8, 0)
-	ctl := attach(t, f, c, Ownership{1, 3, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 3, Domains: []uint32{1}})
 	p, q, r := v4(1, "10.0.0.0/24", gw(1)), v4(1, "10.0.1.0/24", gw(2)), v4(1, "10.0.2.0/24", gw(2))
 	if _, err := ctl.Replace(t.Context(), []Route{p, q, r}); err != nil {
 		t.Fatal(err)
@@ -753,7 +753,7 @@ func TestAQuarantinedBoundIdStillServes(t *testing.T) {
 func TestPlanningWorkAtAFullResolverIsBounded(t *testing.T) {
 	const units = 1024
 	f, c := newFake(t, 4096, units, 0, 4*units)
-	ctl := attach(t, f, c, Ownership{1, 2 * units, []uint32{1}, 0, 0})
+	ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 2 * units, Domains: []uint32{1}})
 	via := func(i int) Neighbor {
 		return Neighbor{1, netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 14: byte((i + 2) >> 8), 15: byte(i + 2)})}
 	}
