@@ -74,35 +74,17 @@ tools/ab_bench.py OLD_BINARY NEW_BINARY --filter 'BM_Lookup' \
 - **Reporting:** state the machine (CPU model and core type), the build
   (`-march`, buildtype, compiler, DPDK version), and the command.
 
-### Paired baseline across the DPDK 26.11 pin
+### Paired baselines on record
 
-`tools/run_m0_baseline.py` defaults to the historical M0 pair (f4fdab03
-against e035e892). `docs/baselines/m0-baseline.json` stays that record. The
-refresh across D-218 runs the same 6-pair ABBA matrix with `M0_REV_A=ff89bae6`
-(the last commit on DPDK 25.11.3) against the tree on DPDK 26.11; both DPDK
-installs were built for x86-64-v3 with GCC 16.2.1, and the 26.11 install was
-bootstrapped from the pinned tarball with the three FIB patches. It writes
-`docs/baselines/m0-baseline-dpdk2611.json`. That run was measured without CPU
-isolation (`--allow-busy`; the host could not create an isolated cgroup), so
-its metadata marks it provisional; rerun it under `omarchy-benchmark --isolate`
-on a quiet host before treating a ratio as a regression decision. The run's
-metadata records the exact pkg-config paths; the sequence was:
-
-```
-export M0_REV_A=ff89bae6084e6fd1faab16ba4fafd03731d3de07 M0_BASE=../base-ff
-python3 tools/bootstrap_dpdk.py --cpu x86-64-v3 --profile bess --jobs 6
-export M0_DPDK_PKGCONFIG_A=<bess-main>/deps/dpdk-25.11.3/install-ci-gcc/lib/pkgconfig
-export M0_DPDK_PKGCONFIG="$PWD/deps/dpdk-26.11/install/lib/pkgconfig"
-export M0_LOCK=<bess-main>/.scratch/build.lock
-python3 tools/run_m0_baseline.py build --jobs 6
-for group in packet classify state threads; do
-  flock "$M0_LOCK" python3 tools/run_m0_baseline.py measure \
-    --group "$group" --outdir ../m0-measure --rounds 6 --allow-busy
-done
-python3 tools/run_m0_baseline.py summarize \
-  ../m0-measure/{packet,classify,state,threads}.json \
-  --output docs/baselines/m0-baseline-dpdk2611.json
-```
+`docs/baselines/m0-baseline.json` compares the pre-modernization tree
+(f4fdab03) with e035e892. `docs/baselines/m0-baseline-dpdk2611.json` compares
+ff89bae6, the last commit before the pin moved to DPDK 26.11 (D-218), with the
+tree on 26.11, in the same 6-pair ABBA matrix. The second was measured without
+CPU isolation, and its metadata marks it provisional. Each file's metadata has
+the revisions, builds and commands. Both A trees build only on a DPDK that is
+no longer the pin, so the tool that measured them is gone from the tree:
+`tools/run_m0_baseline.py` at ece6e146 is its last version. Compare new
+revisions with `tools/ab_bench.py` or `live_perf`.
 
 ## Live packet rate under transactions
 

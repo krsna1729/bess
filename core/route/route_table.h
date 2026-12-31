@@ -200,7 +200,7 @@ class LpmRouteTable {
                       const rcu::RcuDomain & /*domain*/) noexcept {
     return 0;
   }
-  // One rte_lpm or rte_fib of `config`, as DPDK 25.11 allocates it on the
+  // One rte_lpm or rte_fib of `config`, as DPDK allocates it on the
   // socket asked for (route_table.cc: LpmBytes, FibBytes); the RCU defer
   // queue is not counted.
   static size_t InstanceBytes(const Config &config) noexcept;
@@ -513,7 +513,7 @@ class Ipv6RouteTable {
     return 0;
   }
   // One rte_fib6 TRIE of `config` (entry size EntryBytes(config)), as DPDK
-  // 25.11 allocates it on the socket asked for (route_table.cc: Fib6Bytes).
+  // allocates it on the socket asked for (route_table.cc: Fib6Bytes).
   static size_t InstanceBytes(const Config &config) noexcept;
   // What the table holds: the tries of its live instance and its spare (any
   // thread).

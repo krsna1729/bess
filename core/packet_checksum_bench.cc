@@ -452,25 +452,13 @@ ChecksumPair ExpectedPair(
 }
 
 
-bool CheckEnginePairMatches(
+void CheckEnginePair(
     const ChecksumPair &actual,
     const std::expected<bess::packet::ChecksumValues,
-                        bess::packet::ChecksumError> &expected,
-    ChecksumEngine engine, ChecksumIntent intent, Shape shape) {
+                        bess::packet::ChecksumError> &expected) {
   const ChecksumPair wanted = ExpectedPair(expected);
   CHECK_EQ(actual.network, wanted.network);
-  if (actual.transport == wanted.transport) {
-    return true;
-  }
-  // DPDK 25.11.3's mbuf checksum helper disagrees with the contiguous
-  // checksum when the transport checksum field itself is split across mbufs.
-  if (engine == ChecksumEngine::kDpdkMbuf &&
-      intent != ChecksumIntent::kNetworkOnly &&
-      shape == Shape::kTwoSplitChecksum) {
-    return false;
-  }
   CHECK_EQ(actual.transport, wanted.transport);
-  return true;
 }
 
 ChecksumPair RawChecksum(bess::PacketHandle packet,
@@ -540,8 +528,7 @@ void RunEngineBenchmark(benchmark::State &state, ChecksumEngine engine,
   } else {
     initial = RawChecksum(packet, plan, protocol, intent, engine);
   }
-  const bool dpdk_checksum_mismatch =
-      !CheckEnginePairMatches(initial, expected, engine, intent, shape);
+  CheckEnginePair(initial, expected);
 
   for (auto _ : state) {
     ChecksumPair result;
@@ -559,7 +546,6 @@ void RunEngineBenchmark(benchmark::State &state, ChecksumEngine engine,
   state.counters["segments"] = static_cast<double>(SegmentCount(shape));
   state.counters["protocol"] = static_cast<int64_t>(protocol);
   state.counters["checksum_intent"] = static_cast<int64_t>(intent);
-  state.counters["dpdk_checksum_mismatch"] = dpdk_checksum_mismatch ? 1 : 0;
   bess::PacketFree(packet);
 }
 

@@ -169,7 +169,7 @@ class MeterProfile {
   MeterProfile() = default;
 
   // `rte_meter`'s config and check functions take a non-const profile pointer
-  // but only read it (DPDK 25.11 lib/meter), so handing out a mutable pointer
+  // but only read it (DPDK's lib/meter), so handing out a mutable pointer
   // to an immutable profile is safe and keeps the constness honest here.
   rte_meter_srtcm_profile *srtcm() const noexcept {
     return const_cast<rte_meter_srtcm_profile *>(&rte_.srtcm);

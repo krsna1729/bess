@@ -832,7 +832,7 @@ TEST(ConcurrentExactTableTest, BytesMatchesCreate) {
 }
 
 // D-208, measured: what Create takes from the DPDK heaps is the rte_hash's
-// buckets, key store and free-slot ring (DPDK 25.11.3, lib/hash) plus the
+// buckets, key store and free-slot ring (DPDK's lib/hash) plus the
 // held-slot rings -- 4 B per key slot and kMaxDeleteBatches 16-byte grace
 // periods -- within the heaps' element headers, and Bytes() says so. No RCU
 // defer queue: 24 B per slot, rounded up to a power of two (6 MiB here).

@@ -140,7 +140,7 @@ auto CreateOnPolicy(int socket, size_t bytes, Create create) {
   return made;
 }
 
-// The estimates below are the allocations DPDK 25.11 makes on the socket
+// The estimates below are the allocations DPDK makes on the socket
 // asked for: a 2^24-entry tbl24 of the entry size, tbl8 groups of 256
 // entries, and the bookkeeping of each library. The RCU defer queues, small
 // and allocated on the calling thread's native socket by DPDK whatever the

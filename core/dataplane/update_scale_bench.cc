@@ -28,7 +28,7 @@
 // With --benchmark_min_time=... (the Meson benchmark smoke run) it runs a
 // tiny configuration for a few milliseconds.
 
-// rte_hash_rcu_qsbr_dq_reclaim is experimental in DPDK 25.11.
+// rte_hash_rcu_qsbr_dq_reclaim is experimental.
 #define ALLOW_EXPERIMENTAL_API 1
 
 #include <pthread.h>

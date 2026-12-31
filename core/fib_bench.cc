@@ -17,7 +17,7 @@
 //   BM_LookupFib        rte_fib_lookup_bulk() over a contiguous uint32_t[] of
 //                       *raw* packet-order keys, FIB created with
 //                       RTE_FIB_F_LOOKUP_NETWORK_ORDER -- verified in DPDK
-//                       25.11 (lib/fib/rte_fib.c: dir24_8_get_lookup_fn(...,
+//                       26.11 (lib/fib/rte_fib.c: dir24_8_get_lookup_fn(...,
 //                       be_addr)) that the flag changes only how the *lookup
 //                       key* is addressed; rules go in as values exactly as
 //                       for rte_lpm, so the packet path needs no swap at all

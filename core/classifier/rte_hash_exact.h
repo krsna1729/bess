@@ -40,7 +40,7 @@ inline std::string UniqueRteHashName() {
 }
 
 // The bytes rte_hash_create allocates for `entries` keys of `key_len` bytes
-// (DPDK 25.11 lib/hash/rte_cuckoo_hash.c), for the memory policy: the
+// (DPDK's lib/hash/rte_cuckoo_hash.c), for the memory policy: the
 // buckets (one per 8 entries, entries rounded up to a power of two; 64 B of
 // fields in a cache-aligned struct, so 128 B where DPDK's cache line is 128,
 // as on generic arm64), the key store (one slot more than entries, each the

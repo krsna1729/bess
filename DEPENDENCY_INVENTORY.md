@@ -84,7 +84,7 @@ below.
 
 These explicit version mentions in repository documentation or compatibility code do not constrain the current build unless separately listed above.
 
-- `docs/history/modernization-log.md` records migration **DPDK 19.11.4 → 25.11.3** and mentions DPDK 20.11+/21.11 behavior. The current authoritative pin is `deps/dpdk.json` at 26.11 (bumped from 25.11.3).
+- `docs/history/modernization-log.md` records the migrations from **DPDK 19.11.4** and mentions DPDK 20.11+/21.11 behavior. The authoritative pin is `deps/dpdk.json` (26.11), and the Meson configure refuses any other version.
 - `docs/history/modernization-log.md` records observed toolchains GCC 13.3/15/16, Clang 18.1.3/20, g++ 16, and MSVC 19.44; glibc 2.42+; and observed libraries glog 0.7/0.7.1, protobuf 36, gRPC 1.83, libxdp 1.6.3, and libbpf 1.7.0. It also mentions Python 3.12 compatibility. These are environment observations or compatibility references, not current constraints.
 - The same notes record Ubuntu package builds `libxdp-dev 1.4.2-1ubuntu4` and `libbpf-dev 1:1.3.0-2build2`; these are observations from a disposable environment, not apt pins.
 - `core/bessd.cc` and its tests discuss glog `>=0.7` and an observed `google-glog 0.7.1-2`; this is compatibility context, not a Meson minimum.

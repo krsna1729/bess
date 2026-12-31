@@ -1541,8 +1541,8 @@ class RteFib {
 };
 
 // D-130's reproducers for the defect in rte_fib's DIR24_8 update loop
-// (lib/fib/dir24_8.c, modify_fib(); DPDK 25.11.3, fixed upstream in
-// cd9aeda9c4, in DPDK 26.11; carried as deps/dpdk-patches/0001 before).
+// (lib/fib/dir24_8.c, modify_fib(); fixed upstream in cd9aeda9c4, first in
+// DPDK 26.11).
 // Changing a prefix walks the routes it covers, moving a left edge past each.
 // When the covered routes run contiguously up to 255.255.255.255, stepping
 // past the last one wraps the edge to 0; unpatched, the "edge already there"
