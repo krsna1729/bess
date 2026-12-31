@@ -15934,8 +15934,8 @@ forgotten.
   bridge also settles between a dump's reads and while a dump or a failed write
   backs off, so a table that changes during every dump does not prolong a wait.
   A new route that waits because a shorter prefix covers it goes on waiting if
-  that prefix is withdrawn; its packets are dropped until the gateway answers,
-  with or without the route.
+  that prefix is withdrawn. Its packets are dropped until the wait ends; a
+  multipath route could have carried those of its resolved members meanwhile.
   A settle that fails is tried again after 100 ms, backing off to 10 s.
 - **The caller polls; the controller does not block.** A wait inside a write
   would hold up every other route. routebridge uses 2 s, which covers the
@@ -16107,10 +16107,11 @@ plans one key, beside 60 routes in 20 groups and beside 3,000 in 1,000. Before a
 after the change, 400 random sequences without groups and with room gave the same
 13,325 requests. While group ids, next-hop ids or the resolver run short, a
 plain route's gateway change takes at most 3.8 ms (`TestLiveAShortageDelaysNothing`);
-`TestACallLeavesNothingToDo` checks in random sequences that a readback after any
-call has nothing to write;
-it took up to 10 s, also before groups. Live: `TestLiveFoldingFollowsLinux` compares the folded table
-with a fresh dump after each of 1,500 changes. Packets: `live_routing_frr`
+it took up to 10 s, also before groups. `TestACallLeavesNothingToDo` checks at
+random points of random sequences that a readback has nothing to write, but for
+the route D-228 leaves waiting when its covering prefix goes. Live:
+`TestLiveFoldingFollowsLinux` compares the folded table with a fresh dump after
+each of 1,500 changes. Packets: `live_routing_frr`
 spreads 64 destinations of each family over two BGP peers, withdraws one path and
 restores it with no packet lost, and finds every destination on its first path
 again.

@@ -127,7 +127,11 @@ func TestACallLeavesNothingToDo(t *testing.T) {
 	const seeds = 250
 	prefixes := []string{"10.0.0.0/8", "10.1.0.0/16", "10.1.1.0/24", "10.2.0.0/16", "192.168.0.0/16", "192.168.7.0/24", "172.16.0.0/12"}
 	calls, shorts, waits, lefts, lost, uncovered := 0, 0, 0, 0, 0, 0
-	for seed := range uint64(seeds) {
+	for i := range uint64(seeds + 2) {
+		seed := i
+		if i >= seeds { // a lost wakeup of a starved route shows only in these
+			seed = []uint64{609, 535}[i-seeds]
+		}
 		r := rand.New(rand.NewPCG(seed, 11))
 		neighbors, ids, groups := uint32(2+r.IntN(5)), uint32(2+r.IntN(7)), uint32(1+r.IntN(4))
 		switch seed % 4 { // short of one thing alone, or of any
