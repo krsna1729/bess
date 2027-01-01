@@ -430,11 +430,16 @@ target that names no neighbor action), it drops packets until the gateway answer
 
 ### No room
 
-When the group ids, the next-hop ids or the resolver run out, a route that needs more keeps its old path, or stays
+When the group ids, the next-hop ids, the resolver or the route table run out, a route that needs more keeps its old path, or stays
 withdrawn if it had none, and delays no other route. The status names how many routes starve and what is missing. They
 are written when the controller releases something they can use; room that another writer releases is found by a reread,
-100 ms to 10 s later. The bridge's `Ready` does not wait for them. A full route table is different: the daemon refuses
-the transaction, and the bridge backs off, up to 10 s, before it writes again.
+100 ms to 10 s later. The bridge's `Ready` does not wait for them.
+
+A full route table refuses the new route by name, and the controller writes the rest without it. The
+refusal does not say whether rules or tbl8 groups are short, and only a prefix longer than /24 (IPv4) needs a group, so
+after 8 refusals every new route at least as long as the shortest one refused waits untried. A withdrawal lets one
+waiting route in, in the same call, if one of a few tried fits; otherwise the next reread offers the room to all. Which
+route gets in is not defined, so size the table for the routes you need. A route that is in the table keeps its place.
 
 After a restart with a smaller range of group ids, or none, the groups outside it stay, with their bindings and
 their routes. A prefix routed to such a group is a collision until the range is owned again.

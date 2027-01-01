@@ -150,6 +150,43 @@ func TestLiveAShortageDelaysNothing(t *testing.T) {
 	}
 }
 
+// A full route table delays no change of a route that is in it: 4 s into the
+// shortage they still arrive at once, and the route without room is written as
+// soon as Linux withdraws another.
+func TestLiveAFullTableDelaysNothing(t *testing.T) {
+	l := newLiveGroups(t, "full") // room for 16 IPv4 routes
+	twoLinks(t)
+	const a, b = "192.0.21.5", "192.0.21.6"
+	net := func(i int) string { return fmt.Sprintf("198.18.%d.0/24", i) }
+	for i := range 16 {
+		ip(t, "route", "add", net(i), "via", []string{a, b}[i%2])
+	}
+	br, _ := l.attachOwning(router.Ownership{FirstID: 10, LastID: 40, Domains: []uint32{1}})
+	defer l.run(br)()
+	<-br.Ready()
+	ip(t, "route", "add", net(16), "via", a)
+	time.Sleep(4 * time.Second)
+	if s := br.Status(); s.Router.Starved != 1 || !strings.Contains(s.Router.Shortage, "IPv4 route table") || s.LastError != "" {
+		t.Errorf("status %+v", s)
+	}
+	var worst time.Duration
+	for i := range 8 {
+		gw := []string{b, a}[i%2]
+		ip(t, "route", "replace", net(0), "via", gw)
+		worst = max(worst, l.within(20*time.Second, net(0), gw))
+	}
+	if t.Logf("the slowest of 8 changes took %v", worst); worst > 500*time.Millisecond {
+		t.Errorf("a change took %v beside a full table", worst)
+	}
+	ip(t, "route", "del", net(1))
+	if took := l.within(20*time.Second, net(16), a); took > 500*time.Millisecond {
+		t.Errorf("released room was used after %v", took)
+	}
+	if s := br.Status(); s.Router.Starved != 0 || s.Router.Shortage != "" {
+		t.Errorf("status %+v", s)
+	}
+}
+
 // A bridge restarted without its group range leaves the groups, their
 // bindings and their routes, and writes every other route; restarted with the
 // range, it takes them back.

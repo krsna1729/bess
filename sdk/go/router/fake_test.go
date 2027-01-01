@@ -52,6 +52,7 @@ type fakeRouter struct {
 	maxHops, maxNeighbors, domains uint32
 	maxGroups                      uint32
 	v4, v6                         int
+	tbl8                           int // /24 blocks with a longer IPv4 route; 0: no limit
 	budget                         int
 
 	ifaces   map[uint32][]netip.Prefix
@@ -70,6 +71,7 @@ type fakeRouter struct {
 	gaps              int          // transactions that left watch without a route
 	applied, ops      int          // committed transactions and their operations
 	lose, late, fails int          // next applies: answer lost; held back unjournaled; next GetTransaction calls fail
+	spare             int          // next applies answered before those lost
 	readFails, reads  int          // next filtered GetPipeline calls fail; filtered reads served
 	held              []*pb.ApplyTransactionRequest
 	asked             int  // neighbor reads served
@@ -361,7 +363,9 @@ func (f *fakeRouter) ApplyTransaction(_ context.Context, in *pb.ApplyTransaction
 	}
 	rec := f.apply(in)
 	f.journal[in.GetRequestId()] = rec
-	if f.lose > 0 {
+	if f.spare > 0 {
+		f.spare--
+	} else if f.lose > 0 {
 		f.lose--
 		return nil, status.Error(codes.Unavailable, "fake: answer lost")
 	}
@@ -517,7 +521,20 @@ func (f *fakeRouter) apply(in *pb.ApplyTransactionRequest) *pb.TransactionRecord
 					}
 				}
 				if have+inserted[[2]uint32{rk.domain, fam}] > limit {
-					return reject(i, "route capacity exhausted")
+					return reject(i, "route table is full (rules or tbl8 groups)")
+				}
+				if f.tbl8 != 0 && a.Is4() && rk.prefix.Bits() > 24 {
+					blocks := map[netip.Prefix]bool{netip.PrefixFrom(a, 24).Masked(): true}
+					for _, have := range []map[key]uint32{f.routes, routes} {
+						for x := range have {
+							if x.domain == rk.domain && x.prefix.Addr().Is4() && x.prefix.Bits() > 24 {
+								blocks[netip.PrefixFrom(x.prefix.Addr(), 24).Masked()] = true
+							}
+						}
+					}
+					if len(blocks) > f.tbl8 {
+						return reject(i, "route table is full (rules or tbl8 groups)")
+					}
 				}
 			}
 			hop, group := getUint(v, 1), getUint(v, 2)
