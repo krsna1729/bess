@@ -2035,6 +2035,9 @@ func (t *trial) size() (ops, retires int) {
 
 func (r *round) cut() {
 	if r.ops != 0 {
+		if away := r.c.away; len(away) != 0 { // before a new route takes their place
+			slices.SortStableFunc(r.parts[opUpsert], func(a, b op) int { return cmp.Compare(boolRank(!away[a.k]), boolRank(!away[b.k])) })
+		}
 		r.batches = append(r.batches, slices.Concat(r.parts[:]...))
 		r.parts, r.ops, r.retires = [opKinds][]op{}, 0, 0
 	}

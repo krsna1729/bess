@@ -468,6 +468,20 @@ func TestAMovingRouteKeepsItsPlace(t *testing.T) {
 	}
 }
 
+// A new route by the same gateway, in the same transaction, does not go first.
+func TestReturningRoutesGoBeforeNewOnes(t *testing.T) {
+	const x1, x2, z = "10.0.0.0/24", "10.1.0.0/24", "10.0.1.0/24"
+	f, c := newGroupFake(t, 64, 16, 64, 2, 0)
+	ctl := attach(t, f, c, owning(2, 2))
+	replace(t, ctl, spread(x1, gw(1), gw(2)), spread(x2, gw(1), gw(2)))
+	res, err := ctl.Update(t.Context(), Change{Route: v4(1, x1, gw(3))}, Change{Route: spread(x2, gw(1), gw(3))}, Change{Route: v4(1, z, gw(3))})
+	starving(t, res, err)
+	if res.Starved != 1 || len(f.shares(x1)) != 1 || len(f.shares(x2)) != 2 {
+		t.Fatalf("%+v, %v", res, f.routes)
+	}
+	ctl.wants(t, "both back")
+}
+
 // It comes back too when an answer on the way is lost, and the route that made
 // room for it is reported.
 func TestAMovingRouteKeepsItsPlaceWithoutAnAnswer(t *testing.T) {
