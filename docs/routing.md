@@ -429,8 +429,9 @@ range is adopted as the controller's; keep the graph's bindings outside it.
 - `live_routing_host` gives the links to BESS alone and puts Linux behind `HostPunt`: ping, TCP and BFD each way,
   what reaches Linux and what does not, routes moved under traffic, and a flood beside BFD and forwarding.
 - `live_routing_host_frr` runs FRR on those TAPs: BGP and BFD with two neighbors, a prefix announced each way.
-  With BFD at 100 ms, a neighbor that stops is left within 400 ms and no packet is lost; a flood at the router
-  takes no session down.
+  With BFD at 100 ms x 3, a neighbor whose BFD stops, while it still forwards, is left within a second (317 to
+  386 ms in five runs), and the move itself loses nothing. A neighbor or link that really fails loses what is sent
+  to it until then. A flood at the router takes no session down.
 - `live_routing_bridge` checks the tables: collisions with the graph's defaults, a graph reapply, a restart.
 - `live_routing_sdk` runs the Go packages' live tests.
 

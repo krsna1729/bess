@@ -11,7 +11,9 @@
 #     announces, as a UPF announces its UEs' prefix: a ping between an address
 #     of each, by BGP's routes both ways;
 #   - a neighbor whose BFD stops is left within a second and taken back when it
-#     returns, with no packet lost (BGP alone would take 180 s);
+#     returns (BGP alone would take 180 s). It forwards all the while, so a
+#     packet lost is one the move lost; a real failure also loses what is sent
+#     until BFD detects it;
 #   - a flood at the router's address takes no BFD session down.
 . "$BESS_SOURCE_ROOT/tests/routing/need-frr.sh"
 . "$BESS_SOURCE_ROOT/tests/routing/common.sh"
