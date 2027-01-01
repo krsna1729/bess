@@ -152,28 +152,24 @@ struct PuntPrefix {
   // "192.0.2.0/24" or "2001:db8::/32"; what lies past the length is ignored.
   static std::optional<PuntPrefix> Parse(const std::string &text) {
     PuntPrefix out;
-    const size_t slash = text.find('/');
     unsigned length = 0;
-    const char *end = text.data() + text.size();
-    if (slash == std::string::npos || slash + 1 == text.size()) {
-      return std::nullopt;
-    }
-    const auto [stop, error] = std::from_chars(text.data() + slash + 1, end, length);
-    if (error != std::errc{} || stop != end) {
-      return std::nullopt;
-    }
-    utils::be32_t v4;
-    if (const auto v6 = utils::ParseIpv6Address(text.substr(0, slash))) {
+    if (const auto v4 = utils::Ipv4Prefix::Parse(text)) {
+      out.l3 = packet::L3Kind::kIpv4;
+      std::memcpy(out.address.data(), &v4->addr, sizeof(v4->addr));
+      length = v4->prefix_length();
+    } else {
+      const size_t slash = text.find('/');
+      if (slash == std::string::npos) {
+        return std::nullopt;
+      }
+      const auto v6 = utils::ParseIpv6Address(text.substr(0, slash));
+      const char *end = text.data() + text.size();
+      const auto [stop, error] = std::from_chars(text.data() + slash + 1, end, length);
+      if (!v6 || error != std::errc{} || stop != end || length > 128) {
+        return std::nullopt;
+      }
       out.l3 = packet::L3Kind::kIpv6;
       std::memcpy(out.address.data(), v6->bytes, sizeof(v6->bytes));
-    } else if (utils::ParseIpv4Address(text.substr(0, slash), &v4)) {
-      out.l3 = packet::L3Kind::kIpv4;
-      std::memcpy(out.address.data(), &v4, sizeof(v4));
-    } else {
-      return std::nullopt;
-    }
-    if (length > (out.l3 == packet::L3Kind::kIpv6 ? 128u : 32u)) {
-      return std::nullopt;
     }
     for (size_t i = 0; i < out.mask.size(); i++) {
       const unsigned bits = std::min(length, 8u);

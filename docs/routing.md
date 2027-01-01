@@ -289,6 +289,7 @@ modules:
         - {name: bfd, protocol: 17, dst_port: 3784, hop_limit: 255, packets_per_second: 2000}
         - {name: bgp_in, protocol: 6, dst_port: 179, source: 192.0.2.0/24, packets_per_second: 2000}
         - {name: bgp_out, protocol: 6, src_port: 179, source: 192.0.2.0/24, packets_per_second: 2000}
+        # ... and the same two for 2001:db8:1::/64: a rule names one prefix
         - {name: rest, packets_per_second: 1000}
 ```
 

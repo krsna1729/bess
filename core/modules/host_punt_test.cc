@@ -375,7 +375,8 @@ TEST_F(HostPuntTest, RefusesWhatItCannotDo) {
   refused("not an IP address", [](Arg &a) { a.mutable_interfaces(0)->add_addresses("2001:db8::1/64"); });
   refused("a name is", [](Arg &a) { a.mutable_rules(0)->set_name("BFD!"); });
   refused("two rules", [](Arg &a) { AddRule(a, "all"); });
-  for (const char *prefix : {"192.0.2.1", "192.0.2.0/", "192.0.2.0/33", "192.0.2.0/2x", "::/129", "x/8", "1/-1"}) {
+  for (const char *prefix : {"192.0.2.1", "192.0.2.0/", "192.0.2.0/33", "192.0.2.0/2x", "::/129", "::/", "x/8", "1/-1",
+                             "10.0.0.1 192.0.2.0/24", "10.0.0.0.0/8", "10.0.0.0junk/8"}) {
     refused("is not an IP prefix", [&](Arg &a) { a.mutable_rules(0)->set_source(prefix); });
   }
   refused("too large", [](Arg &a) { a.mutable_rules(0)->set_dst_port(65536); });
