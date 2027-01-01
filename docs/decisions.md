@@ -15951,7 +15951,8 @@ forgotten.
   wait.
 - **Off by default** in the controller. A target names the action that reports
   its neighbors (`NeighborAction`, `get_neighbors` for a Router); a target
-  without one never waits. The UPF appliances have none.
+  without one never waits. A plugin with several routers has one action for each
+  (the UPF appliances: `get_neighbors`, `get_transport_neighbors`).
 
 **Rejected.** Keeping an unused gateway bound for a while: it helps only a
 return to that gateway, and holds resolver room. Ordering the old and new hop
