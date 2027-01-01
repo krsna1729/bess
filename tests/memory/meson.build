@@ -153,6 +153,7 @@ test_memory_mb = {
   'live_routing_bridge': 440,
   'live_routing_frr': 464,
   'live_routing_host': 416,
+  'live_routing_host_frr': 464,
   'live_routing_sdk': 944,
   'live_routing_veth': 432,
   'live_simd_width': 312,

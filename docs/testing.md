@@ -184,6 +184,7 @@ their own `test()`.
 | `modules_exact_match_update_bench` | 512 | - | 406.7 |
 | `object_table_bench` | 488 | - | 394.8 |
 | `live_routing_frr` | 464 | 365.5 | - |
+| `live_routing_host_frr` | 464 | 365.5 | - |
 | `modules_router_test` | 440 | 344.6 | 345.9 |
 | `live_routing_bridge` | 440 | 349.7 | - |
 | `live_bessctl` | 408 | 296.3 | 307.6 |
