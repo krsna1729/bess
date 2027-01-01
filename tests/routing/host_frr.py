@@ -54,9 +54,10 @@ def by_way_of(h):
 def main(hosts, work):
     pids = hosts.split(',')
     peers = sorted(a for h in 'bc' for a in host.PEER[h])
-    within(30, lambda: bfd_up(work) == peers, lambda: f'BFD with {peers}, only {bfd_up(work)}')
-    # The other host's path too, or there is nowhere to move to.
-    within(30, lambda: bgp_up(work) == peers, lambda: f'BGP with {peers}, only {bgp_up(work)}')
+    # BGP with both hosts, or there is nowhere to move to. Both at once: BGP's end
+    # of a session may restart BFD's, and a BFD session not up cannot go down.
+    within(30, lambda: bgp_up(work) == bfd_up(work) == peers,
+           lambda: f'BGP and BFD with {peers}, only {bgp_up(work)} and {bfd_up(work)}')
     within(30, lambda: by_way_of('b'), kernel_routes)
     print(f'ok: BGP and BFD are up with {", ".join(peers)}', flush=True)
 
@@ -88,15 +89,24 @@ def main(hosts, work):
         wire = host.packet_socket('hb')
     junk = host.raw(veth.RMAC['b']) + host.raw(veth.MAC['b']) + b'\x08\0' + \
         host.udp4('198.51.100.2', '198.51.100.1', 9, veth.MARK)
-    before, sent, end = downs(), 0, time.monotonic() + 3
-    while time.monotonic() < end:
-        for _ in range(32):
-            wire.send(junk)
-        sent += 32
-        time.sleep(0.0005)
-    if (after := downs()) != before or bfd_up(work) != peers:
-        sys.exit(f'host_frr: BFD sessions went down under the flood: {before} to {after}, up {bfd_up(work)}')
-    print(f'ok: {sent} packets flooded at the router in 3 s, and no BFD session went down', flush=True)
+    # Nobody floods c's link. When its sessions go down too, the machine stood
+    # still for longer than BFD waits, which says nothing about the flood.
+    for _ in range(3):
+        before, sent, end = downs(), 0, time.monotonic() + 3
+        while time.monotonic() < end:
+            for _ in range(32):
+                wire.send(junk)
+            sent += 32
+            time.sleep(0.0005)
+        down = [p for p, n in downs().items() if n != before[p]]
+        if not down:
+            print(f'ok: {sent} packets flooded at the router in 3 s, and no BFD session went down', flush=True)
+            return
+        if not set(down) & set(host.PEER['c']):
+            break
+        print(f'the machine stalled: BFD with {", ".join(down)} went down; again', flush=True)
+        within(30, lambda: bfd_up(work) == peers, lambda: f'BFD with {peers}, only {bfd_up(work)}')
+    sys.exit(f'host_frr: BFD with {", ".join(down)} went down under the flood')
 
 
 if __name__ == '__main__':

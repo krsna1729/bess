@@ -32,9 +32,10 @@ in_a ip addr add 2001:db8:45::1/128 dev lo
 in_a ip route add default via 192.0.2.1
 in_a ip -6 route add default via 2001:db8:1::1
 
-# speaker <instance> <AS> <prepends> <IPv4 network> <IPv6 network> <neighbor>=<AS>...
+# speaker <instance> <AS> <prepends> <IPv4 network> <IPv6 network> <neighbor>=<AS>=<own address>...
+# Without its own address, bgpd replaces a neighbor's BFD session when BGP comes up.
 speaker() {
-  local i=$1 as=$2 times=$3 v4=$4 v6=$5 n v
+  local i=$1 as=$2 times=$3 v4=$4 v6=$5 n v peer peer_as own
   shift 5
   mkdir -p "$WORK/$i/etc"
   {
@@ -53,10 +54,12 @@ router bgp $as
  no bgp network import-check
  no bgp default ipv4-unicast"
     for n in "$@"; do
-      echo " neighbor ${n%=*} remote-as ${n#*=}
- neighbor ${n%=*} bfd profile fast
- neighbor ${n%=*} advertisement-interval 0
- neighbor ${n%=*} timers connect 1"
+      IFS='=' read -r peer peer_as own <<<"$n"
+      echo " neighbor $peer remote-as $peer_as
+ neighbor $peer update-source $own
+ neighbor $peer bfd profile fast
+ neighbor $peer advertisement-interval 0
+ neighbor $peer timers connect 1"
     done
     for v in 4 6; do
       echo " address-family ipv$v unicast
@@ -64,16 +67,19 @@ router bgp $as
       for n in "$@"; do
         [[ $n = *:* ]] && [ $v = 4 ] && continue
         [[ $n = *:* ]] || [ $v = 4 ] || continue
-        echo "  neighbor ${n%=*} activate"
+        echo "  neighbor ${n%%=*} activate"
       done
       echo " exit-address-family"
     done
   } >"$WORK/$i/etc/frr.conf"
 }
 speaker r 65001 0 10.45.0.0/16 2001:db8:45::/48 \
-  198.51.100.2=65002 2001:db8:2::2=65002 203.0.113.2=65003 2001:db8:3::2=65003
-speaker b 65002 1 10.9.0.0/16 2001:db8:9::/48 198.51.100.1=65001 2001:db8:2::1=65001
-speaker c 65003 2 10.9.0.0/16 2001:db8:9::/48 203.0.113.1=65001 2001:db8:3::1=65001
+  198.51.100.2=65002=198.51.100.1 2001:db8:2::2=65002=2001:db8:2::1 \
+  203.0.113.2=65003=203.0.113.1 2001:db8:3::2=65003=2001:db8:3::1
+speaker b 65002 1 10.9.0.0/16 2001:db8:9::/48 \
+  198.51.100.1=65001=198.51.100.2 2001:db8:2::1=65001=2001:db8:2::2
+speaker c 65003 2 10.9.0.0/16 2001:db8:9::/48 \
+  203.0.113.1=65001=203.0.113.2 2001:db8:3::1=65001=2001:db8:3::2
 ./frr-tree.sh new "$WORK/r" $$
 ./frr-tree.sh new "$WORK/b" "${HOST_PIDS[1]}"
 ./frr-tree.sh new "$WORK/c" "${HOST_PIDS[2]}"
