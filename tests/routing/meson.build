@@ -2,7 +2,8 @@
 
 # The Go route controller and Linux route bridge (docs/routing.md) against this
 # build's bessd, with packets: each script makes its own user and network
-# namespace (common.sh). `frr` runs only where frr-tree.sh fetched FRR.
+# namespace (common.sh). `frr` and `host_frr` run only where
+# frr-tree.sh fetched FRR.
 foreach name, extra_env : {
   # Its largest Router's tables are mostly untouched. Under the MALLOC_PERTURB_
   # meson sets, glibc 2.39 (Ubuntu 24.04) writes them all: 924 MiB, not 363.
@@ -11,6 +12,7 @@ foreach name, extra_env : {
   'veth': {},
   'frr': {},
   'host': {},
+  'host_frr': {},
 }
   test(
     'live_routing_' + name,
