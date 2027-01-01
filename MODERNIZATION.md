@@ -192,10 +192,10 @@ such as §9.8 and §14.5. Those records are in the [history log](docs/history/mo
 
 ## Status snapshot
 
-**Current status (2026-12-26).** The latest signed release is **v1.1.0**
-(`6176dd10`, 2026-12-26), with Linux x86_64/aarch64 packages, `.deb`, image,
+**Current status (2027-01-01).** The latest signed release is **v1.2.0**
+(`ece6e146`, 2026-12-29), with Linux x86_64/aarch64 packages, `.deb`, image,
 standalone `bessctl`, the C++ SDK (`bess-sdk` .deb) and a Python SDK wheel on
-GitHub Releases; the Go SDK is the `sdk/go/v1.1.0` module tag.
+GitHub Releases; the Go SDK is the `sdk/go/v1.2.0` module tag.
 The G1 public API/SDK program and the transactional dataplane, statistics,
 events and steering primitives are landed; the C++, Go and Python SDKs cover
 the same control operations. Remaining software work is tracked in §31.3,
@@ -230,7 +230,7 @@ are in `docs/performance-contract.md` sections 4 and 5; hardware status in
 | M23 ergonomics | done (persona samples, installed `examples/sdk_samples`, compile-time negative tests) | entry 162; docs/plugin-api.md |
 | M24 reference appliances | done: R1-R5 installed-tree (R4 driven over the control API); R1 also links without bessd. R4 is a reduced session datapath (downlink, `PdrLikeRule{ue_ip, action}`, linear scan): the session-compiler appliance for real is the roadmap's P1 row 7, the UPF slice in the upf repo, and it is **not** covered by this row | D-086, D-094, D-095 |
 | M25 observability | done: metrics, events, pressure, DPDK tracing; histograms wait for a consumer | D-076, D-084, D-089 |
-| M26 release | done: keyless signed v1.0.0/v1.1.0 releases, metadata, SBOM, tarball, .deb, image, arm64 and wheel; PyPI index pending | D-075, D-087, D-216 |
+| M26 release | done: keyless signed releases, v1.0.0 to v1.2.0, metadata, SBOM, tarball, .deb, image, arm64 and wheel; PyPI index pending | D-075, D-087, D-216 |
 | M27 control SDK | C++, Go and Python; Python has a standalone CI wheel (attached to releases) with live recovery coverage, scope builders and persistent transaction streams | D-082, D-088, D-146, D-210 |
 | Plugin unload (roadmap 28.4) | done | D-090 |
 
