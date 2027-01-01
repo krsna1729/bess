@@ -431,6 +431,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     }
 
     uint16_t vlan = 0;
+    uint32_t tag = 0;  // as stored, to put back
     // Check for an 802.1Q / 802.1ad VLAN tag.
     const be16_t tpid = pkt.head_data<const Ethernet *>()->ether_type;
 
@@ -456,6 +457,8 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       const be16_t tci =
           reinterpret_cast<const Vlan *>(head + sizeof(Ethernet))->tci;
       vlan = static_cast<uint16_t>(static_cast<uint32_t>(tci.value()) & 0x0FFFU);
+
+      std::memcpy(&tag, head + 12, sizeof(tag));
 
       // Strip the VLAN tag in place. Cannot fail: the first segment holds at
       // least kTagged bytes.
@@ -565,6 +568,12 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       }
       EmitPacket(ctx, pkt, iface->gate);
     } else {
+      // No interface's: it leaves as it came. Without its tag, a frame of one
+      // VLAN would pass for another's. The strip left the room it needs. VLAN 0
+      // is no VLAN, only a priority: untagged, as an interface's is.
+      if (vlan != 0) {
+        bess::arch::InsertVlanTag(pkt.prepend(sizeof(tag)), tag);
+      }
       EmitPacket(ctx, pkt, default_gate_);
     }
   }

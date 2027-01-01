@@ -442,6 +442,42 @@ TEST(VifResourceTest, InterfacesSteerTrafficAndReadBack) {
   EXPECT_NE("", h.EraseResource(interfaces, key));  // not found
 }
 
+// What no interface takes leaves with its tag, all of it: a module behind the
+// default gate could not tell the VLANs apart without.
+TEST(VifResourceTest, AFrameOfNoInterfaceKeepsItsTag) {
+  ModuleHarness h;
+  VifArg arg;
+  arg.set_default_gate(0);
+  auto *interface = arg.add_interfaces();
+  interface->set_id(1);
+  interface->set_vlan(5);
+  interface->set_mac_addr("02:00:00:00:00:10");
+  interface->set_gate(1);
+  Module *vif = h.Create("Vif", arg);
+  ASSERT_NE(nullptr, vif);
+  const auto frame = [](const char *mac, std::initializer_list<uint16_t> vlans) {
+    PacketBuilder b;
+    b.Ether(mac, "02:00:00:00:00:01");
+    for (const uint16_t vlan : vlans) {
+      b.Dot1Q(vlan);
+    }
+    return b.IPv4("10.0.0.1", "10.0.0.10").Udp(1, 2).Payload("payload").Build();
+  };
+  const std::vector<Bytes> others = {
+      frame("02:00:00:00:00:10", {6}),           // its MAC on another VLAN
+      frame("01:00:5e:00:00:05", {5}),           // multicast on its own
+      frame("02:00:00:00:00:10", {0x6007}),  // with a priority
+      frame("02:00:00:00:00:10", {6, 5}),        // two tags
+      frame("02:00:00:00:00:10", {})};           // none
+  auto out = h.Run(vif, 0, others, {0, 1});
+  EXPECT_TRUE(out[1].empty());
+  EXPECT_EQ(others, out[0]);
+
+  // VLAN 0 is a priority on an untagged frame.
+  out = h.Run(vif, 0, {frame("ff:ff:ff:ff:ff:ff", {0x6000})}, {0, 1});
+  EXPECT_EQ((std::vector<Bytes>{frame("ff:ff:ff:ff:ff:ff", {})}), out[0]);
+}
+
 // Zero addresses read back omitted, as a client leaves them out; an upper-case
 // MAC reads back in lower case.
 TEST(VifResourceTest, InterfacesReadBackCanonically) {

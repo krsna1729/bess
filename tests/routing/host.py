@@ -233,6 +233,8 @@ def local(hosts):
             ("an ARP reply to the router", raw(RMAC['a']), arp(2, '192.0.2.9', '192.0.2.1'), {'a': 1}),
             ('an ARP request for another host', everyone, arp(1, '192.0.2.2', '192.0.2.77'), {}),
             ("another station's packet", raw('02:00:00:00:77:77'), b'\x08\0' + udp4('192.0.2.2', '192.0.2.1', 9, MARK), {}),
+            ('a packet on another VLAN', raw(RMAC['a']),
+             b'\x81\0\0\x64\x08\0' + udp4('192.0.2.2', '192.0.2.1', 9, MARK), {}),
             ('a packet BESS routes', raw(RMAC['a']), b'\x08\0' + udp4('192.0.2.2', '198.51.100.2', 9, MARK), {}),
             ('a packet without a route', raw(RMAC['a']), b'\x08\0' + udp4('192.0.2.2', '10.77.0.1', 9, MARK), {})):
         reached()
