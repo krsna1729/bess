@@ -1865,6 +1865,51 @@ message RouterArg {
   optional uint64 neighbor_max_probes = 25; /// Solicitations per resolution attempt (absent: 8; 0 is refused).
   optional uint64 neighbor_reachable_lifetime_ms = 26; /// How long a resolved neighbor goes unconfirmed before it is solicited again; it keeps forwarding while that attempt runs and fails only when the attempt does (absent: 30000; 0: never re-solicit, D-183).
   optional uint64 neighbor_unreachable_retry_ms = 27; /// How long an unreachable neighbor waits before another attempt (absent: 8000; 0: no further attempt).
+  uint64 copy_neighbor_reply_gate = 28; /// Where a copy of each ARP reply and Neighbor Advertisement a resolving router takes in goes, for a host stack with neighbors of its own (HostPunt): an output gate, or 0 (the default) or DROP_GATE (8192) for no copy.
+}
+
+/**
+ * The HostPunt module hands the frames that are for this node's own addresses
+ * to its host's stack (D-232): routing daemons, ping, SSH. Connect to it what
+ * the graph would drop -- a Router's punt gates, a Vif's default gate -- and
+ * each interface's output gate to a port whose other end is a host interface
+ * with the same MAC and addresses, such as a TAP.
+ *
+ * A frame is an interface's when it has the interface's MAC and any address of
+ * the node's interfaces, or an IPv6 link-local one, or is broadcast or
+ * multicast on the interface's link; then each interface there gets one. ARP replies, ARP
+ * announcements and Neighbor Advertisements are too. The first rule that
+ * matches decides; what none names is dropped. Tagged and malformed frames
+ * are dropped. A link with VLANs needs each on an input gate of its own: a Vif
+ * removes the tag of a frame it has no interface for, and its default gate
+ * then mixes them. Split them before it (VLANSplit).
+ *
+ * __Input Gates__: many (one per link, for broadcast and multicast frames)
+ * __Output Gates__: many (one per interface)
+ */
+message HostPuntArg {
+  message Interface {
+    string mac_addr = 1; /// Its MAC address; no two interfaces share one.
+    repeated string addresses = 2; /// Its IPv4 and IPv6 addresses, without a prefix length. The link-local address need not be named.
+    uint64 input = 3; /// The input gate its link's frames arrive on. It takes frames for the interfaces that name it only; an input none names takes unicast frames for all, and is where a Router's punt gates go.
+    uint64 gate = 4; /// The output gate to its host interface.
+  }
+  /// The fields given must all match; one left out matches anything.
+  message Rule {
+    string name = 1; /// Lower-case letters, digits and '_'; in the counters handed_<name> and limited_<name>, or dropped_<name>.
+    uint32 ethertype = 2; /// 0 (the default) is any.
+    optional uint32 protocol = 3; /// The IP protocol, or the IPv6 header after the extension headers.
+    optional uint32 src_port = 4; /// TCP or UDP. A rule with a port matches no later fragment, which has none.
+    optional uint32 dst_port = 5;
+    optional uint32 hop_limit = 6; /// The IPv4 TTL or IPv6 hop limit: 255 is a neighbor's own packet.
+    bool fragment = 7; /// Only IP fragments, the first included.
+    bool drop = 8; /// Drop what matches, for a later rule not to see it.
+    uint64 packets_per_second = 9; /// The most that go to each interface, all workers together (1 to 10,000,000). Required, unless the rule drops.
+    uint64 burst = 10; /// The most at once (0, the default: 64).
+  }
+  repeated Interface interfaces = 1; /// 1 to 64.
+  repeated Rule rules = 2; /// 1 to 64, in order.
+  bool neighbor_requests = 3; /// Hand over ARP requests and Neighbor Solicitations for the interfaces' addresses too, for the host to answer. Leave it false where the graph has a responder.
 }
 
 /**

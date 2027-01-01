@@ -1160,6 +1160,20 @@ TEST_F(RouterTest, ALocalAddressIsDeliveredToItsOwnGate) {
   EXPECT_EQ(FrameTo("192.0.2.7"), local[4][0])
       << "delivery writes nothing: no TTL, no addresses";
 
+  // A later fragment for the node follows its first one; for another host it
+  // is still dropped.
+  Bytes later = FrameTo("192.0.2.7");
+  later[21] = 2;
+  auto fragment = RunToDestination(rt, later, 0, ogates);
+  ASSERT_EQ(1u, fragment[4].size()) << "the local gate";
+  EXPECT_EQ(2u, rt->local_frames());
+  Bytes passing = FrameTo("192.0.2.8");
+  passing[21] = 2;
+  for (const auto &[gate, frames] : RunToDestination(rt, passing, 0, ogates)) {
+    EXPECT_TRUE(frames.empty()) << "gate " << gate;
+  }
+  EXPECT_EQ(1u, rt->non_initial_fragments());
+
   // The connected route still decides another host on the subnet.
   auto host = RunToDestination(rt, FrameTo("192.0.2.8"), 0, ogates);
   EXPECT_TRUE(host[4].empty());
@@ -1171,7 +1185,7 @@ TEST_F(RouterTest, ALocalAddressIsDeliveredToItsOwnGate) {
   EXPECT_TRUE(miss[4].empty());
   EXPECT_EQ(1u, rt->no_route_frames());
 
-  EXPECT_NE(std::string::npos, rt->GetDesc().find("local: 1")) << rt->GetDesc();
+  EXPECT_NE(std::string::npos, rt->GetDesc().find("local: 2")) << rt->GetDesc();
   EXPECT_NE(std::string::npos, rt->GetDesc().find("a local address punts to gate 4"))
       << rt->GetDesc();
 }
@@ -2088,6 +2102,35 @@ TEST_F(RouterTest, AReplyOnAnUnknownInterfaceIsDroppedAtInput) {
   (void)h_.RunPipeline(writer, 0, {reply}, rt, {0, 1});
   EXPECT_EQ(1u, rt->neighbor_input_drops());
   EXPECT_EQ(0u, rt->neighbor_requests());
+}
+
+// A reply leaves as a copy on the gate that asks for one, and the resolver
+// still takes the original; a request is not copied.
+TEST_F(RouterTest, AReplyIsCopiedToTheGateThatAsksForIt) {
+  bess::pb::RouterArg arg = ResolverArg(3);
+  arg.set_copy_neighbor_reply_gate(4);
+  auto *rt = CreateResolver(arg);
+  ASSERT_NE(nullptr, rt);
+  Module *writer = MakeNeighborInterfaceWriter(2);
+  ASSERT_EQ(0, ModuleGraph::ConnectModules(writer, 0, rt, 0, true));
+  (void)bess::runtime::runtime().ticks().Run(std::chrono::milliseconds(1), 1);
+  ASSERT_EQ(1u, h_.RunTask(rt, {0, 1})[1].size());
+  const Bytes reply = PacketBuilder()
+                          .Ether("02:00:00:00:00:01", "02:00:00:00:00:02")
+                          .Arp(2, "02:00:00:00:00:02", "192.0.2.2",
+                               "02:00:00:00:00:01", "192.0.2.1")
+                          .PadTo(60)
+                          .Build();
+  auto out = h_.RunPipeline(writer, 0, {reply}, rt, {0, 1, 3, 4});
+  EXPECT_EQ((std::vector<Bytes>{reply}), out[4]);
+  EXPECT_TRUE(out[3].empty());
+  EXPECT_EQ(0u, rt->neighbor_input_drops()) << "the resolver has the original";
+  out = h_.RunPipeline(writer, 0, NeighborRequests(), rt, {0, 1, 3, 4});
+  EXPECT_TRUE(out[4].empty());
+  EXPECT_EQ(2u, out[3].size());
+
+  arg.set_copy_neighbor_reply_gate(MAX_GATES + 1);
+  EXPECT_NE("", h_.CreateError("Router", arg)) << "not a gate";
 }
 
 // An explicit 0 reachable lifetime is the library's "never age" (field

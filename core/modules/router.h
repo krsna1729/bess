@@ -57,8 +57,8 @@
 //     its member by the frame's flow hash, so a flow keeps one member in both
 //     paths. A frame whose headers do not parse, a non-initial fragment (its
 //     L4 header is in an earlier fragment, so it cannot be hashed
-//     consistently), and a frame that is neither IPv4 nor IPv6 are dropped and
-//     counted. The `next_hop_id` attribute is ignored in this mode, even if
+//     consistently) not for this node, and a frame that is neither IPv4 nor
+//     IPv6 are dropped and counted. The `next_hop_id` attribute is ignored in this mode, even if
 //     some module writes it.
 //
 // Address families (D-183). In destination mode, RouterArg enables IPv4 and
@@ -174,7 +174,7 @@ class Router final : public Module {
 
   // What destination routing dropped, by reason (relaxed, as above): a frame
   // that is neither IPv4 nor IPv6, one whose headers do not parse, one that
-  // is not the first fragment of its datagram, one the FIB has no route for,
+  // is not the first fragment of its datagram (nor this node's), one the FIB has no route for,
   // one whose hop's neighbor is not resolved, one whose TTL or hop limit ran
   // out, one whose hop forwards nowhere (a blackhole route, D-160), and one
   // the route says is this node's own address (local delivery, D-178).
@@ -354,6 +354,9 @@ class Router final : public Module {
   // gate, else punt_local_gate_ (RouterArg.punt_neighbor_gate 0), DROP_GATE
   // meaning drop. Counted either way.
   gate_idx_t punt_neighbor_gate_ = DROP_GATE;
+  // Where a copy of each reply the resolver takes goes (D-232), DROP_GATE
+  // meaning no copy.
+  gate_idx_t copy_neighbor_reply_gate_ = DROP_GATE;
   // Which fields a group route hashes to pick its member (D-163). The proto
   // default is the whole flow, so this only differs when a graph says so.
   bess::route::FlowHashFields flow_fields_ = bess::route::FlowHashFields::kL3L4;
@@ -380,6 +383,7 @@ class Router final : public Module {
   std::atomic<uint64_t> neighbor_requests_{0};
   // Resolver input dropped before the resolver saw it.
   std::atomic<uint64_t> neighbor_input_drops_{0};
+  std::atomic<uint64_t> neighbor_copy_failures_{0};
   bess::stats::MetricSource observations_;
 };
 

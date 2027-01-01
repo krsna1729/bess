@@ -10,6 +10,7 @@ foreach name, extra_env : {
   'bridge': {},
   'veth': {},
   'frr': {},
+  'host': {},
 }
   test(
     'live_routing_' + name,

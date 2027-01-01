@@ -42,7 +42,8 @@ enum class ForwardVerdict : uint8_t {
   kNotIp,               // a valid frame that is neither IPv4 nor IPv6
   kMalformed,           // a header does not fit or its lengths are inconsistent
   kNonInitialFragment,  // no L4 header: a group route would hash by something
-                        // other than the datagram's first fragment
+                        // other than the datagram's first fragment. One for
+                        // this node's own address is kLocalDelivery.
   kFamilyDisabled,      // the frame's family is not enabled on the router
   kLinkScope,           // IPv6 link-local or multicast destination, or
                         // link-local source: never routed (RFC 4291 2.5.6)
@@ -184,6 +185,31 @@ inline void Settle(const NextHop *hop, std::span<const uint8_t> frame,
   out.hop = hop;
 }
 
+// A frame ParseVerdict settled. Only a later fragment changes its verdict: one
+// for this node is delivered like the first, or the host could not reassemble
+// the packet, and the family and link-scope checks apply. Of a group its
+// first eligible member decides, for the fragment has no ports to hash: do not
+// mix local and forwarding members.
+inline void SettleUnrouted(const Router &router, RouteDomainId domain,
+                           const packet::ParsedFrame &p, FrameRoute &out) noexcept {
+  if (out.verdict != ForwardVerdict::kNonInitialFragment || !Routable(router, p, out)) {
+    return;
+  }
+  const NextHop *hop;
+  if (out.family == L3Family::kIpv4) {
+    utils::be32_t dst;
+    std::memcpy(&dst, p.dst.data(), sizeof(dst));
+    hop = router.Resolve(domain, dst.value());
+  } else {
+    utils::Ipv6Address dst;
+    std::memcpy(dst.bytes, p.dst.data(), sizeof(dst.bytes));
+    hop = router.Resolve(domain, dst);
+  }
+  if (hop != nullptr && hop->kind == NextHopKind::kLocal) {
+    out.verdict = ForwardVerdict::kLocalDelivery;
+  }
+}
+
 }  // namespace forward_internal
 
 // The read half: the checked parse, the family check, the IPv6 link-scope
@@ -199,8 +225,11 @@ inline FrameRoute ResolveFrame(const Router &router, RouteDomainId domain,
   packet::ParsedFrame p;
   const packet::ParseStatus parsed = packet::ParseFrame(frame, p, total_len);
   FrameRoute out;
-  if (!forward_internal::ParseVerdict(parsed, p, out) ||
-      !forward_internal::Routable(router, p, out)) {
+  if (!forward_internal::ParseVerdict(parsed, p, out)) [[unlikely]] {
+    forward_internal::SettleUnrouted(router, domain, p, out);
+    return out;
+  }
+  if (!forward_internal::Routable(router, p, out)) {
     return out;
   }
   const uint32_t hash = forward_internal::FrameHash(p, out.family, fields);
@@ -251,7 +280,7 @@ inline TtlResult WriteForwarded(std::span<uint8_t> frame, L3Family family,
 //
 // The parse and the checks are frame-local and run per frame; only the
 // lookups are shared. A frame the parse, family or link-scope checks settle is
-// settled without a lookup.
+// settled without one, but a later fragment, which is looked up alone.
 //
 // Every frame must be in `domain`: each lookup is one call for one table. A
 // caller whose frames carry different domains groups them, and can fall back
@@ -291,8 +320,11 @@ inline void ResolveFrames(const Router &router, RouteDomainId domain,
     packet::ParsedFrame p;
     const packet::ParseStatus parsed =
         packet::ParseFrame(frames[i], p, total_lens[i]);
-    if (!forward_internal::ParseVerdict(parsed, p, out[i]) ||
-        !forward_internal::Routable(router, p, out[i])) {
+    if (!forward_internal::ParseVerdict(parsed, p, out[i])) [[unlikely]] {
+      forward_internal::SettleUnrouted(router, domain, p, out[i]);
+      continue;
+    }
+    if (!forward_internal::Routable(router, p, out[i])) {
       continue;
     }
     const uint32_t hash = forward_internal::FrameHash(p, out[i].family, fields);

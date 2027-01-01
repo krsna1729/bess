@@ -897,7 +897,7 @@ The full Phase N catalogue (section 29) is in the
 [history log](docs/history/modernization-log.md).
 
 - **N0 virtual interfaces first**: V1 software vif, demux,
-  egress and ARP/ICMP; V2 kernel exception path; V3 `rte_flow` offload
+  egress and ARP/ICMP; V2 kernel exception path (done: `HostPunt`, D-232); V3 `rte_flow` offload
   with software fallback; V4 v2-API objects in transactions. The
   foundation for N1/N2. UPF can run N3/N6/N9 on DPDK/SR-IOV vifs, with
   N4 either on a kernel-owned port (Kubernetes default network) or punted
@@ -922,7 +922,7 @@ The full Phase N catalogue (section 29) is in the
   - per-worker timers;
   - flow affinity;
   - per-object counters at scale;
-  - a kernel exception path;
+  - a kernel exception path (done: D-232);
   - IPv6 tables.
 - Service pipelines: edge router, L4 LB, and UPF with value-add services.
 - UPF stays a plugin and comes last. A core feature needs at least two

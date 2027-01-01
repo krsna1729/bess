@@ -257,12 +257,14 @@ CommandResponse Router::Init(const bess::pb::RouterArg &arg) {
   if (!bess::IsValidGateValue(arg.punt_miss_gate()) ||
       !bess::IsValidGateValue(arg.punt_unresolved_gate()) ||
       !bess::IsValidGateValue(arg.punt_local_gate()) ||
-      !bess::IsValidGateValue(arg.punt_neighbor_gate())) {
-    return CommandFailure(EINVAL, "invalid punt gate %llu/%llu/%llu/%llu",
+      !bess::IsValidGateValue(arg.punt_neighbor_gate()) ||
+      !bess::IsValidGateValue(arg.copy_neighbor_reply_gate())) {
+    return CommandFailure(EINVAL, "invalid punt gate %llu/%llu/%llu/%llu/%llu",
                           static_cast<unsigned long long>(arg.punt_miss_gate()),
                           static_cast<unsigned long long>(arg.punt_unresolved_gate()),
                           static_cast<unsigned long long>(arg.punt_local_gate()),
-                          static_cast<unsigned long long>(arg.punt_neighbor_gate()));
+                          static_cast<unsigned long long>(arg.punt_neighbor_gate()),
+                          static_cast<unsigned long long>(arg.copy_neighbor_reply_gate()));
   }
   punt_miss_gate_ = arg.punt_miss_gate() == 0
                         ? DROP_GATE
@@ -278,6 +280,9 @@ CommandResponse Router::Init(const bess::pb::RouterArg &arg) {
   punt_neighbor_gate_ = arg.punt_neighbor_gate() == 0
                             ? punt_local_gate_
                             : static_cast<gate_idx_t>(arg.punt_neighbor_gate());
+  copy_neighbor_reply_gate_ = arg.copy_neighbor_reply_gate() == 0
+                                  ? DROP_GATE
+                                  : static_cast<gate_idx_t>(arg.copy_neighbor_reply_gate());
   // The flow hash's fields (D-163): the proto default is the whole flow, and an
   // unknown value (an arg from a newer binary) keeps that default too.
   flow_fields_ = arg.flow_hash() == bess::pb::FLOW_HASH_L3 ? route::FlowHashFields::kL3
@@ -1050,6 +1055,8 @@ CommandResponse Router::Init(const bess::pb::RouterArg &arg) {
         WriteObservation(writer, "link_scope_frames", link_scope_frames());
         WriteObservation(writer, "neighbor_requests", neighbor_requests());
         WriteObservation(writer, "neighbor_input_drops", neighbor_input_drops());
+        WriteObservation(writer, "neighbor_copy_failures",
+                         neighbor_copy_failures_.load(std::memory_order_relaxed));
       });
   return CommandSuccess();
 }
@@ -1231,6 +1238,14 @@ void Router::DivertNeighborFrames(Context *ctx, bess::PacketBatch *batch) {
         continue;
       case Kind::kReply: {
         const uint32_t id = ReadInterface(pkt, interface_offset);
+        if (copy_neighbor_reply_gate_ != DROP_GATE) {
+          if (bess::PacketHandle copy = bess::PacketCopyWithMetadata(pkt.handle());
+              copy != nullptr) {
+            EmitPacket(ctx, bess::PacketRef(copy), copy_neighbor_reply_gate_);
+          } else {
+            neighbor_copy_failures_.fetch_add(1, std::memory_order_relaxed);
+          }
+        }
         // Bounded input: an unknown interface or a full ring fails closed
         // rather than routing an ARP/ND control frame as IP.
         NeighborFrame queued{pkt.handle(), id, 0};
