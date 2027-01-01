@@ -42,8 +42,8 @@ struct task_result Task::operator()(Context *ctx) const {
       auto item = igates_to_run_.top();
       igates_to_run_.pop();
 
-      igate = item.first;
-      batch = item.second;
+      igate = item.igate;
+      batch = item.batch;
 
       set_gate_batch(igate, nullptr);
     }
