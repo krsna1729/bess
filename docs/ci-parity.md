@@ -206,12 +206,12 @@ same script (`env/install-deps.sh`). The container is limited to 8 CPUs and
 
 ## Release and Python index publishing
 
-**Current state (2026-12-26):** v1.0.0 and v1.1.0 are published GitHub
+**Current state (2027-01-01):** v1.0.0, v1.1.0 and v1.2.0 are published GitHub
 Releases. Each has its `bess_sdk-<version>-py3-none-any.whl` wheel and
 Sigstore bundle attached. On 2026-12-24, three dispatches for v1.0.0 ran:
 `index: verify` passed, and `testpypi` and `pypi` failed with
 `invalid-publisher` because the Trusted Publishers described in step 3 are not
-yet configured. v1.1.0 has not been dispatched. The procedure below is the
+yet configured. v1.1.0 and v1.2.0 have not been dispatched. The procedure below is the
 release and remaining index setup.
 
 1. Merge the release changes to the default branch. The branch CI run is
