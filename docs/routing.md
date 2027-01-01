@@ -287,8 +287,8 @@ modules:
         - {name: arp, ethertype: 0x0806, packets_per_second: 500}
         - {name: nd, protocol: 58, hop_limit: 255, packets_per_second: 500}
         - {name: bfd, protocol: 17, dst_port: 3784, hop_limit: 255, packets_per_second: 2000}
-        - {name: bgp_in, protocol: 6, dst_port: 179, packets_per_second: 2000}
-        - {name: bgp_out, protocol: 6, src_port: 179, packets_per_second: 2000}
+        - {name: bgp_in, protocol: 6, dst_port: 179, source: 192.0.2.0/24, packets_per_second: 2000}
+        - {name: bgp_out, protocol: 6, src_port: 179, source: 192.0.2.0/24, packets_per_second: 2000}
         - {name: rest, packets_per_second: 1000}
 ```
 
@@ -299,7 +299,9 @@ modules:
   (`route::DerivedRoutes` derives them; `routebridge` does not write them). Without one a default route sends what
   is for the router away.
 - **Give each protocol that must survive a flood its own rule.** A rate is per interface and rule. What no rule
-  names is dropped and counted as `no_rule`.
+  names is dropped and counted as `no_rule`. All senders share a rule's rate, so say who may use it: `hop_limit: 255`
+  for what only a neighbor sends (BFD, ND, and BGP where the peers use RFC 5082), else `source`. A source can be
+  forged: drop packets from outside that claim one on the link, at the edge.
 - **One input gate per link, and per VLAN.** A broadcast or multicast frame goes to every interface whose `input`
   it came in on. An interface's own input takes no other interface's frames. An input no interface names takes
   unicast frames for all: connect the Router's gates to one. `Vif` removes the tag of a frame it has no interface for, so its default gate mixes the VLANs of a

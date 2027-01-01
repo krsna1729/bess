@@ -215,6 +215,34 @@ TEST_F(HostPuntTest, TheFirstRuleThatMatchesDecides) {
   expect("handed_icmp", PacketBuilder().Ether(kMac[1], kPeer).IPv4("192.0.1.2", "192.0.1.1").Icmp().Build());
 }
 
+TEST_F(HostPuntTest, ARuleNamesASourcePrefix) {
+  const auto matches = [&](const std::string &prefix, const Bytes &frame) {
+    Arg arg = Interfaces();
+    AddRule(arg, "peer")->set_source(prefix);
+    AddRule(arg, "rest");
+    HostPunt *m = Create(arg);
+    EXPECT_NE(nullptr, m);
+    EXPECT_EQ(Out{1}, GatesOf(m, frame));
+    return m->Count("handed_peer") == 1;
+  };
+  const Bytes v4 = Udp4(kMac[1], "192.0.1.1");       // from 192.0.1.2
+  const Bytes v6 = Udp6(kMac[1], "2001:db8:1::1");  // from 2001:db8:1::2
+  for (const char *in : {"192.0.1.0/24", "192.0.1.2/32", "192.0.1.77/24", "192.0.0.0/23", "0.0.0.0/0"}) {
+    EXPECT_TRUE(matches(in, v4)) << in;
+    EXPECT_FALSE(matches(in, v6)) << in;
+  }
+  for (const char *in : {"2001:db8:1::/48", "2001:db8:1::2/128", "2001:db8::/47", "::/0"}) {
+    EXPECT_TRUE(matches(in, v6)) << in;
+    EXPECT_FALSE(matches(in, v4)) << in;
+  }
+  for (const char *out : {"192.0.1.3/32", "192.0.2.0/24", "192.0.1.0/31"}) {
+    EXPECT_FALSE(matches(out, v4)) << out;
+  }
+  EXPECT_FALSE(matches("2001:db8:1::3/128", v6));
+  EXPECT_FALSE(matches("2001:db8:2::/48", v6));
+  EXPECT_FALSE(matches("0.0.0.0/0", Arp(kMac[1], 2, "192.0.1.2", "192.0.1.1")));
+}
+
 // A flood of one kind at one interface takes neither another kind's room nor
 // another interface's.
 TEST_F(HostPuntTest, ARateIsPerInterfaceAndRule) {
@@ -347,6 +375,9 @@ TEST_F(HostPuntTest, RefusesWhatItCannotDo) {
   refused("not an IP address", [](Arg &a) { a.mutable_interfaces(0)->add_addresses("2001:db8::1/64"); });
   refused("a name is", [](Arg &a) { a.mutable_rules(0)->set_name("BFD!"); });
   refused("two rules", [](Arg &a) { AddRule(a, "all"); });
+  for (const char *prefix : {"192.0.2.1", "192.0.2.0/", "192.0.2.0/33", "192.0.2.0/2x", "::/129", "x/8", "1/-1"}) {
+    refused("is not an IP prefix", [&](Arg &a) { a.mutable_rules(0)->set_source(prefix); });
+  }
   refused("too large", [](Arg &a) { a.mutable_rules(0)->set_dst_port(65536); });
   refused("packets_per_second", [](Arg &a) { a.mutable_rules(0)->set_packets_per_second(0); });
   refused("has no rate", [](Arg &a) { a.mutable_rules(0)->set_drop(true); });

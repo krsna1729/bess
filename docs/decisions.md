@@ -16133,7 +16133,7 @@ of what is its host's: the UPF plugin had begun to.
   gates and a Vif's default gate. Forwarded traffic never passes it.
 - **Interfaces by address, then rules.** A frame is an interface's by MAC, and
   for the node by any of its addresses; the first rule that matches it gives a rate or a drop. A rule is a
-  conjunction of exact header fields, which a NIC's flow rules can express.
+  conjunction of header fields and a source prefix, which a NIC's flow rules can express.
 - **A rate per interface and rule**, across workers, in shared meters: a lock per frame handed over, none per frame forwarded.
 - **The host's end is an ordinary port.** DPDK's TAP driver makes the Linux
   interface with the MAC it is given. No new driver.

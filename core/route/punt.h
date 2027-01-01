@@ -4,11 +4,15 @@
 #define BESS_ROUTE_PUNT_H_
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 #include <span>
+#include <string>
+#include <system_error>
 #include <vector>
 
 #include "packet_parse.h"
@@ -24,8 +28,8 @@ namespace bess::route {
 // frames the fast path has already refused (a Router's punt gates, a frame no
 // Vif admits), never in front of it.
 //
-// A rule is a conjunction of exact header fields, the form a NIC's flow rules
-// take. What becomes of a frame (a gate, a rate, a counter) is the caller's.
+// A rule is a conjunction of header fields and a source prefix, the form a
+// NIC's flow rules take. What becomes of a frame (a gate, a rate, a counter) is the caller's.
 
 // One interface of the node, as its host sees it.
 struct PuntInterface {
@@ -143,10 +147,61 @@ inline bool IsForInterface(std::span<const uint8_t> frame, const PuntFrame &read
          std::ranges::any_of(node, [&](const PuntInterface &i) { return has6(i, dst); });
 }
 
+// An IPv4 or IPv6 prefix, as the addresses of a ParsedFrame are stored.
+struct PuntPrefix {
+  // "192.0.2.0/24" or "2001:db8::/32"; what lies past the length is ignored.
+  static std::optional<PuntPrefix> Parse(const std::string &text) {
+    PuntPrefix out;
+    const size_t slash = text.find('/');
+    unsigned length = 0;
+    const char *end = text.data() + text.size();
+    if (slash == std::string::npos || slash + 1 == text.size()) {
+      return std::nullopt;
+    }
+    const auto [stop, error] = std::from_chars(text.data() + slash + 1, end, length);
+    if (error != std::errc{} || stop != end) {
+      return std::nullopt;
+    }
+    utils::be32_t v4;
+    if (const auto v6 = utils::ParseIpv6Address(text.substr(0, slash))) {
+      out.l3 = packet::L3Kind::kIpv6;
+      std::memcpy(out.address.data(), v6->bytes, sizeof(v6->bytes));
+    } else if (utils::ParseIpv4Address(text.substr(0, slash), &v4)) {
+      out.l3 = packet::L3Kind::kIpv4;
+      std::memcpy(out.address.data(), &v4, sizeof(v4));
+    } else {
+      return std::nullopt;
+    }
+    if (length > (out.l3 == packet::L3Kind::kIpv6 ? 128u : 32u)) {
+      return std::nullopt;
+    }
+    for (size_t i = 0; i < out.mask.size(); i++) {
+      const unsigned bits = std::min(length, 8u);
+      out.mask[i] = static_cast<uint8_t>(0xff00u >> bits);
+      out.address[i] &= out.mask[i];
+      length -= bits;
+    }
+    return out;
+  }
+
+  bool Holds(packet::L3Kind kind, std::span<const uint8_t, 16> ip) const noexcept {
+    bool same = kind == l3;
+    for (size_t i = 0; i < mask.size(); i++) {
+      same &= (ip[i] & mask[i]) == address[i];
+    }
+    return same;
+  }
+
+  packet::L3Kind l3{};
+  std::array<uint8_t, 16> address{};
+  std::array<uint8_t, 16> mask{};
+};
+
 // The fields a rule names; an absent one (0 for `ethertype`) matches anything.
 struct PuntMatch {
   uint16_t ethertype = 0;
   std::optional<uint8_t> protocol;
+  std::optional<PuntPrefix> source;
   // TCP or UDP. A later fragment has no ports: no rule that names one matches.
   std::optional<uint16_t> src_port;
   std::optional<uint16_t> dst_port;
@@ -159,6 +214,8 @@ inline bool Matches(const PuntMatch &match, const PuntFrame &frame) noexcept {
                      frame.parsed.l4 == packet::L4Kind::kUdp;
   return (match.ethertype == 0 || match.ethertype == frame.ethertype) &&
          (!match.protocol || (frame.ip && *match.protocol == frame.parsed.protocol)) &&
+         (!match.source ||
+          (frame.ip && match.source->Holds(frame.parsed.l3, frame.parsed.src))) &&
          (!match.src_port || (ports && *match.src_port == frame.parsed.src_port)) &&
          (!match.dst_port || (ports && *match.dst_port == frame.parsed.dst_port)) &&
          (!match.hop_limit || (frame.ip && *match.hop_limit == frame.hop_limit)) &&
