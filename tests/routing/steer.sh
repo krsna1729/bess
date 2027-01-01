@@ -17,7 +17,7 @@ ip link set v1 up
 bessd_start
 python3 steer.py graph >"$WORK/graph.json"
 bessd_apply "$WORK/graph.json"
-grep -q 'PMDPort tap: the device steers 7 of 7 rules' "$WORK/bessd.log" || fail "net_tap did not take the rules"
-grep -q 'PMDPort veth: the device steers 0 of 7 rules' "$WORK/bessd.log" || fail "net_af_packet took rules"
+grep -q 'PMDPort tap: the device steers 8 of 8 rules' "$WORK/bessd.log" || fail "net_tap did not take the rules (the kernel needs sch_multiq, cls_flower and act_skbedit)"
+grep -q 'PMDPort veth: the device steers 0 of 8 rules' "$WORK/bessd.log" || fail "net_af_packet took rules"
 python3 steer.py check
 ended BESSD_PID bessd

@@ -328,7 +328,7 @@ port's last receive queue, and its RSS table keeps ordinary traffic off it:
       pci: "0000:17:00.0"
       steer:
         - {ethertype: 0x0806}
-        - {protocol: 58}                 # ND, and other ICMPv6
+        - {protocol: 58}                 # ICMPv6, ND with it
         - {protocol: 17, dst_port: 3784}
         - {protocol: 6, dst_port: 179}
         - {protocol: 6, src_port: 179}
@@ -338,6 +338,9 @@ port's last receive queue, and its RSS table keeps ordinary traffic off it:
   `HostPunt` decides on them as before.
 - A rule picks a queue and nothing else. One the NIC cannot take is a warning in bessd's log, and its frames arrive on
   the other queues. The log also says how many it took. A rule for both IP versions counts as two.
+- Drivers differ, by their source: i40e takes one set of fields per packet type, so one of the two BGP rules; ixgbe
+  takes few of these. mlx5 spreads traffic evenly only if the number of receive queues is not a power of two (3, 5, 9).
+- Not with `symmetric_rss`, which promises that both directions of a connection reach one queue.
 - `rss_reta` replaces the table that keeps ordinary traffic away: leave the last queue out of it. A device without a
   table (`net_tap`) puts ordinary traffic there too.
 - It has run on `net_tap` only, whose rules the kernel carries out. No physical NIC has been tried.
@@ -470,7 +473,7 @@ range is adopted as the controller's; keep the graph's bindings outside it.
   With BFD at 100 ms x 3, a neighbor whose BFD stops, while it still forwards, is left within a second (317 to
   386 ms in five runs), and the move itself loses nothing. A neighbor or link that really fails loses what is sent
   to it until then. A flood at the router takes no session down.
-- `live_routing_steer` sends 832 frames through a device that takes `steer` rules and one that takes none: all arrive,
+- `live_routing_steer` sends 896 frames through a device that takes `steer` rules and one that takes none: all arrive,
   and on the first each frame a rule names is on the last queue.
 - `live_routing_bridge` checks the tables: collisions with the graph's defaults, a graph reapply, a restart.
 - `live_routing_sdk` runs the Go packages' live tests.

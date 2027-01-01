@@ -31,7 +31,7 @@ pb::PMDPortArg Arg(const std::vector<Fields> &rules) {
 }
 
 TEST(SteerTest, AProtocolWithoutAnEthertypeIsARuleForEachIpVersion) {
-  const auto got = CompileSteer(Arg({{.ethertype = 0x0806}, {.protocol = 17, .dst = 3784}, {.ethertype = 0x86dd, .protocol = 58}}));
+  const auto got = CompileSteer(Arg({{.ethertype = 0x0806}, {.protocol = 17, .dst = 3784}, {.protocol = 58}}));
   ASSERT_TRUE(got.has_value()) << got.error();
   const std::vector<SteerMatch> want = {
       {.ethertype = 0x0806},
@@ -50,7 +50,10 @@ TEST(SteerTest, ARuleThatCannotBeMeantIsRefused) {
                                              {.protocol = 58, .dst = 179},
                                              {.ethertype = 0x0806, .protocol = 17},
                                              {.ethertype = 0x10000},
+                                             {.protocol = 0},
+                                             {.protocol = 89},
                                              {.protocol = 256},
+                                             {.ethertype = 0x0800, .protocol = 58},
                                              {.protocol = 6, .src = 65536}}) {
     EXPECT_FALSE(CompileSteer(Arg({f})).has_value())
         << f.ethertype << " " << f.protocol.value_or(0) << " " << f.dst.value_or(0);
@@ -72,10 +75,11 @@ TEST(SteerTest, APatternNamesOnlyTheFieldsGiven) {
   EXPECT_EQ(0, mask->hdr.dst_port);
   EXPECT_EQ(RTE_FLOW_ITEM_TYPE_END, i[3].type);
 
-  const SteerPattern ospf({.ethertype = 0x0800, .ip = true, .protocol = 89});
-  i = ospf.items();
-  ASSERT_EQ(RTE_FLOW_ITEM_TYPE_IPV4, i[1].type);
-  EXPECT_EQ(89, static_cast<const rte_flow_item_ipv4 *>(i[1].spec)->hdr.next_proto_id);
+  const SteerPattern nd({.ethertype = 0x86dd, .ip = true, .protocol = 58});
+  i = nd.items();
+  ASSERT_EQ(RTE_FLOW_ITEM_TYPE_IPV6, i[1].type);
+  EXPECT_EQ(58, static_cast<const rte_flow_item_ipv6 *>(i[1].spec)->hdr.proto);
+  EXPECT_EQ(0xff, static_cast<const rte_flow_item_ipv6 *>(i[1].mask)->hdr.proto);
   EXPECT_EQ(RTE_FLOW_ITEM_TYPE_END, i[2].type);
 }
 

@@ -998,6 +998,14 @@ TEST(PMDPortSteerTest, OrdinaryTrafficStaysOffTheSteeredQueue) {
     OneQueueEachWay(port);
     EXPECT_EQ("steer: needs at least two receive queues", port.Init(arg).error().errmsg());
   }
+  {
+    PMDPort port;  // ConnTrack trusts symmetric_rss with a connection's both directions
+    OneQueueEachWay(port);
+    port.num_queues[PACKET_DIR_INC] = 3;
+    bess::pb::PMDPortArg both = arg;
+    both.set_symmetric_rss(true);
+    EXPECT_EQ(EINVAL, port.Init(both).error().code());
+  }
   PMDPort port;
   OneQueueEachWay(port);
   port.num_queues[PACKET_DIR_INC] = 3;
@@ -1009,6 +1017,8 @@ TEST(PMDPortSteerTest, OrdinaryTrafficStaysOffTheSteeredQueue) {
   for (size_t i = 0; i < reta.size(); i++) {
     EXPECT_EQ(i % 2, reta[i]);
   }
+  EXPECT_NE(0u, port.rss_config().hf);
+  EXPECT_FALSE(port.symmetric_rss());
   port.DeInit();
 }
 

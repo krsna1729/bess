@@ -365,9 +365,17 @@ CommandResponse PMDPort::SettleRss() {
                    << (steer_.empty() ? "" : " ordinary traffic also reaches the steered queue");
     }
   }
-  applied_rss_ = AppliedRssConfig(rss_, symmetric_rss_, mode, HashedQueues(),
+  applied_rss_ = AppliedRssConfig(rss_, symmetric_rss_, mode, num_rxq,
                                   dev_info, default_hf,
                                   static_cast<uint32_t>(algorithm), pinned);
+  if (!steer_.empty() && pinned && rss_.reta.empty()) {
+    applied_rss_.reta = RoundRobinReta(dev_info, HashedQueues());
+    if (dev_info.reta_size < 8 * HashedQueues() && dev_info.reta_size % HashedQueues() != 0) {
+      LOG(WARNING) << "PMDPort " << name() << ": a redirection table of " << dev_info.reta_size
+                   << " entries spreads ordinary traffic unevenly over " << HashedQueues()
+                   << " queues; mlx5 makes a larger one for a number of receive queues that is not a power of two";
+    }
+  }
   if (num_rxq <= 1) {
     return CommandSuccess();
   }
@@ -398,6 +406,10 @@ CommandResponse PMDPort::SettleRss() {
       facts.push_back(static_cast<char>(q & 0xff));
       facts.push_back(static_cast<char>(q >> 8));
     }
+  }
+  for (const bess::drivers::SteerMatch &m : steer_) {
+    facts += bess::utils::Format("/steer%x:%u:%u:%u:%u:%u", m.ethertype, m.protocol, m.src_port,
+                                 m.src_mask, m.dst_port, m.dst_mask);
   }
   rss_signature_ = std::hash<std::string>{}(facts) | 1;  // never 0
   return CommandSuccess();
@@ -732,6 +744,11 @@ CommandResponse PMDPort::Init(const bess::pb::PMDPortArg &arg) {
   steer_ = std::move(*steer);
   if (!steer_.empty() && num_queues[PACKET_DIR_INC] < 2) {
     return CommandFailure(EINVAL, "steer: needs at least two receive queues");
+  }
+  if (!steer_.empty() && arg.symmetric_rss()) {
+    return CommandFailure(EINVAL,
+                          "steer: not with symmetric_rss: a rule may match one direction of a "
+                          "connection, and the other then reaches another queue");
   }
   if (!arg.link_from().empty()) {
     if (std::string_view(dev_info.driver_name ?: "") != "net_tap") {
@@ -1148,7 +1165,11 @@ CommandResponse PMDPort::UpdateConf(const Conf &conf) {
   UpdateConfOps ops;
   ops.stop = [this] {
     RemoveSteer();
-    return rte_eth_dev_stop(dpdk_port_id_);
+    const int stopped = rte_eth_dev_stop(dpdk_port_id_);
+    if (stopped != 0) {
+      InstallSteer();  // it still runs
+    }
+    return stopped;
   };
   ops.start = [this] { return rte_eth_dev_start(dpdk_port_id_); };
   ops.set_mtu = [this](uint32_t mtu) {

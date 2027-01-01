@@ -59,10 +59,10 @@ message PMDPortArg {
   /// them to arrive when the other queues are full. The fields given must all
   /// match. It picks a queue and nothing else: a rule the device cannot take is
   /// logged, and its frames arrive as they would without it. Needs at least two
-  /// receive queues.
+  /// receive queues, and cannot be combined with symmetric_rss.
   message Steer {
     uint32 ethertype = 1;          /// 0 (the default) is any.
-    optional uint32 protocol = 2;  /// The IP protocol or IPv6 next header.
+    optional uint32 protocol = 2;  /// 6, 17 or 58 (ICMPv6, so IPv6 alone).
     optional uint32 src_port = 3;  /// With protocol 6 or 17.
     optional uint32 dst_port = 4;
   }

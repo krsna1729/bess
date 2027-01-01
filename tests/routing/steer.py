@@ -12,7 +12,7 @@ import time
 QUEUES = 4
 MARK = b'steer-test'
 RULES = [{'ethertype': 0x0806}, {'protocol': 17, 'dst_port': 3784}, {'protocol': 6, 'dst_port': 179},
-         {'protocol': 6, 'src_port': 179}]
+         {'protocol': 6, 'src_port': 179}, {'protocol': 58}]
 # BESS's end of each device, and the Linux interface its frames are sent on.
 DEVICES = {'tap': ('net_tap0,iface=nic', 'nic'), 'veth': (f'net_af_packet0,iface=v0,qpairs={QUEUES}', 'v1')}
 
@@ -56,8 +56,8 @@ def frames():
     for flow in range(1, 65):
         high = 20000 + flow
         for steered, proto, src, dst in ((True, 17, high, 3784), (True, 6, high, 179), (True, 6, 179, high),
-                                         (False, 17, high, 2152), (False, 17, 3784, high), (False, 6, high, 443)):
-            for version in (4, 6):
+                                         (True, 58, 0x8700, 0), (False, 17, high, 2152), (False, 17, 3784, high), (False, 6, high, 443)):
+            for version in (4, 6) if proto != 58 else (6,):
                 tag = MARK + struct.pack('!I', len(out))
                 l4 = struct.pack('!HHHH', src, dst, 8 + len(tag), 0) if proto == 17 else \
                     struct.pack('!HHIIBBHHH', src, dst, 1, 0, 0x50, 0x10, 1024, 0, 0)

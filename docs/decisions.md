@@ -16214,7 +16214,11 @@ drops BFD and BGP with everything else before any module sees them.
 **Decision.**
 - **The NIC picks a queue, and nothing else.** The graph treats a frame alike
   from every queue, so a rule that the device refuses costs the separation and
-  no correctness. That is the whole software fallback.
+  no correctness. That is the whole software fallback. The exception is per-worker
+  connection state, which needs both directions on one queue: `steer` is
+  refused with `symmetric_rss`.
+- **TCP, UDP and ICMPv6 only.** ixgbe accepts an IPv4 rule for any other
+  protocol and then matches all those it has no name for.
 - **On the port, not in `HostPunt`.** It is the device's receive configuration,
   beside RSS, and any graph can use it. `HostPunt`'s rules also name
   addresses, hop limits and rates, which the queue does not need and many
@@ -16237,6 +16241,6 @@ protocols on it suffer together; `HostPunt`'s rates still hold.
 
 **Evidence.** `drivers_steer_test`, `PMDPortSteerTest`. Live:
 `live_routing_steer`, through `net_tap`, whose rules the kernel's tc carries
-out: 448 of 448 frames that a rule names are on the last queue, against 108 of
-448 through `net_af_packet`, which takes no rules; all 832 arrive through both.
+out: 512 of 512 frames that a rule names are on the last queue, against 126 of
+512 through `net_af_packet`, which takes no rules; all 896 arrive through both.
 Not tried on a physical NIC.

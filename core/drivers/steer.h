@@ -41,12 +41,17 @@ inline std::expected<std::vector<SteerMatch>, std::string> CompileSteer(const pb
   std::vector<SteerMatch> out;
   for (const pb::PMDPortArg::Steer &rule : arg.steer()) {
     const bool ports = rule.has_src_port() || rule.has_dst_port();
-    if (rule.ethertype() > 0xffff || rule.protocol() > 0xff || rule.src_port() > 0xffff ||
-        rule.dst_port() > 0xffff) {
+    if (rule.ethertype() > 0xffff || rule.src_port() > 0xffff || rule.dst_port() > 0xffff) {
       return std::unexpected("steer: a field is out of range");
     }
     if (rule.ethertype() == 0 && !rule.has_protocol()) {
       return std::unexpected("steer: a rule needs an ethertype or a protocol");
+    }
+    // Not any protocol: ixgbe takes an IPv4 rule for another one and matches
+    // every protocol it has no name for, and net_tap matches all IP for 0.
+    if (rule.has_protocol() && rule.protocol() != IPPROTO_TCP && rule.protocol() != IPPROTO_UDP &&
+        rule.protocol() != IPPROTO_ICMPV6) {
+      return std::unexpected("steer: the protocol must be 6, 17 or 58");
     }
     if (ports && rule.protocol() != IPPROTO_TCP && rule.protocol() != IPPROTO_UDP) {
       return std::unexpected("steer: a port needs protocol 6 or 17");
@@ -64,6 +69,12 @@ inline std::expected<std::vector<SteerMatch>, std::string> CompileSteer(const pb
     }
     if (m.ethertype != 0 && m.ethertype != RTE_ETHER_TYPE_IPV4 && m.ethertype != RTE_ETHER_TYPE_IPV6) {
       return std::unexpected("steer: a protocol needs an IP ethertype, or none");
+    }
+    if (m.protocol == IPPROTO_ICMPV6) {
+      if (m.ethertype == RTE_ETHER_TYPE_IPV4) {
+        return std::unexpected("steer: protocol 58 is IPv6's");
+      }
+      m.ethertype = RTE_ETHER_TYPE_IPV6;
     }
     for (const uint16_t version : {RTE_ETHER_TYPE_IPV4, RTE_ETHER_TYPE_IPV6}) {
       if (m.ethertype == 0 || m.ethertype == version) {
@@ -89,14 +100,11 @@ class SteerPattern {
       return;
     }
     items_[n++] = {.type = RTE_FLOW_ITEM_TYPE_ETH, .spec = nullptr, .last = nullptr, .mask = nullptr};
-    // The transport's own item says the protocol; without one the IP item does.
+    // The transport's own item says the protocol; for ICMPv6 the IP item does.
     const bool tcp = m.protocol == IPPROTO_TCP, udp = m.protocol == IPPROTO_UDP;
     const bool named = tcp || udp;
     if (m.ethertype == RTE_ETHER_TYPE_IPV4) {
-      ip4_.hdr.next_proto_id = m.protocol;
-      ip4_mask_.hdr.next_proto_id = 0xff;
-      items_[n++] = {.type = RTE_FLOW_ITEM_TYPE_IPV4, .spec = named ? nullptr : &ip4_, .last = nullptr,
-                     .mask = named ? nullptr : &ip4_mask_};
+      items_[n++] = {.type = RTE_FLOW_ITEM_TYPE_IPV4, .spec = nullptr, .last = nullptr, .mask = nullptr};
     } else {
       ip6_.hdr.proto = m.protocol;
       ip6_mask_.hdr.proto = 0xff;
@@ -128,7 +136,6 @@ class SteerPattern {
 
  private:
   rte_flow_item_eth eth_{}, eth_mask_{};
-  rte_flow_item_ipv4 ip4_{}, ip4_mask_{};
   rte_flow_item_ipv6 ip6_{}, ip6_mask_{};
   rte_flow_item_udp udp_{}, udp_mask_{};
   rte_flow_item_tcp tcp_{}, tcp_mask_{};
