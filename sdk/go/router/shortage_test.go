@@ -336,13 +336,16 @@ func TestAFullTableTakesWhatFits(t *testing.T) {
 }
 
 // wants fails unless every neighbor and set is wanted by exactly the routes
-// that are not set aside, and a neighbor bound only if wanted or in use.
+// that are not set aside, each of those is written or held, and a neighbor bound only if wanted or in use.
 func (c *Controller) wants(t *testing.T, what string) {
 	t.Helper()
 	hops, sets := map[Neighbor]int{}, map[*set]int{}
 	for k, d := range c.desired {
 		if c.collided[k] || c.starved[k] || c.over[k.table()][k] {
 			continue
+		}
+		if _, waits := c.held[k]; c.applied[k] != c.ref(d) && !waits {
+			t.Fatalf("%s: %s is not as desired, and that is not reported", what, k.prefix)
 		}
 		if d.s == nil {
 			hops[d.n]++
@@ -465,6 +468,51 @@ func TestAMovingRouteKeepsItsPlace(t *testing.T) {
 	}
 }
 
+// It comes back too when an answer on the way is lost, and the route that made
+// room for it is reported.
+func TestAMovingRouteKeepsItsPlaceWithoutAnAnswer(t *testing.T) {
+	const x, y, z = "10.0.0.0/24", "10.1.0.0/24", "10.2.0.0/24"
+	for _, fails := range []int{0, 100} {
+		for spare := range 14 {
+			what := fmt.Sprintf("answer %d lost, %d questions", spare, fails)
+			f, c := newFake(t, 64, 16, 2, 0)
+			ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 2, Domains: []uint32{1}})
+			replace(t, ctl, v4(1, x, gw(1)), v4(1, y, gw(2)))
+			f.spare, f.lose, f.fails = spare, 1, fails
+			_, err := ctl.Update(t.Context(), Change{Route: v4(1, x, gw(3))}, Change{Route: v4(1, y, gw(4))}, Change{Route: v4(1, z, gw(4))})
+			f.spare, f.lose, f.fails = 0, 0, 0
+			if uncertain := (*UncertainError)(nil); errors.As(err, &uncertain) {
+				_, err = ctl.Settle(t.Context())
+			}
+			if short := (*ShortageError)(nil); !errors.As(err, &short) {
+				t.Fatalf("%s: %v", what, err)
+			}
+			ctl.wants(t, what)
+			if f.via(x) != gw(3).Address || f.via(y) != gw(4).Address {
+				t.Fatalf("%s: %v", what, f.routes)
+			}
+		}
+	}
+}
+
+// A route that comes back and finds its tbl8 group taken costs the shorter new
+// ones at most one rewrite: their rules are no use to it.
+func TestAMovingRouteWithoutAGroupLeavesTheOthers(t *testing.T) {
+	f, c := newFake(t, 64, 16, 1000, 0)
+	ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 2, Domains: []uint32{1}})
+	replace(t, ctl, v4(1, "10.0.0.0/25", gw(1)), v4(1, "10.1.0.0/24", gw(2)))
+	f.tbl8 = -1 // another writer has them all
+	changes := []Change{{Route: v4(1, "10.0.0.0/25", gw(3))}, {Route: v4(1, "10.1.0.0/24", gw(4))}}
+	for i := range 50 {
+		changes = append(changes, Change{Route: v4(1, fmt.Sprintf("11.%d.0.0/16", i), gw(4))})
+	}
+	res, err := ctl.Update(t.Context(), changes...)
+	if starving(t, res, err); res.Starved != 1 || len(f.routes) != 51 || res.Erased > 2 || f.refused > maxRefusals {
+		t.Fatalf("%+v, %d routes, %d refused", res, len(f.routes), f.refused)
+	}
+	ctl.wants(t, "with no group")
+}
+
 // Random changes beside a small table, resolver and id range, with lost
 // answers: the wants stay right, an installed route stays, no rule stays free
 // while a route waits for one, and the refusals of a call are bounded.
@@ -536,7 +584,7 @@ func TestRandomChangesBesideAFullTable(t *testing.T) {
 			}
 			for k := range before {
 				_, on := f.routes[k]
-				if _, waits := ctl.held[k]; !on && !gone[k] && !waits {
+				if !on && !gone[k] {
 					t.Fatalf("%s: lost %s; %+v", what, k.prefix, ctl.Status())
 				}
 			}
