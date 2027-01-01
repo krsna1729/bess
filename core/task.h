@@ -46,8 +46,8 @@ class Task {
     bess::PacketBatch *batch;
     uint64_t sequence;
   };
-  // The lowest priority first, then the one queued first: a gate's batches
-  // run in order.
+  // The lowest priority first, then the one queued first. (A batch that
+  // takes the next_gate_ shortcut runs before both.)
   struct RunsLater {
     bool operator()(const QueuedBatch &left, const QueuedBatch &right) const {
       const auto l = left.igate->priority();
