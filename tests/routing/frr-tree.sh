@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# FRR for frr.sh, from its published image, without a container or root:
+# FRR for frr.sh and host_frr.sh, from its published image, without a container or root:
 #
 #   frr-tree.sh fetch                       unpack the pinned image; print where
 #   frr-tree.sh have                        succeed when it is there

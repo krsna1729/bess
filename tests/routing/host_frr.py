@@ -37,6 +37,12 @@ def within(seconds, test, what):
     return got
 
 
+def bgp_up(work):
+    """The router's BGP neighbors that are up and have announced a prefix."""
+    return sorted(a for family in show(work, 'r', 'bgp summary').values() for a, p in family.get('peers', {}).items()
+                  if p['state'] == 'Established' and p['pfxRcd'] > 0)
+
+
 def by_way_of(h):
     """Whether the prefix both hosts announce goes to `h` in both families; the
     IPv6 gateway is its link-local address."""
@@ -49,6 +55,8 @@ def main(hosts, work):
     pids = hosts.split(',')
     peers = sorted(a for h in 'bc' for a in host.PEER[h])
     within(30, lambda: bfd_up(work) == peers, lambda: f'BFD with {peers}, only {bfd_up(work)}')
+    # The other host's path too, or there is nowhere to move to.
+    within(30, lambda: bgp_up(work) == peers, lambda: f'BGP with {peers}, only {bgp_up(work)}')
     within(30, lambda: by_way_of('b'), kernel_routes)
     print(f'ok: BGP and BFD are up with {", ".join(peers)}', flush=True)
 
@@ -66,7 +74,7 @@ def main(hosts, work):
     bfdd = pathlib.Path(work, 'b', 'run', 'bfdd.pid').read_text().strip('\0\n ')
     stopped, resumed = 0.5, 3.0
     seen, begun = veth.stream(hosts, FLOWS, [(stopped, [['kill', '-STOP', bfdd]]), (resumed, [['kill', '-CONT', bfdd]])],
-                              4, fast=1, until=lambda: by_way_of('b') and bfd_up(work) == peers)
+                              4, fast=1, until=lambda: by_way_of('b') and bfd_up(work) == bgp_up(work) == peers)
     veth.judge([(v, d, 'bcb') for v, d in FLOWS], seen, begun)
     for (_, dst), flow in zip(FLOWS, seen):
         left = next(t for t, got in flow if got and got[0][0] == 'c') - begun[0]
