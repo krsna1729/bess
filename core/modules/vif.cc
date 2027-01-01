@@ -569,8 +569,9 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       EmitPacket(ctx, pkt, iface->gate);
     } else {
       // No interface's: it leaves as it came. Without its tag, a frame of one
-      // VLAN would pass for another's. The strip left the room it needs.
-      if (tagged) {
+      // VLAN would pass for another's. The strip left the room it needs. VLAN 0
+      // is no VLAN, only a priority: untagged, as an interface's is.
+      if (vlan != 0) {
         bess::arch::InsertVlanTag(pkt.prepend(sizeof(tag)), tag);
       }
       EmitPacket(ctx, pkt, default_gate_);

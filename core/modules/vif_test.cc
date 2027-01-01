@@ -472,6 +472,10 @@ TEST(VifResourceTest, AFrameOfNoInterfaceKeepsItsTag) {
   auto out = h.Run(vif, 0, others, {0, 1});
   EXPECT_TRUE(out[1].empty());
   EXPECT_EQ(others, out[0]);
+
+  // VLAN 0 is a priority on an untagged frame.
+  out = h.Run(vif, 0, {frame("ff:ff:ff:ff:ff:ff", {0x6000})}, {0, 1});
+  EXPECT_EQ((std::vector<Bytes>{frame("ff:ff:ff:ff:ff:ff", {})}), out[0]);
 }
 
 // Zero addresses read back omitted, as a client leaves them out; an upper-case

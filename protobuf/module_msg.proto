@@ -1917,7 +1917,8 @@ message HostPuntArg {
  * strips the VLAN tag on ingress, assigns logical vif_id and route_domain
  * metadata, responds to local ARP requests for the VIF's IP address, and
  * steers traffic to designated output gates. A frame of no interface leaves on
- * the default gate as it came, with its tag.
+ * the default gate as it came, with its tag unless that names VLAN 0 (a
+ * priority, no VLAN).
  *
  * A frame shorter than an Ethernet header, or a tagged one whose first segment
  * ends before the tag and the EtherType after it (18 bytes), leaves on the default
