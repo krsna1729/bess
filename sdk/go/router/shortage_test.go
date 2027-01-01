@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -243,5 +244,91 @@ func TestChangesWithoutASpareGroupAreBounded(t *testing.T) {
 		}
 		t.Logf("%d sets: examined %d units in %d transactions", n, ctl.examined, res.Transactions)
 		f.clean(t, sets(170)...)
+	}
+}
+
+// A full route table delays nothing: the new route is set aside after one
+// refusal, what is beside it costs its own change and no read, and the call
+// that withdraws a route writes the new one.
+func TestAFullTableCostsNothingBeside(t *testing.T) {
+	const x, y, p = "10.0.0.0/16", "10.1.0.0/16", "10.2.0.0/16"
+	f, c := newFake(t, 64, 16, 3, 2)
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 40, Domains: []uint32{1}})
+	replace(t, ctl, v4(1, x, gw(1)), v4(1, p, gw(4)), v4(1, "10.3.0.0/16", gw(5)))
+	// In one call with a change, an IPv6 route, and a gateway of its own.
+	six := Route{Domain: 1, Prefix: netip.MustParsePrefix("2001:db8:1::/48"), Via: Neighbor{1, netip.MustParseAddr("2001:db8::9")}}
+	res, err := ctl.Update(t.Context(), Change{Route: v4(1, y, gw(3))}, Change{Route: v4(1, p, gw(5))}, Change{Route: six})
+	starving(t, res, err)
+	if s := ctl.Status(); res.Upserted != 2 || f.refused != 1 || s.Starved != 1 || s.Shortage != "the IPv4 route table of domain 1 is full" {
+		t.Fatalf("%+v, %d refused, %+v", res, f.refused, s)
+	}
+	for _, n := range f.bound {
+		if n == gw(3) {
+			t.Fatal("the gateway of a route that is not written stays bound")
+		}
+	}
+	reads, planned := f.reads, ctl.planned
+	for i := range 20 {
+		res, err = ctl.Update(t.Context(), Change{Route: v4(1, p, gw(4+i%2))})
+		if starving(t, res, err); res.Upserted != 1 {
+			t.Fatalf("%d: %+v", i, res)
+		}
+	}
+	if f.reads != reads || ctl.planned-planned != 20 || f.refused != 1 {
+		t.Fatalf("20 changes read the router %d times, planned %d keys, %d refused", f.reads-reads, ctl.planned-planned, f.refused)
+	}
+	res, err = ctl.Update(t.Context(), Change{Route: v4(1, x, gw(1)), Withdraw: true})
+	if err != nil || res.Starved != 0 || f.refused != 1 || f.reads != reads || !maps.Equal(f.shares(y), map[Neighbor]int{gw(3): 1}) {
+		t.Fatalf("%+v %v, %d refused, %s goes to %v", res, err, f.refused, y, f.shares(y))
+	}
+	// One that waits and is withdrawn, or changes, leaves nothing behind.
+	res, err = ctl.Update(t.Context(), Change{Route: v4(1, x, gw(1))})
+	starving(t, res, err)
+	if res, err = ctl.Update(t.Context(), Change{Route: v4(1, x, gw(1)), Withdraw: true}); err != nil || res.Transactions != 0 || ctl.Status().Shortage != "" {
+		t.Fatalf("%+v %v %+v", res, err, ctl.Status())
+	}
+}
+
+// Many routes beyond a table cost a bounded number of refusals, and each
+// withdrawal plans one of them, not all.
+func TestManyRoutesBeyondAFullTable(t *testing.T) {
+	f, c := newFake(t, 64, 16, 300, 0)
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 40, Domains: []uint32{1}})
+	var routes []Route
+	for i := range 2000 {
+		routes = append(routes, v4(1, fmt.Sprintf("10.%d.%d.0/24", i/250, i%250), gw(1+i%8)))
+	}
+	res, err := ctl.Replace(t.Context(), routes)
+	starving(t, res, err)
+	if res.Upserted != 300 || res.Starved != 1700 || f.refused > maxRefusals {
+		t.Fatalf("%+v, %d refused", res, f.refused)
+	}
+	for i := range 50 {
+		refused, planned := f.refused, ctl.planned
+		res, err = ctl.Update(t.Context(), Change{Route: routes[i], Withdraw: true})
+		starving(t, res, err)
+		if len(f.routes) != 300 || res.Starved != 1699-i || f.refused != refused || ctl.planned-planned > 2 {
+			t.Fatalf("%d: %d routes, %+v, %d refused, %d planned", i, len(f.routes), res, f.refused-refused, ctl.planned-planned)
+		}
+	}
+	// Room that another writer makes is found by a reread.
+	f.mu.Lock()
+	f.v4 = 2000
+	f.mu.Unlock()
+	if res, err = ctl.Resync(t.Context()); err != nil || res.Starved != 0 || len(f.routes) != 1950 {
+		t.Fatalf("%+v %v, %d routes", res, err, len(f.routes))
+	}
+}
+
+// A longer prefix without a tbl8 group leaves the others their room.
+func TestAFullTableTakesWhatFits(t *testing.T) {
+	f, c := newFake(t, 64, 16, 100, 0)
+	f.tbl8 = 1
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 40, Domains: []uint32{1}})
+	res, err := ctl.Replace(t.Context(), []Route{v4(1, "10.0.0.0/25", gw(1)), v4(1, "10.0.0.128/25", gw(2)),
+		v4(1, "10.0.1.0/25", gw(3)), v4(1, "10.0.2.0/24", gw(2)), v4(1, "10.0.3.0/24", gw(4))})
+	starving(t, res, err)
+	if res.Upserted != 4 || res.Starved != 1 || f.shares("10.0.1.0/25") != nil && len(f.shares("10.0.1.0/25")) != 0 {
+		t.Fatalf("%+v, %v", res, f.shares("10.0.1.0/25"))
 	}
 }

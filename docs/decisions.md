@@ -16100,6 +16100,14 @@ together. One group per route: a table of routes over two paths would need as
 many groups as routes. Writing `next_hop_state` for a neighbor that stops
 answering: health is a producer's (D-184), and Linux does not do it by default.
 
+**Amended (2027-01-01): a full route table is a shortage too.** The daemon refused
+the transaction, and the bridge took that for a failure: one route too many held
+back every other change for up to 10 s. The controller now leaves out the new
+route that the refusal names (`Controller.commit`), at most `maxRefusals` (8) times
+for each table and call, and sets it aside. Withdrawing a route plans one that waits,
+not all: in a full table every withdrawal makes room. Counting the table's
+room before the write was rejected: tbl8 groups depend on every prefix in it.
+
 **Consequences.** `router.Route` is no longer comparable with `==`. A set that
 changes with no spare group id is withdrawn while its group is replaced, and its
 packets follow the covering route; other routes are not affected. Routes with one

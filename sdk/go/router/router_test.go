@@ -370,11 +370,12 @@ func TestRefusedCallsKeepNoHistory(t *testing.T) {
 	ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 256, Domains: []uint32{1}})
 	for i := range 100 {
 		nb := Neighbor{1, netip.AddrFrom4([4]byte{192, 0, 2, byte(2 + i)})}
-		if _, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", nb), v4(1, "203.0.113.0/24", nb)}); err == nil {
-			t.Fatal("two routes fit a one-route table")
+		res, err := ctl.Replace(t.Context(), []Route{v4(1, "198.51.100.0/24", nb), v4(1, "203.0.113.0/24", nb)})
+		if starving(t, res, err); res.Starved != 1 {
+			t.Fatalf("%+v: two routes fit a one-route table", res)
 		}
 	}
-	if len(ctl.hops) != 1 || len(ctl.dirty) != 2 || len(ctl.reserved) != 0 {
+	if len(ctl.hops) != 1 || len(ctl.dirty) != 0 || len(ctl.reserved) != 0 || len(ctl.over) != 1 {
 		t.Fatalf("%d hops, %d dirty keys, %d reserved ids", len(ctl.hops), len(ctl.dirty), len(ctl.reserved))
 	}
 }
