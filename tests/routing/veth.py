@@ -285,14 +285,20 @@ def wait(pids, seconds):
     hosts = Hosts(pids)
     probes = [(ip4 if v == 4 else ip6, d, h) for v in (4, 6) for d, h in DST[v].items()]
     deadline = time.monotonic() + float(seconds)
-    missing = None
+    missing, unrouted = None, False
     while time.monotonic() < deadline:
         for i, (make, dst, _) in enumerate(probes):
             hosts.send(make(i, dst))
         got = {(i, h) for i, h, f in hosts.receive(0.2) if not icmp_error(f)}
         missing = [d for i, (_, d, h) in enumerate(probes) if (i, h) not in got]
         if not missing:
+            # Linux answers a host's packets without a route 5 times, then once a
+            # second, whatever icmp_ratelimit says. The probes may have used that
+            # up, and the matrix needs one.
+            if unrouted:
+                time.sleep(1.1)
             return
+        unrouted = True
     sys.exit(f'veth: not forwarded within {seconds} s: {missing}')
 
 
