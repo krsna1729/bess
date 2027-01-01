@@ -281,7 +281,7 @@ inline ParseStatus ParseFrameGeneral(std::span<const uint8_t> frame, ParsedFrame
     return ParseStatus::kNotIp;
   }
   const ParseStatus s = ParseIp(frame.data() + off, frame.size() - off, total_len - off, off, out);
-  if (s == ParseStatus::kOk && ((type == 0x0800) != (out.l3 == L3Kind::kIpv4))) {
+  if (s != ParseStatus::kMalformed && ((type == 0x0800) != (out.l3 == L3Kind::kIpv4))) {
     return ParseStatus::kMalformed;  // EtherType and IP version disagree
   }
   return s;

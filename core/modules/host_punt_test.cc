@@ -105,16 +105,18 @@ TEST_F(HostPuntTest, AFrameForAnInterfaceLeavesOnItsGate) {
   ASSERT_NE(nullptr, m);
   EXPECT_EQ(Out{1}, GatesOf(m, Udp4(kMac[1], "192.0.1.1")));
   EXPECT_EQ(Out{2}, GatesOf(m, Udp6(kMac[2], "2001:db8:2::1")));
-  EXPECT_EQ(Out{3}, GatesOf(m, Udp4(kMac[3], "192.0.3.1"))) << "on any input";
+  EXPECT_EQ(Out{3}, GatesOf(m, Udp4(kMac[3], "192.0.3.1"), 1));
+  EXPECT_EQ(Out{3}, GatesOf(m, Udp4(kMac[3], "192.0.3.1"), 7)) << "an input of no interface";
   EXPECT_EQ(Out{1}, GatesOf(m, Udp6(kMac[1], "fe80::1"))) << "link-local";
   EXPECT_EQ(Out{1}, GatesOf(m, Udp4(kMac[1], "192.0.2.1"))) << "another address of the node";
   EXPECT_EQ(Out{1}, GatesOf(m, Udp6(kMac[1], "2001:db8:3::1"))) << "another address of the node";
-  EXPECT_EQ(6u, m->Count("handed_all"));
+  EXPECT_EQ(7u, m->Count("handed_all"));
 
+  EXPECT_EQ(Out{}, GatesOf(m, Udp4(kMac[3], "192.0.3.1"), 0)) << "from another link";
   EXPECT_EQ(Out{}, GatesOf(m, Udp4(kMac[1], "10.0.0.1"))) << "a packet to forward";
   EXPECT_EQ(Out{}, GatesOf(m, Udp4(kPeer, "192.0.1.1"))) << "another station's";
   EXPECT_EQ(Out{}, GatesOf(m, Udp6(kMac[1], "ff02::5"))) << "multicast to one station";
-  EXPECT_EQ(3u, m->Count("not_for_us"));
+  EXPECT_EQ(4u, m->Count("not_for_us"));
 }
 
 TEST_F(HostPuntTest, AGroupFrameGoesToEachInterfaceOfItsLinkOnce) {
@@ -245,7 +247,7 @@ TEST_F(HostPuntTest, AGroupFrameReachesTheInterfacesStillUnderTheirRate) {
   }
 }
 
-// Workers share a rate: two at once get no more than one would.
+// One worker's packets use up the rate another has. (They run in turn here.)
 TEST_F(HostPuntTest, WorkersShareARate) {
   Arg arg = Interfaces();
   AddRule(arg, "all", 1, 40);
@@ -307,6 +309,17 @@ TEST_F(HostPuntTest, TaggedAndMalformedFramesAreDropped) {
   disguised[12] = 0x86;
   disguised[13] = 0xdd;
   EXPECT_EQ(Out{1}, GatesOf(m, disguised));
+}
+
+TEST_F(HostPuntTest, RulesThatOnlyDropNeedNoRate) {
+  Arg arg = Interfaces();
+  auto *none = arg.add_rules();
+  none->set_name("none");
+  none->set_drop(true);
+  HostPunt *m = Create(arg);
+  ASSERT_NE(nullptr, m);
+  EXPECT_EQ(Out{}, GatesOf(m, Udp4(kMac[1], "192.0.1.1")));
+  EXPECT_EQ(1u, m->Count("dropped_none"));
 }
 
 TEST_F(HostPuntTest, TakesWhatTheHostTakes) {

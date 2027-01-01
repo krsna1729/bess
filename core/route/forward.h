@@ -185,9 +185,11 @@ inline void Settle(const NextHop *hop, std::span<const uint8_t> frame,
   out.hop = hop;
 }
 
-// A frame ParseVerdict settled: a later fragment for this node is delivered
-// like its first one, or the host could never reassemble the packet. Every
-// other one keeps its verdict. A group route is never local, so no hash.
+// A frame ParseVerdict settled. Only a later fragment changes its verdict: one
+// for this node is delivered like the first, or the host could not reassemble
+// the packet, and the family and link-scope checks apply. Of a group its
+// first eligible member decides, for the fragment has no ports to hash: do not
+// mix local and forwarding members.
 inline void SettleUnrouted(const Router &router, RouteDomainId domain,
                            const packet::ParsedFrame &p, FrameRoute &out) noexcept {
   if (out.verdict != ForwardVerdict::kNonInitialFragment || !Routable(router, p, out)) {
@@ -278,7 +280,7 @@ inline TtlResult WriteForwarded(std::span<uint8_t> frame, L3Family family,
 //
 // The parse and the checks are frame-local and run per frame; only the
 // lookups are shared. A frame the parse, family or link-scope checks settle is
-// settled without a lookup.
+// settled without one, but a later fragment, which is looked up alone.
 //
 // Every frame must be in `domain`: each lookup is one call for one table. A
 // caller whose frames carry different domains groups them, and can fall back

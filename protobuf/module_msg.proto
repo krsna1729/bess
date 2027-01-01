@@ -1891,7 +1891,7 @@ message HostPuntArg {
   message Interface {
     string mac_addr = 1; /// Its MAC address; no two interfaces share one.
     repeated string addresses = 2; /// Its IPv4 and IPv6 addresses, without a prefix length. The link-local address need not be named.
-    uint64 input = 3; /// The input gate its link's broadcast and multicast frames arrive on. A frame to its MAC may arrive on any.
+    uint64 input = 3; /// The input gate its link's frames arrive on. It takes frames for the interfaces that name it only; an input none names takes unicast frames for all, and is where a Router's punt gates go.
     uint64 gate = 4; /// The output gate to its host interface.
   }
   /// The fields given must all match; one left out matches anything.

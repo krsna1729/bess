@@ -57,8 +57,8 @@
 //     its member by the frame's flow hash, so a flow keeps one member in both
 //     paths. A frame whose headers do not parse, a non-initial fragment (its
 //     L4 header is in an earlier fragment, so it cannot be hashed
-//     consistently), and a frame that is neither IPv4 nor IPv6 are dropped and
-//     counted. The `next_hop_id` attribute is ignored in this mode, even if
+//     consistently) not for this node, and a frame that is neither IPv4 nor
+//     IPv6 are dropped and counted. The `next_hop_id` attribute is ignored in this mode, even if
 //     some module writes it.
 //
 // Address families (D-183). In destination mode, RouterArg enables IPv4 and
@@ -174,7 +174,7 @@ class Router final : public Module {
 
   // What destination routing dropped, by reason (relaxed, as above): a frame
   // that is neither IPv4 nor IPv6, one whose headers do not parse, one that
-  // is not the first fragment of its datagram, one the FIB has no route for,
+  // is not the first fragment of its datagram (nor this node's), one the FIB has no route for,
   // one whose hop's neighbor is not resolved, one whose TTL or hop limit ran
   // out, one whose hop forwards nowhere (a blackhole route, D-160), and one
   // the route says is this node's own address (local delivery, D-178).

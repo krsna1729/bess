@@ -151,6 +151,7 @@ CommandResponse HostPunt::Init(const bess::pb::HostPuntArg &arg) {
     }
   }
   std::vector<meter::MeterProfile> profiles;
+  profiles.reserve(static_cast<size_t>(arg.rules_size()));
   std::vector<std::string> names{"not_for_us", "no_rule", "copy_failed"};
   for (const auto &rule : arg.rules()) {
     if (CommandResponse err = AddRule(rule, profiles); err.error().code() != 0) {
@@ -207,6 +208,8 @@ void HostPunt::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   const uint64_t now = meter::MeterNow();
   const gate_idx_t input = ctx->current_igate;
   gate_idx_t gates[bess::PacketBatch::kMaxBurst];
+  // An interface's own input takes no other's frames: they came by another link.
+  const bool link = std::ranges::any_of(gates_, [&](const Gates &g) { return g.input == input; });
   auto count = counters_->Updating(ctx->wid);
   for (int i = 0; i < batch->cnt(); i++) {
     bess::PacketRef pkt = batch->packet(i);
@@ -222,7 +225,7 @@ void HostPunt::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     const bool group = (head[0] & 1u) != 0;
     bool any = false;
     for (size_t k = 0; k < interfaces_.size(); k++) {
-      if ((group && gates_[k].input != input) ||
+      if (((group || link) && gates_[k].input != input) ||
           !route::IsForInterface(head, *frame, interfaces_, k, requests_)) {
         continue;
       }

@@ -234,7 +234,7 @@ change what it decides from because a graph's wiring changed underneath it. In d
 
 The module owns: the mode, the gate map (`modules/router_gate_map.h` — a hop's egress interface to an output
 gate), the counters (one per outcome of the chain: not IP, family disabled, link-scoped IPv6, malformed,
-non-initial fragment, no route, unresolved neighbor, TTL expired, a hop that forwards nowhere (D-160), a local
+non-initial fragment that is not for this node, no route, unresolved neighbor, TTL expired, a hop that forwards nowhere (D-160), a local
 address (D-178), header-write failure), and the copy a shared payload needs before its header is written.
 
 The application owns everything that is policy: which domain a packet is in (an interface, a VIF, a port), where
@@ -301,7 +301,8 @@ modules:
 - **Give each protocol that must survive a flood its own rule.** A rate is per interface and rule. What no rule
   names is dropped and counted as `no_rule`.
 - **One input gate per link, and per VLAN.** A broadcast or multicast frame goes to every interface whose `input`
-  it came in on. `Vif` removes the tag of a frame it has no interface for, so its default gate mixes the VLANs of a
+  it came in on. An interface's own input takes no other interface's frames. An input no interface names takes
+  them all: connect the Router's gates to one. `Vif` removes the tag of a frame it has no interface for, so its default gate mixes the VLANs of a
   tagged link: split them first (`VLANSplit`), with a `Vif` and an input gate for each.
 - **A packet to an interface's MAC may be for any address listed**, as Linux takes it: list a loopback address on
   one interface and peers reach it over all of them.

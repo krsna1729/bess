@@ -65,9 +65,6 @@ inline std::optional<PuntFrame> ReadPuntFrame(std::span<const uint8_t> frame,
     return out;
   }
   const bool ipv6 = out.parsed.l3 == packet::L3Kind::kIpv6;
-  if (out.ethertype != (ipv6 ? utils::Ethernet::kIpv6 : utils::Ethernet::kIpv4)) {
-    return std::nullopt;  // a rule on the EtherType would miss it
-  }
   out.ip = true;
   out.fragment = status == packet::ParseStatus::kFragment || out.parsed.first_fragment;
   out.hop_limit = frame[kEth + (ipv6 ? 7 : 8)];
