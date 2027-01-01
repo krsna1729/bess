@@ -22,6 +22,7 @@
 
 #include "packet_checksum.h"
 #include "module.h"
+#include "drivers/steer.h"
 #include "port.h"
 
 typedef uint16_t dpdk_port_t;
@@ -236,6 +237,13 @@ class PMDPort final : public Port {
   // symmetric one, and records rss_signature_.
   CommandResponse SettleRss();
 
+  // After that: gives the device the steer_ rules. Those it refuses are logged.
+  void InstallSteer();
+  // Takes them back, before the device stops: a stop may free them.
+  void RemoveSteer();
+  // The receive queues ordinary traffic is spread over.
+  int HashedQueues() const { return num_queues[PACKET_DIR_INC] - (steer_.empty() ? 0 : 1); }
+
   CommandResponse ConfigureDevice(dpdk_port_t port_id,
                                   const rte_eth_dev_info &dev_info,
                                   bool enable_rx_scatter);
@@ -261,6 +269,8 @@ class PMDPort final : public Port {
   bool rx_scatter_enabled_;
   bool conf_state_degraded_;
   bool loopback_;
+  std::vector<bess::drivers::SteerMatch> steer_;  // PMDPortArg.steer
+  std::vector<rte_flow *> steered_;               // those the device took
   std::string link_from_;        // PMDPortArg.link_from
   int if_index_ = 0;             // the TAP's in Linux, with link_from_
   std::optional<bool> carrier_;  // as last set

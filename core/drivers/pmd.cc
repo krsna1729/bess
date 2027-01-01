@@ -334,7 +334,7 @@ CommandResponse PMDPort::SettleRss() {
     return CommandSuccess();
   }
   const uint64_t default_hf = DefaultRssHf(dev_info);
-  if (!symmetric_rss_ && !rss_.custom()) {
+  if (!symmetric_rss_ && !rss_.custom() && steer_.empty()) {
     applied_rss_.hf =
         num_rxq > 1 && dev_info.flow_type_rss_offloads != 0 ? default_hf : 0;
     return CommandSuccess();
@@ -355,18 +355,27 @@ CommandResponse PMDPort::SettleRss() {
           EIO, "rss_reta: the device refused the redirection table");
     }
     pinned = true;
-  } else if (symmetric_rss_ && num_rxq > 1) {
-    const std::vector<uint16_t> queues = RoundRobinReta(dev_info, num_rxq);
+  } else if ((symmetric_rss_ || !steer_.empty()) && num_rxq > 1) {
+    const std::vector<uint16_t> queues = RoundRobinReta(dev_info, HashedQueues());
     pinned = SetReta(dpdk_port_id_, dev_info, queues);
     if (!pinned) {
       LOG(WARNING) << "PMDPort " << name()
-                   << ": symmetric_rss without a pinned redirection table;"
-                   << " per-worker state across ports will be refused";
+                   << ": no redirection table could be set;"
+                   << (symmetric_rss_ ? " per-worker state across ports will be refused" : "")
+                   << (steer_.empty() ? "" : " ordinary traffic also reaches the steered queue");
     }
   }
   applied_rss_ = AppliedRssConfig(rss_, symmetric_rss_, mode, num_rxq,
                                   dev_info, default_hf,
                                   static_cast<uint32_t>(algorithm), pinned);
+  if (!steer_.empty() && pinned && rss_.reta.empty()) {
+    applied_rss_.reta = RoundRobinReta(dev_info, HashedQueues());
+    if (dev_info.reta_size < 8 * HashedQueues() && dev_info.reta_size % HashedQueues() != 0) {
+      LOG(WARNING) << "PMDPort " << name() << ": a redirection table of " << dev_info.reta_size
+                   << " entries spreads ordinary traffic unevenly over " << HashedQueues()
+                   << " queues; mlx5 makes a larger one for a number of receive queues that is not a power of two";
+    }
+  }
   if (num_rxq <= 1) {
     return CommandSuccess();
   }
@@ -377,7 +386,7 @@ CommandResponse PMDPort::SettleRss() {
       std::string(dev_info.driver_name ? dev_info.driver_name : "?") + "/" +
       std::to_string(static_cast<int>(mode)) + "/" +
       std::to_string(dev_info.hash_key_size) + "/" + std::to_string(hf) + "/" +
-      std::to_string(num_rxq) + "/" +
+      std::to_string(HashedQueues()) + "/" +
       (pinned ? "reta" + std::to_string(dev_info.reta_size)
               : "own" + std::to_string(dpdk_port_id_));
   if (!symmetric_rss_ && rss_.key.empty()) {
@@ -398,8 +407,49 @@ CommandResponse PMDPort::SettleRss() {
       facts.push_back(static_cast<char>(q >> 8));
     }
   }
+  for (const bess::drivers::SteerMatch &m : steer_) {
+    facts += bess::utils::Format("/steer%x:%u:%u:%u:%u:%u", m.ethertype, m.protocol, m.src_port,
+                                 m.src_mask, m.dst_port, m.dst_mask);
+  }
   rss_signature_ = std::hash<std::string>{}(facts) | 1;  // never 0
   return CommandSuccess();
+}
+
+void PMDPort::InstallSteer() {
+  if (steer_.empty()) {
+    return;
+  }
+  const rte_flow_attr ingress{.ingress = 1};
+  const rte_flow_action_queue queue{.index = static_cast<uint16_t>(num_queues[PACKET_DIR_INC] - 1)};
+  const rte_flow_action actions[] = {{.type = RTE_FLOW_ACTION_TYPE_QUEUE, .conf = &queue},
+                                     {.type = RTE_FLOW_ACTION_TYPE_END, .conf = nullptr}};
+  for (const bess::drivers::SteerMatch &m : steer_) {
+    rte_flow_error error{};
+    rte_flow *flow = rte_flow_create(dpdk_port_id_, &ingress, bess::drivers::SteerPattern(m).items(),
+                                     actions, &error);
+    if (flow != nullptr) {
+      steered_.push_back(flow);
+      continue;
+    }
+    LOG(WARNING) << bess::utils::Format(
+        "PMDPort %s: the device does not steer ethertype 0x%04x protocol %u source port %u "
+        "destination port %u: %s",
+        name().c_str(), m.ethertype, m.protocol, m.src_port, m.dst_port,
+        error.message != nullptr ? error.message : rte_strerror(rte_errno));
+  }
+  LOG(INFO) << "PMDPort " << name() << ": the device steers " << steered_.size() << " of "
+            << steer_.size() << " rules to queue " << queue.index;
+}
+
+void PMDPort::RemoveSteer() {
+  for (rte_flow *flow : steered_) {
+    rte_flow_error error{};
+    if (rte_flow_destroy(dpdk_port_id_, flow, &error) != 0) {
+      LOG(WARNING) << "PMDPort " << name() << ": a steering rule stays: "
+                   << (error.message != nullptr ? error.message : rte_strerror(rte_errno));
+    }
+  }
+  steered_.clear();
 }
 
 CommandResponse PMDPort::ConfigureDevice(dpdk_port_t port_id,
@@ -687,6 +737,19 @@ CommandResponse PMDPort::Init(const bess::pb::PMDPortArg &arg) {
 
   capabilities_ = PmdCapabilities::FromDeviceInfo(dev_info);
   loopback_ = arg.loopback();
+  auto steer = bess::drivers::CompileSteer(arg);
+  if (!steer) {
+    return CommandFailure(EINVAL, "%s", steer.error().c_str());
+  }
+  steer_ = std::move(*steer);
+  if (!steer_.empty() && num_queues[PACKET_DIR_INC] < 2) {
+    return CommandFailure(EINVAL, "steer: needs at least two receive queues");
+  }
+  if (!steer_.empty() && arg.symmetric_rss()) {
+    return CommandFailure(EINVAL,
+                          "steer: not with symmetric_rss: a rule may match one direction of a "
+                          "connection, and the other then reaches another queue");
+  }
   if (!arg.link_from().empty()) {
     if (std::string_view(dev_info.driver_name ?: "") != "net_tap") {
       return CommandFailure(EINVAL, "link_from: only a net_tap vdev can follow a link");
@@ -821,6 +884,7 @@ CommandResponse PMDPort::Init(const bess::pb::PMDPortArg &arg) {
     dpdk_port_id_ = DPDK_PORT_UNKNOWN;
     return status;
   }
+  InstallSteer();
 
   // A device on another node works; its DMA and descriptor traffic cross the
   // interconnect. Diagnosed once, here, and visible on the port (D-123).
@@ -1099,7 +1163,14 @@ CommandResponse PMDPort::UpdateConf(const Conf &conf) {
   }
 
   UpdateConfOps ops;
-  ops.stop = [this] { return rte_eth_dev_stop(dpdk_port_id_); };
+  ops.stop = [this] {
+    RemoveSteer();
+    const int stopped = rte_eth_dev_stop(dpdk_port_id_);
+    if (stopped != 0) {
+      InstallSteer();  // it still runs
+    }
+    return stopped;
+  };
   ops.start = [this] { return rte_eth_dev_start(dpdk_port_id_); };
   ops.set_mtu = [this](uint32_t mtu) {
     return rte_eth_dev_set_mtu(dpdk_port_id_, mtu);
@@ -1110,11 +1181,18 @@ CommandResponse PMDPort::UpdateConf(const Conf &conf) {
   ops.configure_rx = [this, &dev_info](bool enable) {
     return ConfigureDevice(dpdk_port_id_, dev_info, enable);
   };
-  ops.settle_rss = [this] { return SettleRss(); };
+  ops.settle_rss = [this] {
+    CommandResponse settled = SettleRss();
+    if (settled.error().code() == 0) {
+      InstallSteer();
+    }
+    return settled;
+  };
   return UpdateConfWithOps(conf, need_rx_reconfigure, enable_rx_scatter, ops);
 }
 
 void PMDPort::DeInit() {
+  RemoveSteer();
   rte_eth_dev_stop(dpdk_port_id_);
 
   if (hot_plugged_) {

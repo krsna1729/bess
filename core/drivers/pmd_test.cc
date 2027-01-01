@@ -986,6 +986,42 @@ TEST(PMDPortLinkFromTest, OnlyATapFollowsALink) {
   EXPECT_EQ("link_from: only a net_tap vdev can follow a link", resp.error().errmsg());
 }
 
+// D-234: net_null has a redirection table and no flow rules. The port starts,
+// and ordinary traffic is spread over every queue but the steered one.
+TEST(PMDPortSteerTest, OrdinaryTrafficStaysOffTheSteeredQueue) {
+  InitEalOnce();
+  bess::pb::PMDPortArg arg;
+  arg.set_vdev("net_null_steer0");
+  arg.add_steer()->set_ethertype(0x0806);
+  {
+    PMDPort port;
+    OneQueueEachWay(port);
+    EXPECT_EQ("steer: needs at least two receive queues", port.Init(arg).error().errmsg());
+  }
+  {
+    PMDPort port;  // ConnTrack trusts symmetric_rss with a connection's both directions
+    OneQueueEachWay(port);
+    port.num_queues[PACKET_DIR_INC] = 3;
+    bess::pb::PMDPortArg both = arg;
+    both.set_symmetric_rss(true);
+    EXPECT_EQ(EINVAL, port.Init(both).error().code());
+  }
+  PMDPort port;
+  OneQueueEachWay(port);
+  port.num_queues[PACKET_DIR_INC] = 3;
+  port.num_queues[PACKET_DIR_OUT] = 3;
+  const CommandResponse resp = port.Init(arg);
+  ASSERT_EQ(0, resp.error().code()) << resp.error().errmsg();
+  const std::vector<uint16_t> reta = port.rss_config().reta;
+  ASSERT_FALSE(reta.empty());
+  for (size_t i = 0; i < reta.size(); i++) {
+    EXPECT_EQ(i % 2, reta[i]);
+  }
+  EXPECT_NE(0u, port.rss_config().hf);
+  EXPECT_FALSE(port.symmetric_rss());
+  port.DeInit();
+}
+
 // D-185 on a vdev: net_null has no rx_metadata_negotiate, so DPDK answers
 // -ENOTSUP and a port with rx_mark starts. Once the device is configured,
 // negotiation is -EBUSY, and a port asking for rx_mark on it is refused with

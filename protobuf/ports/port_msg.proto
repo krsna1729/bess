@@ -53,6 +53,20 @@ message PMDPortArg {
   /// follows, so Linux sees the NIC's link go down (docs/routing.md, "The
   /// host's stack"). Checked every 100 ms; down while no such port exists.
   string link_from = 13;
+
+  /// Frames the device should put on the port's last receive queue, which
+  /// ordinary traffic then stays off (D-234): a routing daemon's, say, for
+  /// them to arrive when the other queues are full. The fields given must all
+  /// match. It picks a queue and nothing else: a rule the device cannot take is
+  /// logged, and its frames arrive as they would without it. Needs at least two
+  /// receive queues, and cannot be combined with symmetric_rss.
+  message Steer {
+    uint32 ethertype = 1;          /// 0 (the default) is any.
+    optional uint32 protocol = 2;  /// 6, 17 or 58 (ICMPv6, so IPv6 alone).
+    optional uint32 src_port = 3;  /// With protocol 6 or 17.
+    optional uint32 dst_port = 4;
+  }
+  repeated Steer steer = 14;  /// At most 64.
 }
 
 message UnixSocketPortArg {

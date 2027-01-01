@@ -251,6 +251,7 @@ file is the reasoning.
 | D-231 | The Go route controller writes multipath routes as immutable, shared next-hop groups | accepted (2027-01-01) |
 | D-232 | The host's stack gets a node's own frames by rule and rate, through a TAP per interface | accepted (2027-01-01) |
 | D-233 | A TAP's carrier follows the link of the port it stands for | accepted (2027-01-01) |
+| D-234 | A port asks its device to put chosen frames on a receive queue of their own | accepted (2027-01-01) |
 
 
 ---
@@ -16157,8 +16158,8 @@ An interface object that owns its port, addresses and routes: nothing needs it
 yet.
 
 **Consequences.** The Router's own addresses must be in its table as local
-routes. Rules and interfaces are fixed at Init. Offering the rules to the NIC
-and Linux's addresses are later work. Link state: D-233.
+routes. Rules and interfaces are fixed at Init. Linux's addresses are
+later work. Link state: D-233. The NIC's part: D-234.
 
 **Evidence.** `modules_host_punt_test`; `RouterTest.AReplyIsCopiedToTheGateThatAsksForIt`.
 Live: `live_routing_host` sends 128,000 packets at the router's address; Linux
@@ -16200,3 +16201,46 @@ tried again at the next change.
 **Evidence.** `control_link_follow_test`, `PMDPortLinkFromTest`. Live:
 `live_routing_host` takes a link down and up: the TAP of that link alone loses
 its carrier, within a second, and keeps its addresses and routes.
+
+## D-234 A port asks its device to put chosen frames on a receive queue of their own
+
+**Status:** accepted (2027-01-01).
+**Code:** `PMDPortArg.steer`, `core/drivers/steer.h`, `PMDPort::InstallSteer`.
+
+**Problem.** `HostPunt` (D-232) gives each protocol its rate after the worker
+has received the frame. When traffic fills a NIC's receive queues, the NIC
+drops BFD and BGP with everything else before any module sees them.
+
+**Decision.**
+- **The NIC picks a queue, and nothing else.** The graph treats a frame alike
+  from every queue, so a rule that the device refuses costs the separation and
+  no correctness. That is the whole software fallback. The exception is per-worker
+  connection state, which needs both directions on one queue: `steer` is
+  refused with `symmetric_rss`.
+- **TCP, UDP and ICMPv6 only.** ixgbe accepts an IPv4 rule for any other
+  protocol and then matches all those it has no name for.
+- **On the port, not in `HostPunt`.** It is the device's receive configuration,
+  beside RSS, and any graph can use it. `HostPunt`'s rules also name
+  addresses, hop limits and rates, which the queue does not need and many
+  devices cannot match.
+- **The last receive queue**, and the RSS table leaves it out, or ordinary
+  traffic fills it as well.
+- **The driver owns the rules.** It gives them after each start and takes them
+  back before each stop, since a stop may free them (`rte_ethdev.h`).
+- **Refusals are logged**, each with the device's reason, and a line says how many it took.
+
+**Rejected.** Dropping or limiting in the NIC: the result then depends on the
+device. Sending frames from the NIC straight to Linux (mlx5's
+`SEND_TO_KERNEL`): one driver has it, and ARP replies and later fragments must
+still reach BESS. `FlowRuleOwner` (D-070): its asynchronous states, MARKs and
+handles are for rules that come and go.
+
+**Consequences.** One receive queue is set aside, and stands idle when the
+device takes no rule. A flood that matches a rule fills that queue, and the
+protocols on it suffer together; `HostPunt`'s rates still hold.
+
+**Evidence.** `drivers_steer_test`, `PMDPortSteerTest`. Live:
+`live_routing_steer`, through `net_tap`, whose rules the kernel's tc carries
+out: 512 of 512 frames that a rule names are on the last queue, against 126 of
+512 through `net_af_packet`, which takes no rules; all 896 arrive through both.
+Not tried on a physical NIC.
