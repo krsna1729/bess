@@ -11,7 +11,9 @@
 
 #include <expected>
 #include <functional>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <rte_config.h>
@@ -192,6 +194,9 @@ class PMDPort final : public Port {
 
   LinkStatus GetLinkStatus() override;
 
+  std::string_view link_from() const override { return link_from_; }
+  void SetCarrier(bool up) override;
+
   CommandResponse UpdateConf(const Conf &conf) override;
   bool HasActiveOutputUsers() const;
 
@@ -256,6 +261,9 @@ class PMDPort final : public Port {
   bool rx_scatter_enabled_;
   bool conf_state_degraded_;
   bool loopback_;
+  std::string link_from_;        // PMDPortArg.link_from
+  int if_index_ = 0;             // the TAP's in Linux, with link_from_
+  std::optional<bool> carrier_;  // as last set
   bool symmetric_rss_ = false;  // configured a symmetric RSS hash
   RssSettings rss_;
   Port::RssConfig applied_rss_;

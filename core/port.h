@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "message.h"
@@ -271,6 +272,12 @@ class Port {
         .link_up = true,
     };
   }
+
+  // The port whose link this one shows as its own, by name; empty: none. The
+  // maintenance loop calls SetCarrier with that link's state
+  // (control/link_follow.h).
+  virtual std::string_view link_from() const { return {}; }
+  virtual void SetCarrier(bool) {}
 
   virtual CommandResponse UpdateConf(const Conf &) {
     return CommandFailure(ENOTSUP);

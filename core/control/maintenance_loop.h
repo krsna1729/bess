@@ -9,7 +9,8 @@
 // the loop also advances transaction removals and reclaims ready RCU objects.
 // With an event log, it moves workers' events into it every tick and, about
 // once a second, samples the control-visible pressure conditions
-// (control/pressure_monitor.h).
+// (control/pressure_monitor.h). Ten times a second it gives the ports that
+// follow another's link its state (control/link_follow.h).
 // After a large teardown, or once glibc holds a bound's worth of new free
 // bytes (checked once a second), it hands glibc's free pages back
 // (runtime/malloc_policy.h).
@@ -81,6 +82,7 @@ class MaintenanceLoop {
   std::unique_ptr<PressureMonitor> pressure_;
   runtime::MallocFreeCheck free_check_{runtime::kMallocFreeCheckPeriod};
   uint64_t pressure_every_ = 1;  // ticks
+  uint64_t links_every_ = 1;     // ticks
   std::mutex stop_mutex_;
   std::condition_variable stop_cv_;
   bool stop_ = false;

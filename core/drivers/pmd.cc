@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <rte_bus.h>
@@ -19,6 +20,7 @@
 #include "utils/dpdk_memory.h"
 #include "utils/ether.h"
 #include "utils/format.h"
+#include "utils/netdev.h"
 
 PmdCapabilities PmdCapabilities::FromDeviceInfo(
     const rte_eth_dev_info &dev_info) {
@@ -685,6 +687,16 @@ CommandResponse PMDPort::Init(const bess::pb::PMDPortArg &arg) {
 
   capabilities_ = PmdCapabilities::FromDeviceInfo(dev_info);
   loopback_ = arg.loopback();
+  if (!arg.link_from().empty()) {
+    if (std::string_view(dev_info.driver_name ?: "") != "net_tap") {
+      return CommandFailure(EINVAL, "link_from: only a net_tap vdev can follow a link");
+    }
+    if (arg.link_from() == name()) {
+      return CommandFailure(EINVAL, "link_from: a port cannot follow its own link");
+    }
+    link_from_ = arg.link_from();
+    if_index_ = static_cast<int>(dev_info.if_index);
+  }
   symmetric_rss_ = arg.symmetric_rss();
   auto parsed_rss = ParseRssConfig(arg, dev_info, num_queues[PACKET_DIR_INC]);
   if (!parsed_rss) {
@@ -1244,6 +1256,20 @@ Port::LinkStatus PMDPort::GetLinkStatus() {
                     .full_duplex = static_cast<bool>(status.link_duplex),
                     .autoneg = static_cast<bool>(status.link_autoneg),
                     .link_up = static_cast<bool>(status.link_status)};
+}
+
+// The carrier, not rte_eth_dev_set_link_down(): that takes the interface down,
+// and Linux then forgets its IPv6 addresses and its routes.
+void PMDPort::SetCarrier(bool up) {
+  if (carrier_ == up) {
+    return;
+  }
+  const int ret = bess::utils::SetCarrier(if_index_, up);
+  if (ret != 0) {
+    LOG(WARNING) << "PMDPort " << name() << ": carrier " << (up ? "on" : "off")
+                 << " failed: " << rte_strerror(-ret);
+  }
+  carrier_ = up;  // also when it failed: once per change, not ten a second
 }
 
 ADD_DRIVER(PMDPort, "pmd_port", "DPDK poll mode driver")

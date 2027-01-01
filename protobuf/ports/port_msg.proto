@@ -48,6 +48,11 @@ message PMDPortArg {
   /// keeps the default/symmetric pinning. Must match the device's reta_size
   /// after start, and each entry must be below the number of receive queues.
   repeated uint32 rss_reta = 12;
+
+  /// For a net_tap vdev: the name of the port whose link this TAP's carrier
+  /// follows, so Linux sees the NIC's link go down (docs/routing.md, "The
+  /// host's stack"). Checked every 100 ms; down while no such port exists.
+  string link_from = 13;
 }
 
 message UnixSocketPortArg {

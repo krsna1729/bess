@@ -275,7 +275,7 @@ and addresses. Linux sends by the same TAP, straight to the wire. Linux forwards
 ```yaml
 ports:
   - {name: eth0_host, driver: PMDPort, num_rx_queues: 1, num_tx_queues: 1,
-     arg: {vdev: "net_tap0,iface=eth0h,mac=02:00:00:00:0a:01"}}
+     arg: {vdev: "net_tap0,iface=eth0h,mac=02:00:00:00:0a:01", link_from: eth0}}
 modules:
   - name: host
     mclass: HostPunt
@@ -315,8 +315,11 @@ modules:
   own, so `copy_neighbor_reply_gate` gives it a copy of each reply the Router's resolver takes.
 - **Each packet handed over is a system call on the worker.** The rates bound that too.
 
-The TAPs go when bessd exits, and their addresses and routes with them. A TAP's carrier does not follow the
-NIC's link, and no address, MTU or route is copied between BESS and Linux. IPv4 broadcasts to a subnet's own
+The TAPs go when bessd exits, and their addresses and routes with them. With `link_from: eth0` in a TAP port's
+`arg`, its carrier follows that port's link (D-233): within about 100 ms of the driver reporting it, Linux and its
+daemons see the link go, and the interface keeps its addresses and routes. Without it the carrier is always on. No
+address or route is copied between BESS and Linux. Neither is an MTU: a BESS port's is 1,500, as a TAP's is, and
+nothing in the API sets another. IPv4 broadcasts to a subnet's own
 broadcast address are not handed over.
 
 ## IPLookup is retired
@@ -431,7 +434,8 @@ range is adopted as the controller's; keep the graph's bindings outside it.
   A prefix with two equal paths is spread over both, each flow on one, and loses nothing while one path is
   withdrawn and returns.
 - `live_routing_host` gives the links to BESS alone and puts Linux behind `HostPunt`: ping, TCP and BFD each way,
-  what reaches Linux and what does not, routes moved under traffic, and a flood beside BFD and forwarding.
+  what reaches Linux and what does not, routes moved under traffic, a flood beside BFD and forwarding, and a TAP's
+  carrier when its wire loses its link.
 - `live_routing_host_frr` runs FRR on those TAPs: BGP and BFD with two neighbors, a prefix announced each way.
   With BFD at 100 ms x 3, a neighbor whose BFD stops, while it still forwards, is left within a second (317 to
   386 ms in five runs), and the move itself loses nothing. A neighbor or link that really fails loses what is sent

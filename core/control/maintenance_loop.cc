@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "control/control_plane.h"
+#include "control/link_follow.h"
 #include "control/pressure_monitor.h"
 #include "control/resource_fill.h"
 #include "dataplane/transaction_engine.h"
@@ -35,6 +36,9 @@ MaintenanceLoop::MaintenanceLoop(ControlPlane &control, dataplane::TransactionEn
     pressure_every_ = std::max<uint64_t>(
         1, static_cast<uint64_t>(pressure_period.count() / std::max<int64_t>(1, interval.count())));
   }
+  links_every_ = std::max<uint64_t>(
+      1, static_cast<uint64_t>(std::chrono::microseconds(kLinkFollowPeriod).count() /
+                               std::max<int64_t>(1, interval.count())));
   if (interval_.count() > 0) {
     tick_hub_.set_interval(interval_);
     thread_ = std::thread([this] { Run(); });
@@ -79,6 +83,9 @@ void MaintenanceLoop::Run() {
       transactions_.ReclaimRetired();
       if (pressure_ != nullptr && ticks_.load(std::memory_order_relaxed) % pressure_every_ == 0) {
         sample = PressureMonitor::Take();
+      }
+      if (ticks_.load(std::memory_order_relaxed) % links_every_ == 0) {
+        FollowLinks(runtime::runtime().ports());
       }
     }
     // Outside the lock: the ticks' events, then the monitor's transitions.

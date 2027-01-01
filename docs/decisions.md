@@ -250,6 +250,7 @@ file is the reasoning.
 | D-230 | A Router solicits a new neighbor at once, then every second, eight times | accepted (2026-12-31) |
 | D-231 | The Go route controller writes multipath routes as immutable, shared next-hop groups | accepted (2027-01-01) |
 | D-232 | The host's stack gets a node's own frames by rule and rate, through a TAP per interface | accepted (2027-01-01) |
+| D-233 | A TAP's carrier follows the link of the port it stands for | accepted (2027-01-01) |
 
 
 ---
@@ -16156,10 +16157,44 @@ An interface object that owns its port, addresses and routes: nothing needs it
 yet.
 
 **Consequences.** The Router's own addresses must be in its table as local
-routes. Rules and interfaces are fixed at Init. Offering the rules to the NIC,
-link state, and Linux's addresses are later work.
+routes. Rules and interfaces are fixed at Init. Offering the rules to the NIC
+and Linux's addresses are later work. Link state: D-233.
 
 **Evidence.** `modules_host_punt_test`; `RouterTest.AReplyIsCopiedToTheGateThatAsksForIt`.
 Live: `live_routing_host` sends 128,000 packets at the router's address; Linux
 receives no more than the rule's rate, all 200 BFD packets sent between them,
 and BESS forwards all 2,000 others.
+
+## D-233 A TAP's carrier follows the link of the port it stands for
+
+**Status:** accepted (2027-01-01).
+**Code:** `PMDPortArg.link_from`, `core/control/link_follow.{h,cc}`, `core/utils/netdev.{h,cc}`.
+
+**Problem.** Linux's end of a NIC that BESS owns is a TAP (D-232), and a TAP is
+always up. When the NIC's cable goes, a routing daemon keeps its sessions and
+routes on that link until a timer of its own ends them: 180 s for BGP alone.
+
+**Decision.**
+- **The TAP names the port it stands for**, `link_from`. Empty, the default, changes nothing.
+- **The maintenance loop copies the state**, every 100 ms, under the
+  control-plane lock. Only ports that ask are read. Workers do nothing.
+- **Down when the port is down, is administratively down, or does not exist.**
+  A wrong name so shows itself as a link that is never up.
+- **The carrier, not the interface.** `rte_eth_dev_set_link_down` clears a
+  TAP's `IFF_UP`, and Linux then drops its IPv6 addresses and every route on
+  it. Without a carrier it keeps them and marks the routes `linkdown`.
+- **net_tap only.** A veth's driver would let BESS set the carrier of an interface it does not own.
+
+**Rejected.** DPDK's link interrupt: not every driver has it, its callback runs
+outside the control-plane lock, and it still needs a first reading. Leaving it
+to a client of the `bess.port_link` event: the event comes once a second, and
+each application would need the same code and the right to change links.
+
+**Consequences.** It needs the maintenance loop (`--maintenance_interval_us`
+not 0). It reports what the NIC reports: a path that fails beyond the next
+switch still needs BFD. When a setting fails, a warning says so, and it is
+tried again at the next change.
+
+**Evidence.** `control_link_follow_test`, `PMDPortLinkFromTest`. Live:
+`live_routing_host` takes a link down and up: the TAP of that link alone loses
+its carrier, within a second, and keeps its addresses and routes.
