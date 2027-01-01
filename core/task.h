@@ -41,18 +41,25 @@ class Task {
   void *arg_;                  // Auxiliary value passed to Module::RunTask().
   bess::LeafTrafficClass *c_;  // Leaf TC associated with this task.
 
-  struct GateBatchGreater {
-    bool operator()(
-        const std::pair<bess::IGate *, bess::PacketBatch *> &left,
-        const std::pair<bess::IGate *, bess::PacketBatch *> &right) const {
-      return left.first->priority() > right.first->priority();
+  struct QueuedBatch {
+    bess::IGate *igate;
+    bess::PacketBatch *batch;
+    uint64_t sequence;
+  };
+  // The lowest priority first, then the one queued first. (A batch that
+  // takes the next_gate_ shortcut runs before both.)
+  struct RunsLater {
+    bool operator()(const QueuedBatch &left, const QueuedBatch &right) const {
+      const auto l = left.igate->priority();
+      const auto r = right.igate->priority();
+      return l != r ? l > r : left.sequence > right.sequence;
     }
   };
 
   // XXX Tasks needs to be non-const in workers/modules
-  mutable bess::utils::extended_priority_queue<
-      std::pair<bess::IGate *, bess::PacketBatch *>, GateBatchGreater>
+  mutable bess::utils::extended_priority_queue<QueuedBatch, RunsLater>
       igates_to_run_;  // A queue for IGates to run
+  mutable uint64_t queued_ = 0;
 
   mutable bess::IGate *next_gate_;  // Cache next module to run without merging
   // Optimization for chain
@@ -106,10 +113,17 @@ class Task {
         ibatch->add(batch);
       } else {
         // set the input as new batch
-        set_gate_batch(ig, batch);
-        igates_to_run_.emplace(ig, batch);
+        QueueBatch(ig, batch);
       }
     }
+  }
+
+  // Queues `batch` for `ig` whatever is queued there already, and makes it the
+  // one that later packets join. For a batch the caller has yet to fill:
+  // AddToRun would merge it, empty, and its packets would never run.
+  void QueueBatch(bess::IGate *ig, bess::PacketBatch *batch) const {
+    set_gate_batch(ig, batch);
+    igates_to_run_.push({ig, batch, queued_++});
   }
 
   // Do not track used/unsued for efficiency

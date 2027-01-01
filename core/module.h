@@ -691,10 +691,13 @@ inline void Module::EmitPacket(Context *ctx, bess::PacketRef pkt,
       batch = task->AllocPacketBatch();
       task->set_gate_batch(ogate, batch);
     } else {
-      // allocate a new batch and push
-      batch = task->AllocPacketBatch();
+      // Another gate to the same module may have started the next batch.
+      batch = task->get_gate_batch(igate);
+      if (batch == nullptr || batch->full()) {
+        batch = task->AllocPacketBatch();
+        task->QueueBatch(igate, batch);
+      }
       task->set_gate_batch(ogate, batch);
-      task->AddToRun(igate, batch);
     }
   }
 

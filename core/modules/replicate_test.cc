@@ -72,6 +72,32 @@ TEST(ReplicateTest, TheOriginalLeavesOnTheFirstConfiguredGate) {
   EXPECT_EQ(pkt, out[3][0]);
 }
 
+// Gates that lead to one module share its batches: a burst that fills more than
+// one still arrives whole, and no packet stays behind in a batch nothing runs.
+TEST(ReplicateTest, ABurstPastOneBatchReachesAModuleTheGatesShare) {
+  ModuleHarness h;
+  Module *rep = h.Create("Replicate", Gates({0, 1, 2}));
+  Module *join = h.Create("Replicate", Gates({0}));
+  ASSERT_NE(nullptr, rep);
+  ASSERT_NE(nullptr, join);
+  for (gate_idx_t g : {0, 1, 2}) {
+    ASSERT_EQ(0, ModuleGraph::ConnectModules(rep, g, join, 0, true)) << "gate " << g;
+  }
+  std::vector<Bytes> burst;
+  std::vector<Bytes> copies;
+  std::random_device rd;
+  std::mt19937 rng(rd());
+  for (size_t i = 0; i < bess::PacketBatch::kMaxBurst; i++) {
+    burst.push_back(bess::testing::TcpPacket(FlowSpec{.sip = "22.22.22.22", .dip = "22.22.22.22"}, rng));
+    burst.back()[20] = static_cast<uint8_t>(i);
+    copies.insert(copies.end(), 3, burst.back());
+  }
+
+  auto out = h.RunPipeline(rep, 0, burst, join, {0});
+  EXPECT_EQ(copies.size(), out[0].size());
+  EXPECT_TRUE(copies == out[0]) << "the packets left in another order";
+}
+
 // One burst of every kind of packet keeps its order on every gate: one
 // segment, a chain, a clone, an empty packet (copied as an empty packet
 // since DPDK 26.11); the original leaves on the first gate.
