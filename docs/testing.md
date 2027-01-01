@@ -369,6 +369,7 @@ their own `test()`.
 | `classifier_range_backend_bench` | 40 | - | 29.4 |
 | `control_metrics_exposition_test` | 40 | 29.0 | 29.8 |
 | `control_pipeline_resources_test` | 40 | 29.3 | 30.5 |
+| `control_link_follow_test` | 40 | 27.5 | - |
 | `control_pressure_monitor_test` | 40 | 28.2 | 29.5 |
 | `control_resource_fill_test` | 40 | 28.6 | 29.3 |
 | `member_select_bench` | 40 | - | 29.1 |

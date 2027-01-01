@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "control/control_plane.h"
+#include "control/link_follow.h"
 #include "control/pressure_monitor.h"
 #include "control/resource_fill.h"
 #include "dataplane/transaction_engine.h"
@@ -79,6 +80,11 @@ void MaintenanceLoop::Run() {
       transactions_.ReclaimRetired();
       if (pressure_ != nullptr && ticks_.load(std::memory_order_relaxed) % pressure_every_ == 0) {
         sample = PressureMonitor::Take();
+      }
+      // By the clock: a tick takes longer than a short interval.
+      if (const auto now = std::chrono::steady_clock::now(); now >= links_due_) {
+        links_due_ = now + kLinkFollowPeriod;
+        FollowLinks(runtime::runtime().ports());
       }
     }
     // Outside the lock: the ticks' events, then the monitor's transitions.

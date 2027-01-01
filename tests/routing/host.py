@@ -68,7 +68,7 @@ def graph(out):
             {'name': 'w' + h, 'driver': 'PMDPort', 'num_rx_queues': 1, 'num_tx_queues': 1,
              'arg': {'vdev': f'net_af_packet{i},iface=w{h},qpairs=1'}},
             {'name': 'r' + h, 'driver': 'PMDPort', 'num_rx_queues': 1, 'num_tx_queues': 1,
-             'arg': {'vdev': f'net_tap{i},iface=r{h},mac={RMAC[h]}'}}]
+             'arg': {'vdev': f'net_tap{i},iface=r{h},mac={RMAC[h]}', 'link_from': 'w' + h}}]
         g['modules'] += [
             {'name': 'vif_' + h, 'mclass': 'Vif', 'arg': {'default_gate': 1, 'interfaces': [vif]}},
             *({'name': f'{way}_{side}{h}', 'mclass': cls, 'arg': {'port': side + h}}

@@ -15,6 +15,8 @@
 #   - a flood at the router's address reaches Linux at its rule's rate, while
 #     every BFD packet and every packet BESS forwards beside it arrives.
 #
+# A TAP's carrier follows its wire's link (D-233).
+#
 # Linux's routes, mirrored by `routebridge` from the TAPs, are what BESS forwards
 # by; veth.py moves them under traffic.
 . "$BESS_SOURCE_ROOT/tests/routing/common.sh"
@@ -47,6 +49,26 @@ for a in 192.0.2.1 2001:db8:1::1; do
 done
 echo "ok: the router's own addresses are reached under a default route"
 python3 host.py flood "$HOSTS"
+
+# The TAP's carrier follows the wire's link, and Linux keeps what it knew. Link
+# b's host takes its end down.
+in_b() { nsenter -t "${HOST_PIDS[1]}" -n "$@"; }
+flags() { ip link show dev "$1" | sed -n '1s/.*<\(.*\)>.*/,\1,/p'; }
+becomes() { # becomes <flag> <what>: within a second
+  for _ in $(seq 1 20); do [[ $(flags rb) = *",$1,"* ]] && return; sleep 0.05; done
+  fail "$2: rb is $(flags rb)"
+}
+known() { ip -br addr show dev rb | tr -s ' ' | cut -d' ' -f3-; ip route show dev rb | sed 's/ linkdown//'; ip -6 route show dev rb | sed 's/ linkdown//'; }
+before=$(known)
+becomes LOWER_UP "link b is up"
+in_b ip link set hb down
+becomes NO-CARRIER "link b went down"
+[[ $(flags rc) = *,LOWER_UP,* ]] || fail "link b went down, and rc with it"
+[ "$(known)" = "$before" ] || fail "rb lost addresses or routes with its link: $(diff <(echo "$before") <(known))"
+in_b ip link set hb up
+becomes LOWER_UP "link b came back"
+in_b ping -n -c3 -i0.2 -W2 198.51.100.1 >/dev/null || fail "198.51.100.1 is not reached after link b came back"
+echo "ok: a TAP's carrier follows its wire's link, and its addresses and routes stay"
 
 metrics=$("$BESSCTL" -s "$SERVER" metrics)
 grep -q handed_bfd <<<"$metrics" || fail "HostPunt's counters are not in the metrics"

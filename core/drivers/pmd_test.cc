@@ -972,6 +972,20 @@ void OneQueueEachWay(PMDPort &port) {
 
 }  // namespace
 
+// D-233: another device's carrier is not BESS's to set (a veth's driver would
+// even let it).
+TEST(PMDPortLinkFromTest, OnlyATapFollowsALink) {
+  InitEalOnce();
+  PMDPort port;
+  OneQueueEachWay(port);
+  bess::pb::PMDPortArg arg;
+  arg.set_vdev("net_null_link_from0");
+  arg.set_link_from("eth0");
+  const CommandResponse resp = port.Init(arg);
+  EXPECT_EQ(EINVAL, resp.error().code());
+  EXPECT_EQ("link_from: only a net_tap vdev can follow a link", resp.error().errmsg());
+}
+
 // D-185 on a vdev: net_null has no rx_metadata_negotiate, so DPDK answers
 // -ENOTSUP and a port with rx_mark starts. Once the device is configured,
 // negotiation is -EBUSY, and a port asking for rx_mark on it is refused with
