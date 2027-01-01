@@ -59,8 +59,8 @@ def graph(out):
         'rt/next_hops': [{'key': {'id': 100}, 'value': {'kind': 'ROUTER_NEXT_HOP_KIND_LOCAL', 'egress_gate': 8192}}],
         'rt/routes': [{'key': {'ipv6' if ':' in a else 'ipv4': a, 'prefix_length': 128 if ':' in a else 32},
                        'value': {'next_hop_id': 100}} for h in LINKS for a in OWN[h]]}
-    # A frame the router does not forward has the MAC of its interface, so it
-    # may come in on any gate.
+    # The router's gate carries every interface's frames, so it goes to an
+    # input no interface names.
     g['connections'].append({'upstream': 'rt', 'ogate': 10, 'downstream': 'host', 'igate': 10})
     for i, h in enumerate(LINKS):
         vif = {'id': i + 1, 'mac_addr': RMAC[h], 'gate': 0, 'route_domain': 0}

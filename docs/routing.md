@@ -302,7 +302,7 @@ modules:
   names is dropped and counted as `no_rule`.
 - **One input gate per link, and per VLAN.** A broadcast or multicast frame goes to every interface whose `input`
   it came in on. An interface's own input takes no other interface's frames. An input no interface names takes
-  them all: connect the Router's gates to one. `Vif` removes the tag of a frame it has no interface for, so its default gate mixes the VLANs of a
+  unicast frames for all: connect the Router's gates to one. `Vif` removes the tag of a frame it has no interface for, so its default gate mixes the VLANs of a
   tagged link: split them first (`VLANSplit`), with a `Vif` and an input gate for each.
 - **A packet to an interface's MAC may be for any address listed**, as Linux takes it: list a loopback address on
   one interface and peers reach it over all of them.
