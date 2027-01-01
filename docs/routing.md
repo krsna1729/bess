@@ -315,6 +315,33 @@ modules:
   own, so `copy_neighbor_reply_gate` gives it a copy of each reply the Router's resolver takes.
 - **Each packet handed over is a system call on the worker.** The rates bound that too.
 
+**A receive queue for the host's frames (D-234).** `HostPunt` protects Linux from a flood. It cannot help a BFD packet
+the NIC dropped because its receive queue was full. With `steer` on the NIC's port, the NIC puts chosen frames on the
+port's last receive queue, and its RSS table keeps ordinary traffic off it:
+
+```yaml
+  - name: eth0
+    driver: PMDPort
+    num_rx_queues: 3             # two for traffic, the last for these
+    num_tx_queues: 3
+    arg:
+      pci: "0000:17:00.0"
+      steer:
+        - {ethertype: 0x0806}
+        - {protocol: 58}                 # ND, and other ICMPv6
+        - {protocol: 17, dst_port: 3784}
+        - {protocol: 6, dst_port: 179}
+        - {protocol: 6, src_port: 179}
+```
+
+- Connect the last queue (`QueueInc`, `qid: 2`) as the others are. The frames take the same path through the graph, and
+  `HostPunt` decides on them as before.
+- A rule picks a queue and nothing else. One the NIC cannot take is a warning in bessd's log, and its frames arrive on
+  the other queues. The log also says how many it took. A rule for both IP versions counts as two.
+- `rss_reta` replaces the table that keeps ordinary traffic away: leave the last queue out of it. A device without a
+  table (`net_tap`) puts ordinary traffic there too.
+- It has run on `net_tap` only, whose rules the kernel carries out. No physical NIC has been tried.
+
 The TAPs go when bessd exits, and their addresses and routes with them. With `link_from: eth0` in a TAP port's
 `arg`, its carrier follows that port's link (D-233): within about 100 ms of the driver reporting it, Linux and its
 daemons see the link go, and the interface keeps its addresses and routes. The TAP must stay in bessd's
@@ -443,6 +470,8 @@ range is adopted as the controller's; keep the graph's bindings outside it.
   With BFD at 100 ms x 3, a neighbor whose BFD stops, while it still forwards, is left within a second (317 to
   386 ms in five runs), and the move itself loses nothing. A neighbor or link that really fails loses what is sent
   to it until then. A flood at the router takes no session down.
+- `live_routing_steer` sends 832 frames through a device that takes `steer` rules and one that takes none: all arrive,
+  and on the first each frame a rule names is on the last queue.
 - `live_routing_bridge` checks the tables: collisions with the graph's defaults, a graph reapply, a restart.
 - `live_routing_sdk` runs the Go packages' live tests.
 

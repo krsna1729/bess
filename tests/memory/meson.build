@@ -80,6 +80,7 @@ test_memory_mb = {
   'control_control_security_test': 200,
   'control_dataplane_transactions_test': 336,
   'control_link_follow_test': 40,
+  'drivers_steer_test': 32,
   'control_maintenance_loop_test': 168,  # real SlotTable starts DPDK EAL
   'control_metrics_exposition_test': 40,
   'control_pipeline_resources_test': 40,
@@ -156,6 +157,7 @@ test_memory_mb = {
   'live_routing_host': 416,
   'live_routing_host_frr': 464,
   'live_routing_sdk': 944,
+  'live_routing_steer': 320,
   'live_routing_veth': 432,
   'live_simd_width': 312,
   'live_stateful_modules': 312,

@@ -13,6 +13,7 @@ foreach name, extra_env : {
   'frr': {},
   'host': {},
   'host_frr': {},
+  'steer': {},
 }
   test(
     'live_routing_' + name,
