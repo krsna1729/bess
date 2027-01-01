@@ -105,6 +105,13 @@ CommandResponse HostPunt::AddRule(const bess::pb::HostPuntArg::Rule &arg,
   if (arg.has_protocol()) {
     out.match.protocol = static_cast<uint8_t>(arg.protocol());
   }
+  if (!arg.source().empty()) {
+    out.match.source = route::PuntPrefix::Parse(arg.source());
+    if (!out.match.source) {
+      return CommandFailure(EINVAL, "rule '%s': '%s' is not an IP prefix", name,
+                            arg.source().c_str());
+    }
+  }
   if (arg.has_src_port()) {
     out.match.src_port = static_cast<uint16_t>(arg.src_port());
   }
