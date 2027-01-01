@@ -71,6 +71,7 @@ type fakeRouter struct {
 	gaps              int          // transactions that left watch without a route
 	applied, ops      int          // committed transactions and their operations
 	lose, late, fails int          // next applies: answer lost; held back unjournaled; next GetTransaction calls fail
+	spare             int          // next applies answered before those lost
 	readFails, reads  int          // next filtered GetPipeline calls fail; filtered reads served
 	held              []*pb.ApplyTransactionRequest
 	asked             int  // neighbor reads served
@@ -362,7 +363,9 @@ func (f *fakeRouter) ApplyTransaction(_ context.Context, in *pb.ApplyTransaction
 	}
 	rec := f.apply(in)
 	f.journal[in.GetRequestId()] = rec
-	if f.lose > 0 {
+	if f.spare > 0 {
+		f.spare--
+	} else if f.lose > 0 {
 		f.lose--
 		return nil, status.Error(codes.Unavailable, "fake: answer lost")
 	}

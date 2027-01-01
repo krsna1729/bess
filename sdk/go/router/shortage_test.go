@@ -3,9 +3,11 @@
 package router
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"net/netip"
 	"testing"
 	"time"
@@ -330,5 +332,231 @@ func TestAFullTableTakesWhatFits(t *testing.T) {
 	starving(t, res, err)
 	if res.Upserted != 4 || res.Starved != 1 || f.shares("10.0.1.0/25") != nil && len(f.shares("10.0.1.0/25")) != 0 {
 		t.Fatalf("%+v, %v", res, f.shares("10.0.1.0/25"))
+	}
+}
+
+// wants fails unless every neighbor and set is wanted by exactly the routes
+// that are not set aside, and a neighbor bound only if wanted or in use.
+func (c *Controller) wants(t *testing.T, what string) {
+	t.Helper()
+	hops, sets := map[Neighbor]int{}, map[*set]int{}
+	for k, d := range c.desired {
+		if c.collided[k] || c.starved[k] || c.over[k.table()][k] {
+			continue
+		}
+		if d.s == nil {
+			hops[d.n]++
+		} else if sets[d.s]++; sets[d.s] == 1 {
+			for _, m := range d.s.members {
+				hops[m.Neighbor]++
+			}
+		}
+	}
+	for n, h := range c.hops {
+		if h.want != hops[n] || (h.want == 0 && h.id != 0 && c.refs[h.id] == 0) {
+			t.Fatalf("%s: %v has id %d and want %d, %d routes want it", what, n, h.id, h.want, hops[n])
+		}
+	}
+	for _, s := range c.sets {
+		if s.want != sets[s] {
+			t.Fatalf("%s: a set has want %d, %d routes want it", what, s.want, sets[s])
+		}
+	}
+}
+
+// An unknown answer to the release that sets a route aside does not count the
+// route twice.
+func TestAnUnknownReleaseBesideAFullTable(t *testing.T) {
+	const x, y = "10.0.0.0/16", "10.1.0.0/16"
+	f, c := newFake(t, 64, 16, 1, 0)
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 40, Domains: []uint32{1}})
+	replace(t, ctl, v4(1, x, gw(1)))
+	replace(t, ctl, v4(1, "10.0.0.0/8", gw(1)))
+	ctl.HoldUnresolved(time.Hour)
+	if res, err := ctl.Update(t.Context(), Change{Route: v4(1, y, gw(3))}); err != nil || res.Waiting != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	f.answer(gw(3), 1)
+	f.spare, f.lose, f.fails = 1, 1, 100 // the refusal is answered, the unbind is not
+	_, err := ctl.Settle(t.Context())
+	if uncertain := (*UncertainError)(nil); !errors.As(err, &uncertain) {
+		t.Fatalf("%v, want an unknown answer", err)
+	}
+	f.fails = 0
+	res, err := ctl.Settle(t.Context())
+	starving(t, res, err)
+	ctl.wants(t, "after the unknown answer")
+	if res, err = ctl.Update(t.Context(), Change{Route: v4(1, "10.0.0.0/8", gw(1)), Withdraw: true}); err != nil || res.Starved != 0 || f.via(y) != gw(3).Address {
+		t.Fatalf("%+v %v", res, err)
+	}
+	ctl.wants(t, "with room")
+}
+
+// A route that a full table refused does not wait for its gateway again at each
+// reread: it would seem to have room until then.
+func TestARereadDoesNotHoldWhatHasNoRoom(t *testing.T) {
+	f, c := newFake(t, 64, 16, 1, 0)
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 40, Domains: []uint32{1}})
+	replace(t, ctl, v4(1, "10.0.0.0/8", gw(1)))
+	ctl.HoldUnresolved(time.Hour)
+	if res, err := ctl.Update(t.Context(), Change{Route: v4(1, "10.1.0.0/16", gw(3))}); err != nil || res.Waiting != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	f.answer(gw(3), 1)
+	for i, call := range []func(context.Context) (Result, error){ctl.Settle, ctl.Resync, ctl.Resync, ctl.Resync} {
+		f.forget()
+		res, err := call(t.Context())
+		if starving(t, res, err); res.Waiting != 0 || len(f.bound) != 1 {
+			t.Fatalf("%d: %+v, bound %v", i, res, f.bound)
+		}
+	}
+}
+
+// A table and a resolver that are both full cost a bounded number of
+// refusals, not one for each route.
+func TestAFullTableAndResolverAreBounded(t *testing.T) {
+	const n = 80
+	f, c := newFake(t, 512, 2, 1, 0)
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 400, Domains: []uint32{1}})
+	replace(t, ctl, v4(1, "10.0.0.0/16", gw(0)))
+	routes := []Route{v4(1, "10.0.0.0/16", gw(0))}
+	for i := range n {
+		routes = append(routes, v4(1, fmt.Sprintf("10.1.%d.0/24", i), gw(1+i)))
+	}
+	planned := ctl.planned
+	res, err := ctl.Replace(t.Context(), routes)
+	if starving(t, res, err); res.Starved != n || f.refused > maxRefusals || ctl.planned-planned > (maxRefusals+2)*n {
+		t.Fatalf("%+v, %d refused, %d planned", res, f.refused, ctl.planned-planned)
+	}
+}
+
+// Long prefixes without a tbl8 group keep no shorter one out.
+func TestLongPrefixesLeaveShorterOnesTheirRoom(t *testing.T) {
+	f, c := newFake(t, 64, 16, 1000, 0)
+	f.tbl8 = 1
+	ctl := attach(t, f, c, Ownership{FirstID: 10, LastID: 40, Domains: []uint32{1}})
+	var routes []Route
+	for i := range 20 {
+		routes = append(routes, v4(1, fmt.Sprintf("10.0.%d.1/32", i), gw(1)))
+	}
+	for i := range 100 {
+		routes = append(routes, v4(1, fmt.Sprintf("11.%d.0.0/16", i), gw(1)))
+	}
+	res, err := ctl.Replace(t.Context(), routes)
+	if starving(t, res, err); res.Upserted != 101 || res.Starved != 19 || f.refused > maxRefusals {
+		t.Fatalf("%+v, %d refused", res, f.refused)
+	}
+}
+
+// A route withdrawn only to free its id comes back, whatever new route took its
+// place in a full table meanwhile.
+func TestAMovingRouteKeepsItsPlace(t *testing.T) {
+	const x, y = "10.0.0.0/24", "10.1.0.0/24"
+	for _, z := range []string{"9.0.0.0/8", "10.2.0.0/24", "10.2.0.0/16"} {
+		f, c := newFake(t, 64, 16, 2, 0)
+		ctl := attach(t, f, c, Ownership{FirstID: 1, LastID: 2, Domains: []uint32{1}})
+		replace(t, ctl, v4(1, x, gw(1)), v4(1, y, gw(2)))
+		res, err := ctl.Update(t.Context(), Change{Route: v4(1, x, gw(3))}, Change{Route: v4(1, y, gw(4))}, Change{Route: v4(1, z, gw(4))})
+		starving(t, res, err)
+		if f.via(x) != gw(3).Address || f.via(y) != gw(4).Address || res.Starved != 1 {
+			t.Fatalf("%s: %+v, %v", z, res, f.routes)
+		}
+		ctl.wants(t, z)
+	}
+}
+
+// Random changes beside a small table, resolver and id range, with lost
+// answers: the wants stay right, an installed route stays, no rule stays free
+// while a route waits for one, and the refusals of a call are bounded.
+func TestRandomChangesBesideAFullTable(t *testing.T) {
+	const seeds = 300
+	prefixes := []string{"10.0.0.0/8", "10.1.0.0/16", "10.1.1.0/24", "10.1.1.128/25", "10.1.2.0/25", "10.2.0.0/16", "192.168.7.1/32", "192.168.0.0/16", "172.16.0.0/12"}
+	calls, full, unknown, both := 0, 0, 0, 0
+	for seed := range uint64(seeds) {
+		r := rand.New(rand.NewPCG(seed, 7))
+		neighbors, ids, groups := uint32(64), uint32(200), uint32(32)
+		if seed%2 == 0 {
+			neighbors, ids, groups = uint32(2+r.IntN(5)), uint32(2+r.IntN(6)), uint32(1+r.IntN(3))
+		}
+		f, c := newGroupFake(t, 512, neighbors, 64, 2+r.IntN(4), 0)
+		if seed%3 == 0 {
+			f.tbl8 = 1
+		}
+		ctl := attach(t, f, c, owning(ids, groups))
+		if seed%5 < 2 {
+			ctl.HoldUnresolved(time.Hour)
+		}
+		for step := range 30 {
+			what := fmt.Sprintf("seed %d step %d", seed, step)
+			before := maps.Clone(f.routes)
+			if r.IntN(6) == 0 {
+				f.spare, f.lose, f.fails = r.IntN(4), 1, 100*r.IntN(2)
+			}
+			refused := f.refused
+			gone := map[key]bool{}
+			var err error
+			switch r.IntN(6) {
+			case 0:
+				_, err = ctl.Resync(t.Context())
+			case 1:
+				for d := range ctl.heldFor {
+					for _, n := range d.neighbors(nil) {
+						f.answer(n, 1)
+					}
+				}
+				_, err = ctl.Settle(t.Context())
+			default:
+				var changes []Change
+				for range 1 + r.IntN(4) {
+					rt := v4(1, prefixes[r.IntN(len(prefixes))], gw(r.IntN(6)))
+					withdraw := r.IntN(3) == 0
+					gone[key{1, rt.Prefix}] = withdraw
+					if !withdraw && r.IntN(3) == 0 {
+						rt = spread(rt.Prefix.String(), gw(r.IntN(3)), gw(3+r.IntN(3)))
+					}
+					changes = append(changes, Change{Route: rt, Withdraw: withdraw})
+				}
+				_, err = ctl.Update(t.Context(), changes...)
+			}
+			f.spare, f.lose = 0, 0
+			if uncertain := (*UncertainError)(nil); errors.As(err, &uncertain) {
+				unknown++
+				f.fails = 0
+				_, err = ctl.Settle(t.Context())
+			}
+			f.fails = 0
+			f.forget()
+			if short := (*ShortageError)(nil); err != nil && !errors.As(err, &short) {
+				t.Fatalf("%s: %v", what, err)
+			}
+			calls++
+			ctl.wants(t, what)
+			if n := f.refused - refused; n > 4*maxRefusals {
+				t.Fatalf("%s: %d refusals", what, n)
+			}
+			for k := range before {
+				_, on := f.routes[k]
+				if _, waits := ctl.held[k]; !on && !gone[k] && !waits {
+					t.Fatalf("%s: lost %s; %+v", what, k.prefix, ctl.Status())
+				}
+			}
+			waiting := 0
+			for _, keys := range ctl.over {
+				waiting += len(keys)
+			}
+			if waiting != 0 {
+				full++
+				if len(ctl.starved) != 0 {
+					both++
+				}
+				if f.tbl8 == 0 && len(ctl.held) == 0 && len(f.routes) < f.v4 {
+					t.Fatalf("%s: %d routes of %d, %d wait for room", what, len(f.routes), f.v4, waiting)
+				}
+			}
+		}
+	}
+	t.Logf("%d calls: %d beside a full table, %d of them short of more, %d unknown answers", calls, full, both, unknown)
+	if full < calls/10 || unknown == 0 || both == 0 {
+		t.Fatal("the sequences do not reach what they are for")
 	}
 }

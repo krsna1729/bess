@@ -275,8 +275,12 @@ type Controller struct {
 
 	over    map[table]map[key]bool // new routes a full route table refused: neither dirty nor in any want
 	refused map[key]bool           // those of the current plan
-	tries   map[table]int          // and the refusals that found them
-	freed   map[table]int          // routes erased since the last plan, less those added
+	lacked  map[key]bool           // those before the last load or failed release, until they are planned
+	tries   map[table]*tries       // the flush's refusals, since the table last lost a route
+	freed   map[table]int          // the flush's erased routes, less those added
+	picks   map[table]int          // waiting routes the flush planned again, less those erased
+	away    map[key]bool           // routes withdrawn only to free what they use, until a flush ends well
+	added   []key                  // routes written anew, as long
 
 	planned int // keys flushes planned, so tests count the work
 	visited int // neighbors and sets flushes planned, likewise
@@ -290,10 +294,17 @@ type table struct {
 
 func (k key) table() table { return table{k.domain, k.prefix.Addr().Is6()} }
 
-// maxRefusals bounds the transactions one plan spends on finding which routes a
-// full table still takes: a longer prefix may lack a tbl8 group where others
-// fit. After that many, every other new route of the table waits with them.
+// maxRefusals bounds the transactions one flush spends on finding which routes
+// a full table still takes. A refusal does not say whether rules or tbl8 groups
+// are short, and only a longer prefix needs a group, so after that many, every
+// new route at least as long as the shortest one refused waits untried.
 const maxRefusals = 8
+
+// tries are the refusals of one table.
+type tries struct {
+	n, shortest int
+	keys        map[key]bool
+}
 
 // shortage is what starved routes lack, and whose release may help them: a
 // binding or a group may also be what makes everything desired fit.
@@ -351,7 +362,8 @@ func Attach(ctx context.Context, client *bess.Client, t Target, own Ownership) (
 		desired: map[key]dest{}, collided: map[key]bool{}, reserved: map[ref]bool{},
 		quarantine: map[ref]bool{}, dirty: map[key]bool{}, dirtyHops: map[Neighbor]bool{}, dirtySets: map[*set]bool{},
 		held: map[key]dest{}, heldFor: map[dest]map[key]bool{}, starved: map[key]bool{},
-		over: map[table]map[key]bool{}, refused: map[key]bool{}, tries: map[table]int{}, freed: map[table]int{}}
+		over: map[table]map[key]bool{}, refused: map[key]bool{}, lacked: map[key]bool{},
+		tries: map[table]*tries{}, freed: map[table]int{}, picks: map[table]int{}, away: map[key]bool{}}
 	if groups {
 		ctl.groupIDs = idRange{first: groupBit | ref(own.FirstGroup), last: groupBit | ref(own.LastGroup)}
 	}
@@ -505,7 +517,8 @@ func (c *Controller) overflow(ctx context.Context, res *Result) error {
 	}
 	idle := map[Neighbor]bool{}
 	var sets []*set
-	for k := range c.refused {
+	keys := slices.Collect(maps.Keys(c.refused))
+	for _, k := range keys {
 		t := k.table()
 		if c.over[t] == nil {
 			c.over[t] = map[key]bool{}
@@ -525,30 +538,90 @@ func (c *Controller) overflow(ctx context.Context, res *Result) error {
 	clear(c.refused)
 	t := c.newRound().trial()
 	t.idle(slices.SortedFunc(maps.Keys(idle), compareNeighbor), sets)
-	return c.commit(ctx, slices.Collect(slices.Chunk(slices.Concat(t.ungroup, t.unbind), min(MaxOps, c.budget))), res)
+	err := c.commit(ctx, slices.Collect(slices.Chunk(slices.Concat(t.ungroup, t.unbind), min(MaxOps, c.budget))), res)
+	if err != nil {
+		for _, k := range keys {
+			c.again(k) // with the next call
+			c.lacked[k] = true
+		}
+		c.retryStarved() // those of this plan are still dirty
+	}
+	return err
+}
+
+// again wants and plans a route of over.
+func (c *Controller) again(k key) {
+	c.unrefuse(k)
+	d := c.intern(c.desired[k]) // its set may have been forgotten
+	c.desired[k] = d
+	c.want(d, 1)
+	c.replan(k, d)
 }
 
 // refill plans again as many of the routes a full table refused as it lost
-// since, and reports whether there are any. Room that those cannot use, as a
-// rule without a tbl8 group, is offered to all of them by the next reread.
+// since, and reports whether there are any. Room that one of them cannot use is
+// offered to another, maxRefusals times; then it waits for a reread.
 // scale: O(routes lost), not O(routes set aside).
 func (c *Controller) refill() (any bool) {
 	for t, keys := range c.over {
-		n := c.freed[t]
+		n := min(c.freed[t], maxRefusals-c.picks[t])
 		for k := range keys {
-			if n--; n < 0 {
+			if n <= 0 {
 				break
 			}
-			c.unrefuse(k)
-			d := c.intern(c.desired[k]) // its set may have been forgotten
-			c.desired[k] = d
-			c.want(d, 1)
-			c.replan(k, d)
+			if tr := c.tries[t]; tr != nil && tr.keys[k] {
+				continue
+			}
+			n--
+			c.picks[t]++
+			c.again(k)
 			any = true
 		}
 	}
-	clear(c.freed)
 	return any
+}
+
+// barred reports whether k is a new route that maxRefusals leaves untried.
+func (c *Controller) barred(k key) bool {
+	tr := c.tries[k.table()]
+	if tr == nil || tr.n < maxRefusals || k.prefix.Bits() < tr.shortest || c.away[k] {
+		return false
+	}
+	_, old := c.applied[k]
+	return !old
+}
+
+// yield withdraws a route the flush wrote anew, for k, which was there before
+// and was withdrawn only to free what it used: one at least as long if there is
+// one, which may hold its tbl8 group. It reports whether there was any.
+func (c *Controller) yield(ctx context.Context, k key, res *Result) (bool, error) {
+	if !c.away[k] {
+		return false, nil
+	}
+	last := -1
+	for i, a := range slices.Backward(c.added) {
+		if _, on := c.applied[a]; !on || a.table() != k.table() {
+			continue
+		}
+		if last < 0 {
+			last = i
+		}
+		if a.prefix.Bits() >= k.prefix.Bits() {
+			last = i
+			break
+		}
+	}
+	if last < 0 {
+		return false, nil
+	}
+	a := c.added[last]
+	c.added = slices.Delete(c.added, last, last+1)
+	if err := c.commit(ctx, [][]op{{{kind: opErase, k: a}}}, res); err != nil {
+		return false, err
+	}
+	delete(c.away, a)
+	c.refused[a] = true
+	return true, nil
 }
 
 // unrefuse takes k from those set aside, and reports whether it was there.
@@ -855,9 +928,11 @@ func (c *Controller) load(ctx context.Context) error {
 	c.groups, c.sets = groups, sets
 	c.pinned, c.foreigners = pinned, foreigners
 	c.unstarve() // markAll plans every route
+	for _, keys := range c.over {
+		maps.Copy(c.lacked, keys)
+	}
 	clear(c.over)
 	clear(c.refused)
-	clear(c.freed)
 	idle := c.idleGroups()
 	for n, h := range hops {
 		if old := before[n]; old != nil && old.id != 0 {
@@ -1360,6 +1435,7 @@ func (c *Controller) allocate(r *idRange) (ref, bool) {
 // no room is starved: it stays as it is, and the rest is written.
 func (c *Controller) flush(ctx context.Context) (Result, error) {
 	var res Result
+	clear(c.tries)
 	for {
 		if c.eased {
 			c.retryStarved()
@@ -1370,6 +1446,10 @@ func (c *Controller) flush(ctx context.Context) (Result, error) {
 			return res, err
 		}
 		if more := c.refill(); !more && !c.eased {
+			clear(c.freed)
+			clear(c.picks)
+			clear(c.away)
+			c.added = nil
 			return res, c.shortageError()
 		}
 		// Each turn follows a release, and what a starved route has no use
@@ -1394,7 +1474,6 @@ func (r Result) plus(later Result) Result {
 func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, err error) {
 	res.Collisions = len(c.collided)
 	clear(c.refused)
-	clear(c.tries)
 	defer func() {
 		res.Waiting, res.Starved = len(c.held), c.lacking()
 		// A refused or unsent establishment frees its ids at once.
@@ -1453,6 +1532,15 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 		return res, err
 	}
 
+	if len(c.tries) != 0 {
+		keys = slices.DeleteFunc(keys, func(k key) bool {
+			if !c.wanted(k) || !c.barred(k) {
+				return false
+			}
+			c.refused[k] = true
+			return true
+		})
+	}
 	if hold {
 		var fits bool
 		if keys, fits, err = c.holdBack(ctx, keys, &res); err != nil {
@@ -1487,10 +1575,13 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 			if old != 0 && old == c.ref(d) {
 				continue
 			}
-			moves = append(moves, move{k: k, d: d, old: old, first: swapped[k]})
+			moves = append(moves, move{k: k, d: d, old: old, first: swapped[k] || c.away[k]})
 		}
 		if len(moves) == 0 {
 			break
+		}
+		if len(c.away) != 0 { // those come back before a new route takes their place
+			slices.SortStableFunc(moves, func(a, b move) int { return cmp.Compare(boolRank(!c.away[a.k]), boolRank(!c.away[b.k])) })
 		}
 		r := c.newRound()
 		deferred := r.schedule(moves, neighbors, sets)
@@ -1531,6 +1622,7 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 	if err = c.overflow(ctx, &res); err != nil {
 		return res, err
 	}
+	clear(c.lacked)
 	// Sized before the prune shrinks them.
 	nk, nh, ns := len(c.dirty), len(c.dirtyHops), len(c.dirtySets)
 	c.prune()
@@ -1545,6 +1637,8 @@ func (c *Controller) plan(ctx context.Context, hold, reread bool) (res Result, e
 // is without the old: nothing may wait then, since schedule frees as it binds.
 // In a shortage that would end every wait for as long as it lasts, so there
 // only a destination without room, after those that do not wait, is not held.
+// A route that a full table refused before a reread is not held: it would seem
+// to have room until its gateway resolved, and bind that for nothing each time.
 // scale: O(keys), and O(members) per distinct set; a covering prefix is found
 // in at most 128 lookups, only for a new route to an unresolved gateway.
 func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now []key, fits bool, err error) {
@@ -1587,7 +1681,7 @@ func (c *Controller) holdBack(ctx context.Context, keys []key, res *Result) (now
 				writes = append(writes, d.s)
 			}
 		}
-		if !wait || (old != 0 && old == c.ref(d)) || (old == 0 && !c.covered(k)) {
+		if !wait || (old != 0 && old == c.ref(d)) || (old == 0 && (c.lacked[k] || !c.covered(k))) {
 			direct = append(direct, d)
 			continue
 		}
@@ -2445,8 +2539,18 @@ func (c *Controller) commit(ctx context.Context, batches [][]op, res *Result) er
 			err := c.send(ctx, batch)
 			if i, full := c.tableFull(batch, err); full {
 				k := batch[i].k
+				if yielded, err := c.yield(ctx, k, res); err != nil {
+					return err
+				} else if yielded {
+					continue
+				}
 				c.refused[k] = true
-				c.tries[k.table()]++
+				tr := c.tries[k.table()]
+				if tr == nil {
+					tr = &tries{shortest: k.prefix.Bits(), keys: map[key]bool{}}
+					c.tries[k.table()] = tr
+				}
+				tr.n, tr.shortest, tr.keys[k] = tr.n+1, min(tr.shortest, k.prefix.Bits()), true
 				batch = c.admit(batch, i) // those before it fit
 				continue
 			}
@@ -2470,7 +2574,7 @@ func (c *Controller) admit(batch []op, from int) []op {
 	copy(kept, batch)
 	for _, o := range batch[from:] {
 		if o.kind == opUpsert {
-			if _, old := c.applied[o.k]; !old && c.tries[o.k.table()] >= maxRefusals {
+			if c.barred(o.k) {
 				c.refused[o.k] = true
 			}
 			if c.refused[o.k] {
@@ -2518,6 +2622,14 @@ func (c *Controller) send(ctx context.Context, batch []op) error {
 			return nil
 		case errors.As(err, &transport):
 			c.pending = &pending{requestID: tx.RequestID, ops: slices.Clone(batch)}
+			for _, o := range batch { // a reread would not tell
+				_, on := c.applied[o.k]
+				if o.kind == opErase && c.wanted(o.k) {
+					c.away[o.k] = true
+				} else if o.kind == opUpsert && !on && !c.away[o.k] {
+					c.added = append(c.added, o.k)
+				}
+			}
 			return &UncertainError{RequestID: tx.RequestID, Err: err}
 		case errors.As(err, &restarted), errors.As(err, &stale):
 			return fmt.Errorf("%w: %v", ErrStaleTarget, err)
@@ -2583,8 +2695,14 @@ func (c *Controller) confirm(batch []op, res *Result) {
 		case opUpsert:
 			if old, ok := c.applied[o.k]; ok {
 				c.unref(old)
-			} else if t := o.k.table(); c.freed[t] > 0 {
-				c.freed[t]--
+			} else {
+				if t := o.k.table(); c.freed[t] > 0 {
+					c.freed[t]--
+				}
+				if !c.away[o.k] {
+					c.added = append(c.added, o.k)
+				}
+				delete(c.away, o.k)
 			}
 			c.applied[o.k] = o.id
 			c.refs[o.id]++
@@ -2593,7 +2711,11 @@ func (c *Controller) confirm(batch []op, res *Result) {
 			c.unref(c.applied[o.k])
 			delete(c.applied, o.k)
 			c.freed[o.k.table()]++
+			c.picks[o.k.table()]--
 			delete(c.tries, o.k.table()) // there is room again
+			if c.wanted(o.k) {
+				c.away[o.k] = true
+			}
 			res.Erased++
 		}
 	}
