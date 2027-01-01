@@ -249,6 +249,7 @@ file is the reasoning.
 | D-229 | Routing is tested with packets in this repository: the Go live tests, the bridge, and BESS against Linux and FRR on veths | accepted (2026-12-31) |
 | D-230 | A Router solicits a new neighbor at once, then every second, eight times | accepted (2026-12-31) |
 | D-231 | The Go route controller writes multipath routes as immutable, shared next-hop groups | accepted (2027-01-01) |
+| D-232 | The host's stack gets a node's own frames by rule and rate, through a TAP per interface | accepted (2027-01-01) |
 
 
 ---
@@ -16116,3 +16117,49 @@ each of 1,500 changes. Packets: `live_routing_frr`
 spreads 64 destinations of each family over two BGP peers, withdraws one path and
 restores it with no packet lost, and finds every destination on its first path
 again.
+
+## D-232 The host's stack gets a node's own frames by rule and rate, through a TAP per interface
+
+**Status:** accepted (2027-01-01).
+**Code:** `core/route/punt.h`, `core/modules/host_punt.{h,cc}`, `RouterArg.copy_neighbor_reply_gate`.
+
+**Problem.** The Router has had gates for what it does not forward since D-162,
+and nothing to connect them to. With a NIC that BESS owns, no routing daemon,
+ping or SSH reaches the node. Every application would write its own selection
+of what is its host's: the UPF plugin had begun to.
+
+**Decision.**
+- **A module, where a graph already drops.** `HostPunt` takes a Router's punt
+  gates and a Vif's default gate. Forwarded traffic never passes it.
+- **Interfaces by address, then rules.** A frame is an interface's by MAC, and
+  for the node by any of its addresses; the first rule that matches it gives a rate or a drop. A rule is a
+  conjunction of exact header fields, which a NIC's flow rules can express.
+- **A rate per interface and rule**, across workers, in shared meters: a lock per frame handed over, none per frame forwarded.
+- **The host's end is an ordinary port.** DPDK's TAP driver makes the Linux
+  interface with the MAC it is given. No new driver.
+- **The Router delivers later fragments for the node**, which it dropped: a
+  host could not reassemble. One it would forward is still dropped.
+- **BESS keeps its own resolver.** Linux gets copies of neighbor replies, so
+  forwarding does not wait for it. It answers requests only if told to.
+
+**Prior art.** VPP's linux-cp pairs each interface with a TAP and punts after
+its IP lookup. It recommends that Linux own ARP, ND and ping, and copies ARP
+replies and announcements to it. SONiC's control-plane policing on VPP first
+ran at the device input, was found to tax forwarded traffic, and moved to the
+punt path; it limits per protocol group.
+
+**Rejected.** A classifier in front of the Router: it costs every packet.
+Stock modules (BPF, Meter, Queue, Replicate) per interface: about twenty for
+three interfaces, and none knows an address list or an announcement.
+One rate for everything: a flood at the node's address then takes BFD's room.
+An interface object that owns its port, addresses and routes: nothing needs it
+yet.
+
+**Consequences.** The Router's own addresses must be in its table as local
+routes. Rules and interfaces are fixed at Init. Offering the rules to the NIC,
+link state, and Linux's addresses are later work.
+
+**Evidence.** `modules_host_punt_test`; `RouterTest.AReplyIsCopiedToTheGateThatAsksForIt`.
+Live: `live_routing_host` sends 128,000 packets at the router's address; Linux
+receives no more than the rule's rate, all 200 BFD packets sent between them,
+and BESS forwards all 2,000 others.

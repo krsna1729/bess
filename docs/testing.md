@@ -190,6 +190,7 @@ their own `test()`.
 | `route_router_transaction_test` | 408 | 322.8 | 323.0 |
 | `utils_dpdk_memory_test` | 600 | 314.3 | 314.5 |
 | `live_routing_veth` | 432 | 339.7 | - |
+| `live_routing_host` | 416 | 327.4 | - |
 | `meter_bench` | 368 | - | 292.6 |
 | `bessctl_manifest_test` | 352 | 275.2 | 275.3 |
 | `control_api_v2_test` | 344 | 271.2 | 272.8 |
@@ -246,6 +247,7 @@ their own `test()`.
 | `modules_mpls_pop_test` | 264 | 209.8 | 211.2 |
 | `modules_nat_test` | 264 | 209.8 | 210.8 |
 | `modules_queue_test` | 264 | 209.8 | 210.6 |
+| `modules_host_punt_test` | 264 | 209.3 | - |
 | `modules_random_split_test` | 264 | 209.8 | 210.8 |
 | `modules_random_update_test` | 264 | 210.0 | 210.8 |
 | `modules_replicate_test` | 264 | 209.9 | 210.8 |

@@ -354,6 +354,9 @@ class Router final : public Module {
   // gate, else punt_local_gate_ (RouterArg.punt_neighbor_gate 0), DROP_GATE
   // meaning drop. Counted either way.
   gate_idx_t punt_neighbor_gate_ = DROP_GATE;
+  // Where a copy of each reply the resolver takes goes (D-232), DROP_GATE
+  // meaning no copy.
+  gate_idx_t copy_neighbor_reply_gate_ = DROP_GATE;
   // Which fields a group route hashes to pick its member (D-163). The proto
   // default is the whole flow, so this only differs when a graph says so.
   bess::route::FlowHashFields flow_fields_ = bess::route::FlowHashFields::kL3L4;
@@ -380,6 +383,7 @@ class Router final : public Module {
   std::atomic<uint64_t> neighbor_requests_{0};
   // Resolver input dropped before the resolver saw it.
   std::atomic<uint64_t> neighbor_input_drops_{0};
+  std::atomic<uint64_t> neighbor_copy_failures_{0};
   bess::stats::MetricSource observations_;
 };
 

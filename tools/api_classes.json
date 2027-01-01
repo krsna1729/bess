@@ -125,6 +125,7 @@
     "route/neighbor_table.h": "experimental",
     "route/neighbor_resolver.h": "experimental",
     "route/next_hop_id.h": "experimental",
+    "route/punt.h": "experimental",
     "route/route_domain.h": "experimental",
     "route/route_table.h": "experimental",
     "route/router.h": "experimental",

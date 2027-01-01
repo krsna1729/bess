@@ -220,7 +220,7 @@ chain reports `kLocalDelivery` for it before it consults either the egress or th
 where a local packet goes. The Router module's destination mode sends it to `punt_local_gate` (default: drop)
 and counts it as `local`, apart from a miss, an unresolved neighbor and a blackhole. That is the local
 delivery path in a dataplane graph: there is no kernel stack to hand the packet to, so the graph names the slow
-path. A local hop behind a `next_hop_id` is not forwarded either; the id mode has no punt gates for forwarded
+path (the host's own stack, for one: below). A local hop behind a `next_hop_id` is not forwarded either; the id mode has no punt gates for forwarded
 traffic (D-162), and refuses `punt_miss_gate` and `punt_unresolved_gate`. The one gate it uses is
 `punt_neighbor_gate`: a resolving router sends the ARP requests and Neighbor Solicitations it receives there in
 either mode (0, the default, follows `punt_local_gate`; 8192 drops them).
@@ -258,6 +258,61 @@ operations for the length of that create — the cost table's rebuild column pri
 given size, an upper bound for it (`docs/dataplane-tables.md`); later writes are ordinary live updates.
 `RemoveDomain` takes an empty domain away; removal is frozen once the router is enrolled, because the engine's
 resource holds raw FIB pointers (D-046).
+
+## The host's stack (D-232)
+
+Routing daemons, ping and SSH need an operating system's stack, and a NIC that BESS owns gives Linux nothing.
+`HostPunt` hands it what is the node's own, through a TAP per interface that BESS makes, with the interface's MAC
+and addresses. Linux sends by the same TAP, straight to the wire. Linux forwards nothing (`ip_forward=0`).
+
+```
+ wire --> Vif --> Router --> wire           TAP --> wire
+           |        | punt_local_gate, copy_neighbor_reply_gate
+           |default v
+           +---> HostPunt --> TAP
+```
+
+```yaml
+ports:
+  - {name: eth0_host, driver: PMDPort, num_rx_queues: 1, num_tx_queues: 1,
+     arg: {vdev: "net_tap0,iface=eth0h,mac=02:00:00:00:0a:01"}}
+modules:
+  - name: host
+    mclass: HostPunt
+    arg:
+      neighbor_requests: true    # Linux answers ARP and ND
+      interfaces:
+        - {mac_addr: "02:00:00:00:0a:01", addresses: [192.0.2.1, "2001:db8:1::1"], input: 0, gate: 0}
+      rules:                     # the first that matches decides
+        - {name: arp, ethertype: 0x0806, packets_per_second: 500}
+        - {name: nd, protocol: 58, hop_limit: 255, packets_per_second: 500}
+        - {name: bfd, protocol: 17, dst_port: 3784, hop_limit: 255, packets_per_second: 2000}
+        - {name: bgp_in, protocol: 6, dst_port: 179, packets_per_second: 2000}
+        - {name: bgp_out, protocol: 6, src_port: 179, packets_per_second: 2000}
+        - {name: rest, packets_per_second: 1000}
+```
+
+`tests/routing/host.py` has the whole graph. What it needs:
+
+- **Only what the graph would drop goes to `HostPunt`**, so forwarded traffic pays nothing for it.
+- **The Router must know its own addresses**: a `/32` or `/128` route each, to a next hop of kind `LOCAL`
+  (`route::DerivedRoutes` derives them; `routebridge` does not write them). Without one a default route sends what
+  is for the router away.
+- **Give each protocol that must survive a flood its own rule.** A rate is per interface and rule. What no rule
+  names is dropped and counted as `no_rule`.
+- **One input gate per link, and per VLAN.** A broadcast or multicast frame goes to every interface whose `input`
+  it came in on. `Vif` removes the tag of a frame it has no interface for, so its default gate mixes the VLANs of a
+  tagged link: split them first (`VLANSplit`), with a `Vif` and an input gate for each.
+- **A packet to an interface's MAC may be for any address listed**, as Linux takes it: list a loopback address on
+  one interface and peers reach it over all of them.
+- **One responder per address.** With `neighbor_requests` Linux answers; without it the graph must
+  (`ArpResponder`, `Vif`). Linux answers for its own link-local address either way. Linux keeps neighbors of its
+  own, so `copy_neighbor_reply_gate` gives it a copy of each reply the Router's resolver takes.
+- **Each packet handed over is a system call on the worker.** The rates bound that too.
+
+The TAPs go when bessd exits, and their addresses and routes with them. A TAP's carrier does not follow the
+NIC's link, and no address, MTU or route is copied between BESS and Linux. IPv4 broadcasts to a subnet's own
+broadcast address are not handed over.
 
 ## IPLookup is retired
 
@@ -363,13 +418,15 @@ range is adopted as the controller's; keep the graph's bindings outside it.
 
 - `live_routing_veth` compares every forwarded frame with the Linux forwarder's on the same interfaces and
   routes. Routes replaced, withdrawn, restored and moved to an unresolved gateway lose no packet. Its output
-  lists what the Router does unlike Linux: it sends no ICMP errors, drops later fragments, does not route to a
+  lists what the Router does unlike Linux: it sends no ICMP errors, drops later fragments of what it forwards, does not route to a
   connected host no route names, and does not check the MTU, the IPv4 header checksum, or loopback and multicast
   sources.
 - `live_routing_frr` does the same with FRR choosing the routes by BGP, the IPv6 ones through link-local
   gateways: paths and prefixes come and go, a peer crashes and returns, the router's FRR crashes and restarts.
   A prefix with two equal paths is spread over both, each flow on one, and loses nothing while one path is
   withdrawn and returns.
+- `live_routing_host` gives the links to BESS alone and puts Linux behind `HostPunt`: ping, TCP and BFD each way,
+  what reaches Linux and what does not, routes moved under traffic, and a flood beside BFD and forwarding.
 - `live_routing_bridge` checks the tables: collisions with the graph's defaults, a graph reapply, a restart.
 - `live_routing_sdk` runs the Go packages' live tests.
 
@@ -381,6 +438,6 @@ range is adopted as the controller's; keep the graph's bindings outside it.
   writes), D-155 (routing by destination), D-156 (groups, written from Go: D-231), D-157 (the shared chain), D-158 (lazy domains),
   D-160 (a hop that forwards nowhere), D-175 (IPv4 neighbor resolution), D-176 (IPv6 ND on the same resolver),
   D-178 (connected/local route derivation and local delivery), D-183 (IPv6 routing, families, the Router's own
-  neighbor resolution), D-184 (path health: availability, active/standby).
+  neighbor resolution), D-184 (path health: availability, active/standby), D-232 (the host's stack).
 - `examples/appliances/router/router_app.h` — R1, the reference application, and `examples/static_router` for
   the same code as a program without `bessd`.

@@ -503,7 +503,7 @@ worker, not an aggregate to add again. The built-in owners report:
 | Queue | `enqueued_packets`, `dequeued_packets`, `queue_full_packets`; `handoff_bursts`, `handoff_packets` by `worker` | Accepted, drained, or refused because the ring was full; accepted producing-worker bursts and their packets (D-222) |
 | PacketStore | `requested_drop_packets`, `ingress_dropped_packets` | Freed by a requested drop, or refused by a full ingress ring |
 | DRR | `task_runs` | Task executions on the named worker, including its historical contribution after placement moves |
-| Router | `header_write_failures`, `not_ip_frames`, `malformed_frames`, `non_initial_fragments`, `no_route_frames`, `unresolved_frames`, `ttl_expired_frames`, `blackholed_frames`, `local_frames`, `family_disabled_frames`, `link_scope_frames`, `neighbor_requests`, `neighbor_input_drops` | The owner's existing diagnostic counts; several include punts or local delivery, not only drops |
+| Router | `header_write_failures`, `not_ip_frames`, `malformed_frames`, `non_initial_fragments`, `no_route_frames`, `unresolved_frames`, `ttl_expired_frames`, `blackholed_frames`, `local_frames`, `family_disabled_frames`, `link_scope_frames`, `neighbor_requests`, `neighbor_input_drops`, `neighbor_copy_failures` | The owner's existing diagnostic counts; several include punts or local delivery, not only drops |
 
 Do not sum all observations as packet losses: a queue can enqueue and dequeue
 the same packet, and a router can count a lookup miss that it punts. Nor should
