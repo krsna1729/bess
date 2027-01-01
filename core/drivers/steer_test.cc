@@ -6,6 +6,9 @@
 
 #include <netinet/in.h>
 
+#include <array>
+#include <cstring>
+#include <new>
 #include <optional>
 #include <string>
 #include <vector>
@@ -81,6 +84,22 @@ TEST(SteerTest, APatternNamesOnlyTheFieldsGiven) {
   EXPECT_EQ(58, static_cast<const rte_flow_item_ipv6 *>(i[1].spec)->hdr.proto);
   EXPECT_EQ(0xff, static_cast<const rte_flow_item_ipv6 *>(i[1].mask)->hdr.proto);
   EXPECT_EQ(RTE_FLOW_ITEM_TYPE_END, i[2].type);
+}
+
+// net_tap refuses a mask with any other bit set, padding and reserved bits too.
+TEST(SteerTest, AnItemHasNoStrayBits) {
+  alignas(SteerPattern) std::array<unsigned char, sizeof(SteerPattern)> memory;
+  memory.fill(0xaa);
+  auto *arp = new (memory.data()) SteerPattern({.ethertype = 0x0806});
+  std::array<unsigned char, sizeof(rte_flow_item_eth)> want{}, got;
+  want[12] = want[13] = 0xff;
+  std::memcpy(got.data(), arp->items()[0].mask, got.size());
+  EXPECT_EQ(want, got);
+  want[12] = 0x08;
+  want[13] = 0x06;
+  std::memcpy(got.data(), arp->items()[0].spec, got.size());
+  EXPECT_EQ(want, got);
+  arp->~SteerPattern();
 }
 
 }  // namespace

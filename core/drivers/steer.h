@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <string>
 #include <vector>
@@ -91,6 +92,12 @@ inline std::expected<std::vector<SteerMatch>, std::string> CompileSteer(const pb
 class SteerPattern {
  public:
   explicit SteerPattern(const SteerMatch &m) {
+    // Every byte: drivers compare whole items, and clang's {} leaves the
+    // Ethernet item's padding and reserved bits as they were.
+    for (rte_flow_item_eth *i : {&eth_, &eth_mask_}) std::memset(i, 0, sizeof(*i));
+    for (rte_flow_item_ipv6 *i : {&ip6_, &ip6_mask_}) std::memset(i, 0, sizeof(*i));
+    for (rte_flow_item_udp *i : {&udp_, &udp_mask_}) std::memset(i, 0, sizeof(*i));
+    for (rte_flow_item_tcp *i : {&tcp_, &tcp_mask_}) std::memset(i, 0, sizeof(*i));
     size_t n = 0;
     if (!m.ip) {
       eth_.hdr.ether_type = rte_cpu_to_be_16(m.ethertype);
@@ -135,10 +142,10 @@ class SteerPattern {
   const rte_flow_item *items() const noexcept { return items_.data(); }
 
  private:
-  rte_flow_item_eth eth_{}, eth_mask_{};
-  rte_flow_item_ipv6 ip6_{}, ip6_mask_{};
-  rte_flow_item_udp udp_{}, udp_mask_{};
-  rte_flow_item_tcp tcp_{}, tcp_mask_{};
+  rte_flow_item_eth eth_, eth_mask_;
+  rte_flow_item_ipv6 ip6_, ip6_mask_;
+  rte_flow_item_udp udp_, udp_mask_;
+  rte_flow_item_tcp tcp_, tcp_mask_;
   std::array<rte_flow_item, 4> items_{};
 };
 
