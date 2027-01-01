@@ -36,9 +36,6 @@ MaintenanceLoop::MaintenanceLoop(ControlPlane &control, dataplane::TransactionEn
     pressure_every_ = std::max<uint64_t>(
         1, static_cast<uint64_t>(pressure_period.count() / std::max<int64_t>(1, interval.count())));
   }
-  links_every_ = std::max<uint64_t>(
-      1, static_cast<uint64_t>(std::chrono::microseconds(kLinkFollowPeriod).count() /
-                               std::max<int64_t>(1, interval.count())));
   if (interval_.count() > 0) {
     tick_hub_.set_interval(interval_);
     thread_ = std::thread([this] { Run(); });
@@ -84,7 +81,9 @@ void MaintenanceLoop::Run() {
       if (pressure_ != nullptr && ticks_.load(std::memory_order_relaxed) % pressure_every_ == 0) {
         sample = PressureMonitor::Take();
       }
-      if (ticks_.load(std::memory_order_relaxed) % links_every_ == 0) {
+      // By the clock: a tick takes longer than a short interval.
+      if (const auto now = std::chrono::steady_clock::now(); now >= links_due_) {
+        links_due_ = now + kLinkFollowPeriod;
         FollowLinks(runtime::runtime().ports());
       }
     }

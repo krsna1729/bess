@@ -16176,8 +16176,8 @@ routes on that link until a timer of its own ends them: 180 s for BGP alone.
 
 **Decision.**
 - **The TAP names the port it stands for**, `link_from`. Empty, the default, changes nothing.
-- **The maintenance loop copies the state**, every 100 ms, under the
-  control-plane lock. Only ports that ask are read. Workers do nothing.
+- **The maintenance loop copies the state**, every 100 ms (or every
+  `--maintenance_interval_us`, if longer), under the control-plane lock. Only ports that ask are read. Workers do nothing.
 - **Down when the port is down, is administratively down, or does not exist.**
   A wrong name so shows itself as a link that is never up.
 - **The carrier, not the interface.** `rte_eth_dev_set_link_down` clears a
@@ -16190,7 +16190,9 @@ outside the control-plane lock, and it still needs a first reading. Leaving it
 to a client of the `bess.port_link` event: the event comes once a second, and
 each application would need the same code and the right to change links.
 
-**Consequences.** It needs the maintenance loop (`--maintenance_interval_us`
+**Consequences.** A followed port's link is read ten times a second, where the
+pressure monitor reads every port's once. What that costs on a NIC's driver is
+not measured. It needs the maintenance loop (`--maintenance_interval_us`
 not 0). It reports what the NIC reports: a path that fails beyond the next
 switch still needs BFD. When a setting fails, a warning says so, and it is
 tried again at the next change.

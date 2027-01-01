@@ -28,6 +28,8 @@ class LinkPort final : public Port {
   void SetCarrier(bool on) override { carrier.push_back(on); }
 
   bool up = true;
+  void set_admin_up(bool on) { conf_.admin_up = on; }
+
   std::string from;
   std::vector<bool> carrier;
 };
@@ -54,9 +56,13 @@ TEST(LinkFollowTest, APortFollowsTheLinkItNamesAlone) {
   FollowLinks(ports);
   nic->up = true;
   FollowLinks(ports);
+  nic->set_admin_up(false);
+  FollowLinks(ports);
+  nic->set_admin_up(true);
+  FollowLinks(ports);
   EXPECT_EQ(0, ports.Destroy("eth0"));
   FollowLinks(ports);
-  EXPECT_EQ((std::vector<bool>{false, true, false, true, false}), tap->carrier);
+  EXPECT_EQ((std::vector<bool>{false, true, false, true, false, true, false}), tap->carrier);
   EXPECT_TRUE(other->carrier.empty());
 }
 

@@ -317,7 +317,10 @@ modules:
 
 The TAPs go when bessd exits, and their addresses and routes with them. With `link_from: eth0` in a TAP port's
 `arg`, its carrier follows that port's link (D-233): within about 100 ms of the driver reporting it, Linux and its
-daemons see the link go, and the interface keeps its addresses and routes. Without it the carrier is always on. No
+daemons see the link go, and the interface keeps its addresses and routes. The TAP must stay in bessd's
+network namespace, or its carrier stays as it was; and two ports that follow each other stay down. A source whose
+driver cannot read its link keeps the last state (`net_af_packet`, when its interface is deleted). Without
+`link_from` the carrier is always on. No
 address or route is copied between BESS and Linux. Neither is an MTU: a BESS port's is 1,500, as a TAP's is, and
 nothing in the API sets another. IPv4 broadcasts to a subnet's own
 broadcast address are not handed over.
