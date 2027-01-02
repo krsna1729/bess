@@ -30,9 +30,13 @@ using bess::utils::Ipv6Address;
 using bess::utils::Vlan;
 
 uint64_t MacToUint64(const Ethernet::Address &addr) {
-  uint64_t v = 0;
-  std::memcpy(&v, addr.bytes, Ethernet::Address::kSize);
-  return v;
+  // Two loads joined in a register: a six-byte copy into a zeroed word is read
+  // back before its stores settle, a stall on every packet.
+  uint32_t low;
+  uint16_t high;
+  std::memcpy(&low, addr.bytes, sizeof(low));
+  std::memcpy(&high, addr.bytes + sizeof(low), sizeof(high));
+  return low | (uint64_t{high} << 32);
 }
 
 }  // namespace

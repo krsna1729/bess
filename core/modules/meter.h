@@ -4,7 +4,6 @@
 #define BESS_MODULES_METER_H_
 
 #include <memory>
-#include <optional>
 #include <string>
 
 #include "framework/memory_scope.h"
@@ -130,9 +129,12 @@ class Meter final : public Module {
   ByteBasis byte_basis_ = ByteBasis::kL2;
   uint32_t byte_offset_ = 0;
 
-  // The bytes this packet is charged at `byte_basis_`, or nullopt when the
+  // The bytes this packet is charged at `byte_basis_`, or kUnmeasured when the
   // packet cannot be measured (then it is dropped, never forwarded unmetered).
-  std::optional<uint32_t> AccountedBytes(bess::PacketRef pkt) const;
+  // One integer, not an optional: an optional's two stores are read back as
+  // one word, which waits for both on every packet.
+  static constexpr int64_t kUnmeasured = -1;
+  int64_t AccountedBytes(bess::PacketRef pkt) const;
 
   int meter_id_attr_ = -1;
   // The attribute's registered name, for the one log line that names it.
