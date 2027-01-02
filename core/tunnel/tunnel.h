@@ -110,17 +110,24 @@ inline uint16_t FlowEntropyPort(std::span<const uint8_t> inner) noexcept {
 // after it. `id` 0 and DF set: tunnels do not fragment the outer packet.
 inline void WriteIpv4(uint8_t *ip, utils::be32_t src, utils::be32_t dst, uint8_t protocol,
                       uint16_t payload, uint8_t ttl = 64, uint8_t tos = 0) noexcept {
-  std::memset(ip, 0, kIpv4Bytes);
-  ip[0] = 0x45;
-  ip[1] = tos;
-  detail::Put16(ip + 2, static_cast<uint16_t>(kIpv4Bytes + payload));
-  detail::Put16(ip + 6, 0x4000);
-  ip[8] = ttl;
-  ip[9] = protocol;
+  // The words are summed from registers, then stored once: summing the header
+  // just written waits for its byte stores on every packet.
+  const uint32_t version_length =
+      utils::be32_t((uint32_t{0x45} << 24) | (uint32_t{tos} << 16) |
+                    static_cast<uint16_t>(kIpv4Bytes + payload)).raw_value();
+  const uint32_t id_fragment = utils::be32_t(0x4000).raw_value();
+  const uint32_t ttl_protocol =
+      utils::be32_t((uint32_t{ttl} << 24) | (uint32_t{protocol} << 16)).raw_value();
+  uint64_t wide = uint64_t{version_length} + id_fragment + ttl_protocol +
+                  src.raw_value() + dst.raw_value();
+  wide = (wide & 0xffffffff) + (wide >> 32);
+  const uint16_t sum = utils::FoldChecksum(static_cast<uint32_t>((wide & 0xffffffff) + (wide >> 32)));
+  std::memcpy(ip, &version_length, 4);
+  std::memcpy(ip + 4, &id_fragment, 4);
+  std::memcpy(ip + 8, &ttl_protocol, 2);
+  std::memcpy(ip + 10, &sum, 2);
   std::memcpy(ip + 12, &src, 4);
   std::memcpy(ip + 16, &dst, 4);
-  const uint16_t sum = utils::CalculateIpv4NoOptChecksum(*reinterpret_cast<const utils::Ipv4 *>(ip));
-  std::memcpy(ip + 10, &sum, 2);
 }
 
 // UDP header; checksum 0 ("checksum intent": zero is allowed for VXLAN, Geneve

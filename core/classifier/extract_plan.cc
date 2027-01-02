@@ -32,6 +32,52 @@ inline void CopyOpUnchecked(const ExtractOp &op, ConstBytes source_bytes,
   }
 }
 
+// One op over every valid row: the width is chosen once per batch, not once
+// per row.
+template <size_t Size, bool Masked>
+void CopyColumn(const ExtractOp &op, std::span<const SourceView> sources,
+                uint64_t valid, std::byte *output, size_t key_stride) noexcept {
+  const bool packet = op.source == SourceKind::kPacket;
+  const size_t from = op.source_offset;
+  const size_t size = Size != 0 ? Size : op.size;
+  [[maybe_unused]] const std::byte *mask = op.mask.data();
+  std::byte *dst = output + op.destination_offset;
+  const size_t n = sources.size();
+  for (size_t i = 0; i < n; i++, dst += key_stride) {
+    if ((valid >> i & 1) == 0) [[unlikely]] {
+      continue;
+    }
+    const std::byte *src =
+        (packet ? sources[i].packet.data() : sources[i].metadata.data()) + from;
+    if constexpr (Masked) {
+      CopyMasked(dst, src, size, mask);
+    } else {
+      CopyBytes(dst, src, size);
+    }
+  }
+}
+
+template <bool Masked>
+void CopyColumnOf(const ExtractOp &op, std::span<const SourceView> sources,
+                  uint64_t valid, std::byte *output, size_t key_stride) noexcept {
+  switch (op.size) {
+    case 1:
+      return CopyColumn<1, Masked>(op, sources, valid, output, key_stride);
+    case 2:
+      return CopyColumn<2, Masked>(op, sources, valid, output, key_stride);
+    case 4:
+      return CopyColumn<4, Masked>(op, sources, valid, output, key_stride);
+    case 8:
+      return CopyColumn<8, Masked>(op, sources, valid, output, key_stride);
+    case 16:
+      return CopyColumn<16, Masked>(op, sources, valid, output, key_stride);
+    case 32:
+      return CopyColumn<32, Masked>(op, sources, valid, output, key_stride);
+    default:
+      return CopyColumn<0, Masked>(op, sources, valid, output, key_stride);
+  }
+}
+
 bool CanCoalesce(const ExtractOp &previous, const ExtractOp &current) {
   if (!previous.mask.empty() || !current.mask.empty()) {
     return false;
@@ -191,11 +237,14 @@ uint64_t ExtractPlan::ExecuteGeneric(const ExtractPlan &plan,
                   source.metadata.size() < need_metadata)) {
       continue;
     }
-    std::byte *dst = output.data() + i * key_stride;
-    for (const ExtractOp &op : plan.ops_) {
-      CopyOpUnchecked(op, Source(source, op.source), dst);
-    }
     valid |= (uint64_t{1} << i);
+  }
+  for (const ExtractOp &op : plan.ops_) {
+    if (op.mask.empty()) {
+      CopyColumnOf<false>(op, sources, valid, output.data(), key_stride);
+    } else {
+      CopyColumnOf<true>(op, sources, valid, output.data(), key_stride);
+    }
   }
   return valid;
 }

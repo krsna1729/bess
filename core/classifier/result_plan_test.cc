@@ -159,6 +159,86 @@ TEST(ResultPlanTest, WritesPacketBytesAndMetadataInOneCall) {
   EXPECT_EQ(Byte(0), metadata[1]) << "the bytes before the field are untouched";
 }
 
+// The plan of three or more ops places field by field over the batch: every
+// width, masked and not, into both buffers, each row from its own record.
+TEST(ResultPlanTest, ManyOpPlansPlaceEveryRowsOwnRecord) {
+  const auto field = [](BufferKind destination, size_t from, size_t to, size_t size) {
+    return RuntimeResultField{.destination = destination,
+                              .value_offset = from,
+                              .destination_offset = to,
+                              .size = size};
+  };
+  RuntimeClassifierSchema schema{
+      .key_size = 1,
+      .value_size = 68,
+      .result_fields = {field(BufferKind::kMetadata, 0, 1, 1),
+                        field(BufferKind::kPacket, 1, 3, 2),
+                        field(BufferKind::kMetadata, 3, 5, 4),
+                        field(BufferKind::kPacket, 7, 7, 8),
+                        field(BufferKind::kMetadata, 15, 11, 16),
+                        field(BufferKind::kPacket, 31, 17, 32),
+                        field(BufferKind::kMetadata, 63, 30, 5)}};
+  for (const bool masked : {false, true}) {
+    if (masked) {
+      // A mask of its own for each field.
+      for (size_t k = 0; k < schema.result_fields.size(); k++) {
+        auto &f = schema.result_fields[k];
+        f.normalization.mask.assign(f.size, Byte(0x35 + 0x1d * k));
+      }
+    }
+    auto compiled = ResultPlan::Compile(schema);
+    ASSERT_TRUE(compiled);
+    ASSERT_EQ(ResultKernel::kGeneric, compiled->kernel());
+    constexpr size_t kRows = 32;
+    using Buffer = std::array<std::byte, 64>;
+    std::array<std::array<std::byte, 68>, kRows> records;
+    std::array<Buffer, kRows> packets;
+    std::array<Buffer, kRows> metadata;
+    std::vector<ConstBytes> values;
+    std::vector<DestinationView> destinations;
+    for (size_t i = 0; i < kRows; i++) {
+      for (size_t b = 0; b < records[i].size(); b++) {
+        records[i][b] = Byte((i * 37 + b * 5 + 1) & 0xff);
+      }
+      packets[i].fill(Byte(0xEE));
+      metadata[i].fill(Byte(0xEE));
+      values.emplace_back(records[i]);
+      destinations.push_back(DestinationView{.packet = MutableBytes(packets[i]),
+                                             .metadata = MutableBytes(metadata[i])});
+    }
+    ASSERT_TRUE(compiled->ApplyBatch(values, destinations));
+    for (size_t i = 0; i < kRows; i++) {
+      Buffer want_packet;
+      Buffer want_metadata;
+      want_packet.fill(Byte(0xEE));
+      want_metadata.fill(Byte(0xEE));
+      for (const auto &f : schema.result_fields) {
+        Buffer &to = f.destination == BufferKind::kPacket ? want_packet : want_metadata;
+        for (size_t b = 0; b < f.size; b++) {
+          const std::byte v = records[i][f.value_offset + b];
+          to[f.destination_offset + b] = masked ? v & f.normalization.mask[b] : v;
+        }
+      }
+      EXPECT_EQ(want_packet, packets[i]) << "row " << i << " masked " << masked;
+      EXPECT_EQ(want_metadata, metadata[i]) << "row " << i << " masked " << masked;
+    }
+
+    // One row too short fails the batch before any row is written.
+    for (size_t i = 0; i < kRows; i++) {
+      packets[i].fill(Byte(0xEE));
+      metadata[i].fill(Byte(0xEE));
+    }
+    destinations.back().metadata = MutableBytes(metadata.back()).first(34);
+    EXPECT_FALSE(compiled->ApplyBatch(values, destinations));
+    Buffer untouched;
+    untouched.fill(Byte(0xEE));
+    for (size_t i = 0; i < kRows; i++) {
+      EXPECT_EQ(untouched, packets[i]) << i;
+      EXPECT_EQ(untouched, metadata[i]) << i;
+    }
+  }
+}
+
 TEST(ResultPlanTest, RejectsOffsetsThePackedFormCannotHold) {
   RuntimeClassifierSchema schema{
       .key_size = 1,

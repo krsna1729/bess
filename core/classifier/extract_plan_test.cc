@@ -510,6 +510,67 @@ TEST(ExtractPlanTest, SingleOpKernelsMatchTheGenericPath) {
   }
 }
 
+// The plan of three or more ops copies field by field over the batch: every
+// width, masked and not, from both sources, with too-short rows among the
+// others, gives what a row-by-row copy gives.
+TEST(ExtractPlanTest, ManyOpPlansMatchTheReferenceRowByRow) {
+  // Gaps between the source fields keep the plan from joining them.
+  RuntimeClassifierSchema schema{
+      .key_size = 68,
+      .key_fields = {{SourceKind::kPacket, 1, 0, 1},
+                     {SourceKind::kMetadata, 3, 1, 2},
+                     {SourceKind::kPacket, 5, 3, 4},
+                     {SourceKind::kMetadata, 7, 7, 8},
+                     {SourceKind::kPacket, 11, 15, 16},
+                     {SourceKind::kMetadata, 17, 31, 32},
+                     {SourceKind::kPacket, 30, 63, 5}}};
+  for (const bool masked : {false, true}) {
+    if (masked) {
+      // A mask of its own for each field.
+      for (size_t f = 0; f < schema.key_fields.size(); f++) {
+        auto &field = schema.key_fields[f];
+        field.normalization.mask.assign(field.size, Byte(0x35 + 0x1d * f));
+      }
+    }
+    auto compiled = ExtractPlan::Compile(schema);
+    ASSERT_TRUE(compiled);
+    ASSERT_EQ(ExtractKernel::kGeneric, compiled->kernel());
+    constexpr size_t kRows = 32;
+    constexpr size_t kStride = 72;
+    std::array<std::array<std::byte, 64>, kRows> packets;
+    std::array<std::array<std::byte, 64>, kRows> metadata;
+    std::vector<SourceView> sources;
+    for (size_t i = 0; i < kRows; i++) {
+      for (size_t b = 0; b < 64; b++) {
+        packets[i][b] = Byte((i * 37 + b * 5 + 1) & 0xff);
+        metadata[i][b] = Byte((i * 11 + b * 7 + 2) & 0xff);
+      }
+      // Every fifth packet is one byte too short, every seventh row's
+      // metadata.
+      sources.push_back(SourceView{ConstBytes(packets[i]).first(i % 5 == 4 ? 34 : 35),
+                                   ConstBytes(metadata[i]).first(i % 7 == 6 ? 48 : 49)});
+    }
+    std::vector<std::byte> keys(kRows * kStride, Byte(0xEE));
+    std::vector<std::byte> want = keys;
+    uint64_t want_valid = 0;
+    for (size_t i = 0; i < kRows; i++) {
+      if (i % 5 == 4 || i % 7 == 6) {
+        continue;
+      }
+      const MutableBytes key = MutableBytes(want).subspan(i * kStride, schema.key_size);
+      ASSERT_TRUE(ReferenceExtract(schema, sources[i], key));
+      for (const auto &field : schema.key_fields) {
+        for (size_t b = 0; b < field.normalization.mask.size(); b++) {
+          key[field.key_offset + b] &= field.normalization.mask[b];
+        }
+      }
+      want_valid |= uint64_t{1} << i;
+    }
+    EXPECT_EQ(want_valid, compiled->ExecuteBatch(sources, MutableBytes(keys), kStride));
+    EXPECT_EQ(want, keys) << "masked " << masked;
+  }
+}
+
 // Compile keeps the single-op kernels for single-op plans: two ops that do
 // not coalesce take the two-op kernel, three the generic one.
 TEST(ExtractPlanTest, MultiOpPlansDoNotTakeASingleOpKernel) {

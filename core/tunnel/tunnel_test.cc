@@ -110,6 +110,35 @@ TEST(TunnelTest, VxlanEncapDecapRoundTrip) {
   EXPECT_EQ(0, hdr[15]);
 }
 
+// The IPv4 header's fields and its checksum, over random fields and the ones
+// whose sum carries most and least.
+TEST(TunnelTest, Ipv4HeaderFieldsAndChecksum) {
+  std::mt19937 rng(7);
+  for (int i = 0; i < 20000; i++) {
+    const uint32_t fill = i == 0 ? 0 : 0xffffffff;
+    const uint32_t src = i < 2 ? fill : static_cast<uint32_t>(rng());
+    const uint32_t dst = i < 2 ? fill : static_cast<uint32_t>(rng());
+    const uint32_t r = i < 2 ? fill : static_cast<uint32_t>(rng());
+    const auto tos = static_cast<uint8_t>(r);
+    const auto ttl = static_cast<uint8_t>(r >> 8);
+    const auto protocol = static_cast<uint8_t>(r >> 16);
+    const auto payload = static_cast<uint16_t>(i < 2 ? fill & 0xffeb : rng() % 65516);
+    uint8_t ip[kIpv4Bytes];
+    std::memset(ip, 0xEE, sizeof(ip));
+    WriteIpv4(ip, be32_t(src), be32_t(dst), protocol, payload, ttl, tos);
+    const uint8_t want[10] = {0x45, tos,
+                              static_cast<uint8_t>((kIpv4Bytes + payload) >> 8),
+                              static_cast<uint8_t>(kIpv4Bytes + payload),
+                              0, 0, 0x40, 0, ttl, protocol};
+    ASSERT_EQ(0, std::memcmp(want, ip, sizeof(want))) << i;
+    ASSERT_EQ(src, static_cast<uint32_t>(detail::Get16(ip + 12)) << 16 | detail::Get16(ip + 14));
+    ASSERT_EQ(dst, static_cast<uint32_t>(detail::Get16(ip + 16)) << 16 | detail::Get16(ip + 18));
+    const auto &header = *reinterpret_cast<const utils::Ipv4 *>(ip);
+    ASSERT_TRUE(utils::VerifyIpv4NoOptChecksum(header)) << i;
+    ASSERT_EQ(utils::CalculateIpv4NoOptChecksum(header), header.checksum) << i;
+  }
+}
+
 // A chained packet: the outer and VXLAN headers in the first segment, the
 // inner frame continuing past it.
 TEST(TunnelTest, VxlanDecapFromTheFirstSegment) {

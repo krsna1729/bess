@@ -164,14 +164,14 @@ int Meter::OnEvent(bess::Event event) {
   return 0;
 }
 
-std::optional<uint32_t> Meter::AccountedBytes(bess::PacketRef pkt) const {
+int64_t Meter::AccountedBytes(bess::PacketRef pkt) const {
   const uint32_t frame_len = pkt.total_len();
   if (byte_basis_ == ByteBasis::kL2) {
     return frame_len;
   }
   if (byte_basis_ == ByteBasis::kCustom) {
     if (frame_len < byte_offset_) {
-      return std::nullopt;
+      return kUnmeasured;
     }
     return frame_len - byte_offset_;
   }
@@ -179,7 +179,7 @@ std::optional<uint32_t> Meter::AccountedBytes(bess::PacketRef pkt) const {
   // L3 and L4 parse the IP header at byte_offset_: its version, IHL and
   // lengths live in the first six bytes (options may be in a later segment).
   if (pkt.head_len() < byte_offset_ + 4) {
-    return std::nullopt;
+    return kUnmeasured;
   }
   const uint8_t *ip = pkt.head_data<const uint8_t *>() + byte_offset_;
   const uint8_t version = static_cast<unsigned>(ip[0]) >> 4u;
@@ -188,7 +188,7 @@ std::optional<uint32_t> Meter::AccountedBytes(bess::PacketRef pkt) const {
     const uint32_t total = (static_cast<uint32_t>(ip[2]) << 8u) | ip[3];
     if (ihl < sizeof(bess::utils::Ipv4) || total < ihl ||
         frame_len < byte_offset_ + total) {
-      return std::nullopt;
+      return kUnmeasured;
     }
     return byte_basis_ == ByteBasis::kL4 ? total - ihl : total;
   }
@@ -198,29 +198,29 @@ std::optional<uint32_t> Meter::AccountedBytes(bess::PacketRef pkt) const {
     // 2675 gives a jumbogram length 0 and puts the real length in a Jumbo
     // Payload option inside a Hop-by-Hop header, which is the next header.
     if (pkt.head_len() < byte_offset_ + 6) {
-      return std::nullopt;
+      return kUnmeasured;
     }
     const uint32_t payload = (static_cast<uint32_t>(ip[4]) << 8u) | ip[5];
     if (payload == 0) {
       if (pkt.head_len() < byte_offset_ + 7) {
-        return std::nullopt;  // cannot see the next header
+        return kUnmeasured;  // cannot see the next header
       }
       if (ip[6] == 0) {
-        return std::nullopt;  // a Hop-by-Hop header at length 0: jumbogram
+        return kUnmeasured;  // a Hop-by-Hop header at length 0: jumbogram
                               // (or malformed), which these bases cannot size
       }
       if (frame_len < byte_offset_ + 40) {
-        return std::nullopt;
+        return kUnmeasured;
       }
       return byte_basis_ == ByteBasis::kL4 ? 0 : 40;
     }
     const uint32_t total = 40 + payload;  // the fixed IPv6 header
     if (frame_len < byte_offset_ + total) {
-      return std::nullopt;
+      return kUnmeasured;
     }
     return byte_basis_ == ByteBasis::kL4 ? payload : total;
   }
-  return std::nullopt;  // not an IP packet
+  return kUnmeasured;  // not an IP packet
 }
 
 void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
@@ -247,15 +247,14 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
   const uint64_t now = meter::MeterNow();
   const size_t levels = levels_;
   std::array<bool, bess::PacketBatch::kMaxBurst> alive;
-  std::array<std::optional<uint32_t>, bess::PacketBatch::kMaxBurst> costs;
+  std::array<int64_t, bess::PacketBatch::kMaxBurst> costs;
   for (int i = 0; i < cnt; i++) {
     gates[i] = kGreenGate;
     alive[i] = true;
     // The packet's charge is level-independent; a packet the basis cannot
     // measure is dropped at its first non-zero meter id. A packet-rate meter
     // charges one unit whatever the frame, so it does not consult the basis.
-    costs[i] = packets_ ? std::optional<uint32_t>(1)
-                        : AccountedBytes(batch->packet(i));
+    costs[i] = packets_ ? 1 : AccountedBytes(batch->packet(i));
   }
   // One pass per level, over the packets the levels before it let live: a
   // packet a level marks red is not charged to the levels after it, so the
@@ -280,7 +279,7 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
       if (ids[i].value() == 0) {
         continue;  // no meter at this level
       }
-      if (!costs[i]) {
+      if (costs[i] == kUnmeasured) {
         // The configured accounting cannot measure this packet (a short
         // frame, a non-IP one, a malformed header): dropping it is the only
         // answer that does not forward it unmetered.
@@ -296,7 +295,7 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
         alive[i] = false;
         continue;
       }
-      const uint32_t cost = costs[i].value_or(0);
+      const auto cost = static_cast<uint32_t>(costs[i]);
       const meter::MeterColor color = state->CheckColorAware(
           now, cost, static_cast<meter::MeterColor>(gates[i]));
       // MeterColor's values are the output gates: green 0, yellow 1, red 2.

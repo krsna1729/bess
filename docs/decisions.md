@@ -11832,6 +11832,13 @@ is independent of the op count: a bucket is one size class, so the copy width is
 is hoisted out of the loop. Wiring `Acl` and `ExactMatch` to emit these schemas is the next commit; until then
 no module uses the plan, and the old packet-only fields are gone rather than kept beside it.
 
+**Amended (2027-01-02).** Ops are no longer grouped: they keep the order of the coalesced fields, and a plan of
+three or more runs each op over the whole batch, choosing its width and mask state once per op and batch. It
+checks every row first, so a short one leaves all of them unwritten. The groups were walked again for every
+packet; `ExtractPlan`'s many-op kernel changed the same way. In the UPF's session graph the two together took
+19 (uplink) and 22 (downlink) cycles per packet less. `ManyOpPlansPlaceEveryRowsOwnRecord`,
+`ManyOpPlansMatchTheReferenceRowByRow`.
+
 ## D-170 A large resource is read as bounded pages, not one message
 
 **Status:** accepted (2026-10-20; the streamed read the 64 MiB ceiling asked for).
