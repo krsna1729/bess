@@ -96,6 +96,7 @@ Columns:
 | Bridge | flood group members | 64 | `Fdb::kMaxFloodGroup` | No | refused |
 | Bridge | domains; interface ids | 65,535; 65,535 | `MacTable::kMaxDomains`, `kMaxValue` | `max_domains` up to the bound | refused |
 | Meter | meters | default 1,024 | `MeterArg.capacity` | yes (up to the id width) | EINVAL |
+| Meter | bytes added per packet | -255 to 255 | `Meter::Init` (`meter.cc`) | `MeterArg.byte_adjust` | EINVAL |
 | Meter | meter ids per packet (levels) | 8 | `kMetadataAttrMaxSize / 4` | `MeterArg.levels` 1–8 | EINVAL |
 | Meter | index depth (D-199) | 64 ids per leaf, 256 children per inner node, at most 4 inner levels (2 up to 4M ids, 3 up to 2^30): every 32-bit id | `detail::kMeterMaxLevels` (`meter/meter_set.h`) | No (follows from the capacity) | — |
 | PacketStore | flow ids with limits of their own (`<module>/flows` entries) | default 65,536 (ids 1–65,536; 9 bytes each, admitted at init) | `PacketStore::kDefaultFlowCapacity` (`modules/packet_store.h`), `PacketStoreArg.flow_capacity` | yes (up to the id width) | an upsert past it refuses the transaction; an erase past it is a no-op |

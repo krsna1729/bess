@@ -82,6 +82,14 @@ CommandResponse Meter::Init(const bess::pb::MeterArg &arg) {
   if (byte_basis_ == ByteBasis::kL2 && byte_offset_ != 0) {
     return CommandFailure(EINVAL, "byte_offset must be 0 for the L2 basis");
   }
+  byte_adjust_ = arg.byte_adjust();
+  if (byte_adjust_ < -255 || byte_adjust_ > 255) {
+    return CommandFailure(EINVAL, "byte_adjust must be -255 to 255");
+  }
+  if (byte_adjust_ != 0 &&
+      arg.cost() == bess::pb::MeterArg::METER_COST_PACKETS) {
+    return CommandFailure(EINVAL, "byte_adjust needs a meter that counts bytes");
+  }
   if (arg.capacity() > std::numeric_limits<meter::MeterId::rep_type>::max()) {
     return CommandFailure(EINVAL, "meter capacity exceeds valid meter ids");
   }
@@ -255,6 +263,9 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
     // measure is dropped at its first non-zero meter id. A packet-rate meter
     // charges one unit whatever the frame, so it does not consult the basis.
     costs[i] = packets_ ? 1 : AccountedBytes(batch->packet(i));
+    if (costs[i] != kUnmeasured) {
+      costs[i] = std::max<int64_t>(0, costs[i] + byte_adjust_);
+    }
   }
   // One pass per level, over the packets the levels before it let live: a
   // packet a level marks red is not charged to the levels after it, so the

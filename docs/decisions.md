@@ -252,6 +252,7 @@ file is the reasoning.
 | D-232 | The host's stack gets a node's own frames by rule and rate, through a TAP per interface | accepted (2027-01-01) |
 | D-233 | A TAP's carrier follows the link of the port it stands for | accepted (2027-01-01) |
 | D-234 | A port asks its device to put chosen frames on a receive queue of their own | accepted (2027-01-01) |
+| D-235 | A meter's byte count takes a fixed per-packet adjustment | accepted (2027-01-02) |
 
 
 ---
@@ -16261,3 +16262,28 @@ protocols on it suffer together; `HostPunt`'s rates still hold.
 out: 512 of 512 frames that a rule names are on the last queue, against 126 of
 512 through `net_af_packet`, which takes no rules; all 896 arrive through both.
 Not tried on a physical NIC.
+
+## D-235 A meter's byte count takes a fixed per-packet adjustment
+
+**Status:** accepted (2027-01-02).
+**Code:** `MeterArg.byte_adjust`, `Meter::MeterBatch`.
+
+**Problem.** A rate is a rate of something. RFC 2697 and RFC 2698 count IP
+packets with "the IP header, but not link specific headers"; MEF 10.4 counts
+the Ethernet service frame; a broadband gateway rates a subscriber line whose
+encapsulation is added after it (TR-101 issue 2, section 3.9.5).
+`byte_basis` gives the first two. Nothing gave the third, because the bytes
+are not in the packet.
+
+**Decision.**
+- **One signed number, added to the basis**, set when the module is created.
+  A charge stops at 0. It applies to every meter of the module, as the basis
+  does: both describe the link, not the subscriber.
+- **-255 to 255**, which covers the framing of any link that adds a fixed
+  number of bytes. ATM's cell padding depends on the length and is not covered.
+- **Refused with `METER_COST_PACKETS`**, where it has no meaning.
+- **An unmeasurable packet is still dropped.** The adjustment does not make it
+  measurable.
+
+**Evidence.** `SessionPipelineTest.TheAccountingBasisChoosesTheChargedBytes`,
+`TheAccountingBasisIsValidated`.
