@@ -128,6 +128,7 @@ class Meter final : public Module {
   enum class ByteBasis : uint8_t { kL2, kL3, kL4, kCustom };
   ByteBasis byte_basis_ = ByteBasis::kL2;
   uint32_t byte_offset_ = 0;
+  int32_t byte_adjust_ = 0;  // added to each packet's bytes, floor 0
 
   // The bytes this packet is charged at `byte_basis_`, or kUnmeasured when the
   // packet cannot be measured (then it is dropped, never forwarded unmetered).

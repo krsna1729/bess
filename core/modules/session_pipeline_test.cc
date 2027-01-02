@@ -1932,12 +1932,14 @@ TEST_F(SessionPipelineTest, TheAccountingBasisChoosesTheChargedBytes) {
   // The gate the one packet leaves on under `basis` and a committed burst of
   // `cbs` bytes.
   const auto gate_for = [&](bess::pb::MeterByteBasis basis, uint32_t off,
-                            const Bytes &pkt, uint32_t cbs) -> int {
+                            const Bytes &pkt, uint32_t cbs,
+                            int32_t adjust = 0) -> int {
     const std::string name = "mt_basis_" + std::to_string(next++);
     bess::pb::MeterArg marg;
     marg.set_capacity(16);
     marg.set_byte_basis(basis);
     marg.set_byte_offset(off);
+    marg.set_byte_adjust(adjust);
     Meter *mt = static_cast<Meter *>(Create("Meter", name, Pack(marg)));
     EXPECT_NE(nullptr, mt);
     auto r = Apply({
@@ -1965,9 +1967,10 @@ TEST_F(SessionPipelineTest, TheAccountingBasisChoosesTheChargedBytes) {
     return 3;  // dropped
   };
   const auto expect_cost = [&](bess::pb::MeterByteBasis basis, uint32_t off,
-                               const Bytes &pkt, uint32_t bytes) {
-    EXPECT_EQ(0, gate_for(basis, off, pkt, bytes)) << bytes;
-    EXPECT_EQ(1, gate_for(basis, off, pkt, bytes - 1)) << bytes;
+                               const Bytes &pkt, uint32_t bytes,
+                               int32_t adjust = 0) {
+    EXPECT_EQ(0, gate_for(basis, off, pkt, bytes, adjust)) << bytes;
+    EXPECT_EQ(1, gate_for(basis, off, pkt, bytes - 1, adjust)) << bytes;
   };
 
   expect_cost(bess::pb::METER_BYTE_BASIS_L2, 0, udp, udp.size());
@@ -1977,6 +1980,15 @@ TEST_F(SessionPipelineTest, TheAccountingBasisChoosesTheChargedBytes) {
   expect_cost(bess::pb::METER_BYTE_BASIS_L3, 14, v6, 52);    // 40 + 12
   expect_cost(bess::pb::METER_BYTE_BASIS_L4, 14, v6, 12);
   expect_cost(bess::pb::METER_BYTE_BASIS_CUSTOM, 14, udp, 32);
+
+  // byte_adjust is added to whichever basis counts, and stops at zero.
+  expect_cost(bess::pb::METER_BYTE_BASIS_L3, 14, udp, 32 + 38, 38);
+  expect_cost(bess::pb::METER_BYTE_BASIS_L2, 0, udp, udp.size() - 14, -14);
+  EXPECT_EQ(0, gate_for(bess::pb::METER_BYTE_BASIS_L3, 14, udp, 1, -255))
+      << "a charge below zero counts as zero";
+  const Bytes not_ip(64, 0);
+  EXPECT_EQ(3, gate_for(bess::pb::METER_BYTE_BASIS_L3, 14, not_ip, 1000, 38))
+      << "an unmeasurable packet stays dropped";
 
   // An empty IPv6 packet (Next Header 59) is measurable: 40 bytes at L3 and
   // an empty transport segment at L4.
@@ -2086,6 +2098,16 @@ TEST_F(SessionPipelineTest, TheAccountingBasisIsValidated) {
   bess::pb::MeterArg unknown;
   unknown.set_byte_basis(static_cast<bess::pb::MeterByteBasis>(7));
   EXPECT_NE("", h.CreateError("Meter", unknown));
+
+  for (const int32_t adjust : {-256, 256}) {
+    bess::pb::MeterArg far;
+    far.set_byte_adjust(adjust);
+    EXPECT_NE("", h.CreateError("Meter", far)) << adjust;
+  }
+  bess::pb::MeterArg packets;
+  packets.set_cost(bess::pb::MeterArg::METER_COST_PACKETS);
+  packets.set_byte_adjust(14);
+  EXPECT_NE("", h.CreateError("Meter", packets));
 }
 
 // A packet-rate meter charges one unit per packet, whatever its length: a
