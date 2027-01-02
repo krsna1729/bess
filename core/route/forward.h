@@ -232,7 +232,8 @@ inline FrameRoute ResolveFrame(const Router &router, RouteDomainId domain,
   if (!forward_internal::Routable(router, p, out)) {
     return out;
   }
-  const uint32_t hash = forward_internal::FrameHash(p, out.family, fields);
+  const uint32_t hash =
+      router.has_groups() ? forward_internal::FrameHash(p, out.family, fields) : 0;
   const NextHop *hop;
   if (out.family == L3Family::kIpv4) {
     // The destination in the LPM's own order (host order, whatever the host
@@ -316,6 +317,9 @@ inline void ResolveFrames(const Router &router, RouteDomainId domain,
   const NextHop *hops6[Router::kMaxBatch];
   size_t n4 = 0;
   size_t n6 = 0;
+  // Only a group route reads the hash, and a router sized for no group never
+  // gets one.
+  const bool hashed = router.has_groups();
   for (size_t i = 0; i < frames.size(); i++) {
     packet::ParsedFrame p;
     const packet::ParseStatus parsed =
@@ -327,7 +331,8 @@ inline void ResolveFrames(const Router &router, RouteDomainId domain,
     if (!forward_internal::Routable(router, p, out[i])) {
       continue;
     }
-    const uint32_t hash = forward_internal::FrameHash(p, out[i].family, fields);
+    const uint32_t hash =
+        hashed ? forward_internal::FrameHash(p, out[i].family, fields) : 0;
     if (out[i].family == L3Family::kIpv4) {
       utils::be32_t dst;
       std::memcpy(&dst, p.dst.data(), sizeof(dst));

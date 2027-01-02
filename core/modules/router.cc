@@ -1643,7 +1643,7 @@ void Router::RouteIds(bess::PacketBatch *batch, const route::NextHopId *ids,
                                        ? route::L3Family::kIpv6
                                        : route::L3Family::kIpv4;
     bess::PacketHandle handle = pkt.handle();
-    if (!bess::packet::EnsureWritable(handle)) {
+    if (!bess::packet::WritableHead(handle, 0)) {
       gates[i] = DROP_GATE;
       header_write_failures_.fetch_add(1, std::memory_order_relaxed);
       continue;
@@ -1657,7 +1657,7 @@ void Router::RouteIds(bess::PacketBatch *batch, const route::NextHopId *ids,
       }
       continue;
     }
-    // The parse ran before EnsureWritable, and the copy may have resegmented
+    // The parse ran before WritableHead, and the copy may have resegmented
     // the frame: where the header is is re-established, not assumed. Writing
     // it through a stale offset would touch bytes outside this segment.
     if (!HeaderFits(writable, family, parsed.l3_offset)) {
@@ -1851,7 +1851,7 @@ void Router::ResolveRun(bess::PacketBatch *batch, int begin, int end,
     // the batch's handle.
     bess::PacketRef pkt = batch->packet(i);
     bess::PacketHandle handle = pkt.handle();
-    if (!bess::packet::EnsureWritable(handle)) {
+    if (!bess::packet::WritableHead(handle, 0)) {
       header_write_failures_.fetch_add(1, std::memory_order_relaxed);
       continue;
     }

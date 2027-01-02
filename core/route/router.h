@@ -418,6 +418,10 @@ class Router {
 
   bool has_ipv4() const noexcept { return domain_config_.ipv4.has_value(); }
   bool has_ipv6() const noexcept { return domain_config_.ipv6.has_value(); }
+  // Whether the router was created with room for next-hop groups (max_groups):
+  // fixed for its life, so a caller that hashes flows only for a group may
+  // test it once per batch.
+  bool has_groups() const noexcept { return group_references_.size() > 1; }
 
   // The FIBs (route tables) that exist across all domains, per family,
   // whether or not routed yet (an IPv6 table counts once, however many

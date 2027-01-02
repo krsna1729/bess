@@ -1373,6 +1373,71 @@ TEST_F(RouterTest, ASharedFrameIsCopiedBeforeTheTtlIsWritten) {
   }
 }
 
+// Chains a clone of each packet behind a copy of it: the first segment is the
+// packet's own, the second's bytes are shared with the original, which stays
+// with this module.
+class TailSharer final : public Module {
+ public:
+  static const gate_idx_t kNumIGates = 1;
+  static const gate_idx_t kNumOGates = 1;
+
+  TailSharer() { max_allowed_workers_ = Worker::kMaxWorkers; }
+
+  void ProcessBatch(Context *ctx, bess::PacketBatch *batch) override {
+    for (int i = 0; i < batch->cnt(); i++) {
+      bess::PacketHandle original = batch->packet(i).handle();
+      kept_.push_back(original);
+      bess::PacketHandle head = rte_pktmbuf_copy(original, original->pool, 0, UINT32_MAX);
+      bess::PacketHandle tail = bess::PacketClone(original);
+      ASSERT_NE(nullptr, head);
+      ASSERT_NE(nullptr, tail);
+      ASSERT_EQ(0, rte_pktmbuf_chain(head, tail));
+      batch->handles()[i] = head;
+    }
+    RunNextModule(ctx, batch);
+  }
+
+  std::vector<bess::PacketHandle> kept_;
+};
+
+ADD_MODULE(TailSharer, "router_test_tail_sharer",
+           "test: chains a clone of each packet behind a copy of it")
+
+// Both modes write the first segment only: a packet whose later segment is
+// shared is forwarded, and the other holder's bytes stay as they were.
+class RouterSharedTailTest : public RouterTest {
+ protected:
+  void Forward(bool by_id) {
+    Router *rt = by_id ? MakeRouter(1, "02:00:00:00:00:bb", "02:00:00:00:00:aa",
+                                    bess::pb::ROUTER_NEIGHBOR_STATE_RESOLVED)
+                       : MakeDestinationRouter();
+    ASSERT_NE(nullptr, rt);
+    if (!by_id) {
+      MakeHop(rt, 1, 1, "02:00:00:00:00:bb", "02:00:00:00:00:aa");
+      MakeRoute(rt, "10.0.0.0", 8, 0, 1);
+    }
+    TailSharer *sharer = dynamic_cast<TailSharer *>(h_.Create(
+        "TailSharer", bess::pb::EmptyArg(), by_id ? "tail_id" : "tail_dst"));
+    ASSERT_NE(nullptr, sharer);
+    Module *writer = by_id ? MakeWriter(1) : MakeDomainWriter(0);
+    ASSERT_EQ(0, ModuleGraph::ConnectModules(sharer, 0, writer, 0, true));
+    ASSERT_EQ(0, ModuleGraph::ConnectModules(writer, 0, rt, 0, true));
+
+    const Bytes frame = FrameTo("10.1.2.3");
+    auto out = h_.RunPipeline(sharer, 0, {frame}, rt, {1});
+
+    ASSERT_EQ(1u, out[1].size());
+    EXPECT_EQ(63, TtlOf(out[1][0]));
+    EXPECT_EQ(0u, rt->header_write_failures());
+    ASSERT_EQ(1u, sharer->kept_.size());
+    EXPECT_EQ(frame, BytesOf(sharer->kept_[0])) << "the shared bytes are untouched";
+    bess::PacketFree(sharer->kept_[0]);
+  }
+};
+
+TEST_F(RouterSharedTailTest, ByDestination) { Forward(false); }
+TEST_F(RouterSharedTailTest, ByNextHopId) { Forward(true); }
+
 // A frame to `dst` whose flow -- the addresses and ports a group route hashes
 // to pick a member (route::FlowHash) -- differs by its ports.
 Bytes FlowFrame(const char *dst, uint16_t src_port, uint16_t dst_port) {
