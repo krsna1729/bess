@@ -39,6 +39,22 @@ uint64_t MacToUint64(const Ethernet::Address &addr) {
   return low | (uint64_t{high} << 32);
 }
 
+// An untagged IPv6 frame that carries a Neighbor Solicitation or Advertisement
+// directly after its IPv6 header. By its type bytes alone: a malformed one is
+// neighbor resolution's to refuse, not traffic.
+bool IsNeighborDiscovery(bess::PacketRef pkt) {
+  constexpr size_t kNextHeader = sizeof(Ethernet) + 6;
+  constexpr size_t kIcmpType = sizeof(Ethernet) + bess::route::kIpv6HeaderSize;
+  if (pkt.head_len() <= kIcmpType) {
+    return false;
+  }
+  const auto *frame = pkt.head_data<const uint8_t *>();
+  const uint8_t type = frame[kIcmpType];
+  return frame[kNextHeader] == bess::route::kIpv6NextHeaderIcmpv6 &&
+         (type == static_cast<uint8_t>(bess::route::NdType::kNeighborSolicitation) ||
+          type == static_cast<uint8_t>(bess::route::NdType::kNeighborAdvertisement));
+}
+
 }  // namespace
 
 // The interfaces are the "<module>/interfaces" resource (D-129); the class
@@ -227,6 +243,9 @@ CommandResponse Vif::Init(const bess::pb::VifArg &arg) {
     add_arg.set_ipv6_addr(iface_pb.ipv6_addr());
     add_arg.set_route_domain(iface_pb.route_domain());
     add_arg.set_gate(iface_pb.gate());
+    if (iface_pb.has_neighbor_gate()) {
+      add_arg.set_neighbor_gate(iface_pb.neighbor_gate());
+    }
 
     CommandResponse ret = Add(add_arg);
     if (ret.error().code() != 0) {
@@ -252,6 +271,11 @@ CommandResponse Vif::Init(const bess::pb::VifArg &arg) {
               return std::unexpected("invalid output gate: " +
                                      std::to_string(value.gate()));
             }
+            if (value.has_neighbor_gate() &&
+                !bess::IsValidGateValue(value.neighbor_gate())) {
+              return std::unexpected("invalid neighbor gate: " +
+                                     std::to_string(value.neighbor_gate()));
+            }
             // add masks the VLAN; a value must read back as written.
             if (value.vlan() > 0x0FFF) {
               return std::unexpected("invalid VLAN: " +
@@ -261,6 +285,10 @@ CommandResponse Vif::Init(const bess::pb::VifArg &arg) {
             iface.vlan = static_cast<uint16_t>(value.vlan());
             iface.route_domain = value.route_domain();
             iface.gate = static_cast<gate_idx_t>(value.gate());
+            iface.neighbor_gate =
+                value.has_neighbor_gate()
+                    ? static_cast<gate_idx_t>(value.neighbor_gate())
+                    : iface.gate;
             if (!value.mac_addr().empty() &&
                 !iface.mac_addr.FromString(value.mac_addr())) {
               return std::unexpected("invalid MAC address: '" +
@@ -302,6 +330,9 @@ CommandResponse Vif::Init(const bess::pb::VifArg &arg) {
               }
               value.set_route_domain(iface.route_domain);
               value.set_gate(iface.gate);
+              if (iface.neighbor_gate != iface.gate) {
+                value.set_neighbor_gate(iface.neighbor_gate);
+              }
               visit(key, value);
             }
           },
@@ -336,6 +367,10 @@ CommandResponse Vif::Add(const bess::pb::VifCommandAddArg &arg) {
   if (!bess::IsValidGateValue(arg.gate())) {
     return CommandFailure(EINVAL, "invalid output gate: %u", arg.gate());
   }
+  if (arg.has_neighbor_gate() && !bess::IsValidGateValue(arg.neighbor_gate())) {
+    return CommandFailure(EINVAL, "invalid neighbor gate: %u",
+                          arg.neighbor_gate());
+  }
 
   Interface iface;
   iface.id = arg.id();
@@ -347,6 +382,9 @@ CommandResponse Vif::Add(const bess::pb::VifCommandAddArg &arg) {
   iface.vlan = static_cast<uint16_t>(arg.vlan());
   iface.route_domain = arg.route_domain();
   iface.gate = static_cast<gate_idx_t>(arg.gate());
+  iface.neighbor_gate = arg.has_neighbor_gate()
+                            ? static_cast<gate_idx_t>(arg.neighbor_gate())
+                            : iface.gate;
 
   if (!arg.mac_addr().empty()) {
     if (!iface.mac_addr.FromString(arg.mac_addr())) {
@@ -472,11 +510,15 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
 
     const be16_t ether_type = pkt.head_data<const Ethernet *>()->ether_type;
 
+    // An ARP or ND frame: it leaves its interface by the neighbor gate.
+    bool neighbor = false;
+
     // Handle ARP requests for local VIF addresses: the resolution library's
     // local responder rewrites the frame into the reply (l3_packet.h,
     // AnswerArpRequest); the fields, the in-place packet and the gate are
     // unchanged.
     if (ether_type == be16_t(Ethernet::Type::kArp)) {
+      neighbor = true;
       const std::optional<bess::route::ArpMessage> arp =
           bess::route::ParseArp(std::span<const uint8_t>(
               pkt.head_data<const uint8_t *>(), pkt.head_len()));
@@ -499,7 +541,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
               _set_attr_with_offset<be32_t>(domain_offset, pkt,
                                             be32_t(iface->route_domain));
             }
-            EmitPacket(ctx, pkt, iface->gate);
+            EmitPacket(ctx, pkt, iface->neighbor_gate);
             continue;
           }
         }
@@ -512,6 +554,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     // so it is kNdFrameSize even for a DAD solicitation that had no option:
     // the packet grows into its tailroom.
     if (ether_type == be16_t(Ethernet::Type::kIpv6)) {
+      neighbor = IsNeighborDiscovery(pkt);
       const std::optional<bess::route::NdMessage> nd =
           bess::route::ParseNeighborDiscovery(std::span<const uint8_t>(
               pkt.head_data<const uint8_t *>(), pkt.head_len()));
@@ -549,7 +592,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
               pkt.set_data_len(static_cast<uint16_t>(answered));
               pkt.set_total_len(static_cast<uint32_t>(answered));
             }
-            EmitPacket(ctx, pkt, iface->gate);
+            EmitPacket(ctx, pkt, iface->neighbor_gate);
             continue;
           }
         }
@@ -570,7 +613,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
         _set_attr_with_offset<be32_t>(domain_offset, pkt,
                                       be32_t(iface->route_domain));
       }
-      EmitPacket(ctx, pkt, iface->gate);
+      EmitPacket(ctx, pkt, neighbor ? iface->neighbor_gate : iface->gate);
     } else {
       // No interface's: it leaves as it came. Without its tag, a frame of one
       // VLAN would pass for another's. The strip left the room it needs. VLAN 0

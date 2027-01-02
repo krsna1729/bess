@@ -43,6 +43,7 @@ class Vif final : public Module {
     bess::utils::Ipv6Address ipv6_addr{};
     uint32_t route_domain = 0;
     gate_idx_t gate = 0;
+    gate_idx_t neighbor_gate = 0;  // its ARP and ND frames; `gate` unless given
   };
 
   Vif() : Module() { max_allowed_workers_ = Worker::kMaxWorkers; }

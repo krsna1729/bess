@@ -561,6 +561,38 @@ TEST(VifResourceTest, InitInterfacesAreTheResource) {
   EXPECT_EQ("", h.ReadBackDiffers(interfaces, {{&init_key, &init_value}}));
 }
 
+// neighbor_gate reads back where it differs from gate, and is checked as gate is.
+TEST(VifResourceTest, TheNeighborGateReadsBackWhereItDiffers) {
+  ModuleHarness h;
+  VifArg arg;
+  auto *init = arg.add_interfaces();
+  init->set_id(1);
+  init->set_gate(1);
+  init->set_neighbor_gate(0);  // zero is a gate, not "not given"
+  Module *vif = h.Create("Vif", arg);
+  ASSERT_NE(nullptr, vif);
+  const std::string interfaces = vif->name() + "/interfaces";
+  const VifInterfaceKey first_key = IfaceKey(1);
+  VifInterfaceValue first;
+  first.set_gate(1);
+  first.set_neighbor_gate(0);
+  EXPECT_EQ("", h.ReadBackDiffers(interfaces, {{&first_key, &first}}));
+
+  const VifInterfaceKey second_key = IfaceKey(2);
+  VifInterfaceValue second = IfaceValue();
+  second.set_neighbor_gate(second.gate());
+  ASSERT_EQ("", h.UpsertResource(interfaces, second_key, second));
+  second.clear_neighbor_gate();
+  EXPECT_EQ("", h.ReadBackDiffers(interfaces, {{&first_key, &first}, {&second_key, &second}}));
+
+  second.set_neighbor_gate(DROP_GATE);
+  EXPECT_EQ("", h.UpsertResource(interfaces, second_key, second));
+  second.set_neighbor_gate(DROP_GATE + 1);
+  EXPECT_NE("", h.UpsertResource(interfaces, second_key, second));
+  init->set_neighbor_gate(DROP_GATE + 1);
+  EXPECT_NE("", h.CreateError("Vif", arg));
+}
+
 // The metadata names a VIF writes are configuration, so a graph can give its
 // VIF and its router matching names without an adapter between them.
 TEST_F(VifTest, TheMetadataNamesAreConfiguration) {
@@ -612,6 +644,128 @@ Bytes Untagged() {
       .Ether("02:00:00:00:00:10", "02:00:00:00:00:01")
       .IPv4("10.0.0.1", "10.0.0.10")
       .Build();
+}
+
+// An IPv6 frame to the interface whose next header is `next` and whose first
+// payload byte is `type`, `len` bytes in all.
+Bytes Ipv6To(const char *dmac, uint8_t next, uint8_t type, size_t len = 86) {
+  Bytes frame(len, 0);
+  Ethernet::Address mac;
+  mac.FromString(dmac);
+  std::memcpy(frame.data(), mac.bytes, 6);
+  frame[12] = 0x86;
+  frame[13] = 0xdd;
+  frame[14] = 0x60;
+  frame[19] = static_cast<uint8_t>(len - 54);
+  frame[20] = next;
+  frame[21] = 255;
+  if (len > 54) {
+    frame[54] = type;
+  }
+  return frame;
+}
+
+Bytes Tagged(const Bytes &frame, uint8_t vlan) {
+  Bytes out(frame.begin(), frame.begin() + 12);
+  out.insert(out.end(), {0x81, 0x00, 0x00, vlan});
+  out.insert(out.end(), frame.begin() + 12, frame.end());
+  return out;
+}
+
+// The neighbor gate takes the interface's own answers and the ARP and ND
+// frames sent to its MAC, tagged or not; everything else of the interface
+// leaves on its gate, and an unanswered broadcast is no interface's. Without a
+// neighbor gate all of the interface's frames leave on its gate.
+TEST(VifSharedTest, TheNeighborGateTakesArpAndNdOffTheTraffic) {
+  constexpr const char *kMac = "02:00:00:00:00:10";
+  const auto arp = [&](const char *dmac, uint8_t op, uint8_t target) {
+    Bytes frame = Ipv6To(dmac, 0, 0, 60);
+    std::fill(frame.begin() + 12, frame.end(), 0);
+    const uint8_t fixed[] = {0x08, 0x06, 0, 1, 8, 0, 6, 4, 0, op};
+    std::copy(std::begin(fixed), std::end(fixed), frame.begin() + 12);
+    frame[22] = 2;  // a unicast sender MAC
+    frame[27] = 1;
+    frame[28] = 10;
+    frame[31] = 1;
+    frame[38] = 10;
+    frame[41] = target;
+    return frame;
+  };
+  std::array<uint8_t, bess::route::kNdFrameSize> ns{};
+  Ethernet::Address peer;
+  peer.FromString("02:00:00:00:00:01");
+  ASSERT_EQ(bess::route::kNdFrameSize,
+            bess::route::BuildNeighborSolicitation(peer, ParsedIpv6("fe80::1"),
+                                                   ParsedIpv6("fe80::10"), ns));
+  enum Where { kTraffic, kNeighbor, kDefault };
+  const struct {
+    const char *what;
+    Bytes frame;
+    Where where;
+  } cases[] = {
+      {"IPv4", Untagged(), kTraffic},
+      {"ARP reply from a peer", arp(kMac, 2, 10), kNeighbor},
+      {"ARP request to the MAC, another address", arp(kMac, 1, 99), kNeighbor},
+      {"ARP request the Vif answers", arp("ff:ff:ff:ff:ff:ff", 1, 10), kNeighbor},
+      {"ARP request nobody answers", arp("ff:ff:ff:ff:ff:ff", 1, 99), kDefault},
+      {"NS the Vif answers", Bytes(ns.begin(), ns.end()), kNeighbor},
+      {"NS, malformed", Ipv6To(kMac, 58, 135), kNeighbor},
+      {"NA", Ipv6To(kMac, 58, 136), kNeighbor},
+      {"ICMPv6 echo", Ipv6To(kMac, 58, 128), kTraffic},
+      {"router advertisement", Ipv6To(kMac, 58, 134), kTraffic},
+      {"UDP with an NS type byte", Ipv6To(kMac, 17, 135), kTraffic},
+      {"IPv6 that ends before the type", Ipv6To(kMac, 58, 0, 54), kTraffic},
+      {"IPv6 that ends at the type", Ipv6To(kMac, 58, 136, 55), kNeighbor},
+      {"ARP, cut short", [&] { Bytes f = arp(kMac, 2, 10); f.resize(20); return f; }(), kNeighbor},
+      {"NA to another MAC", Ipv6To("02:00:00:00:00:77", 58, 136), kDefault},
+  };
+  for (const bool given : {true, false}) {
+    VifArg arg = TwoInterfaces();  // VLAN 5: gate 1; untagged: gate 2; default 0
+    if (given) {
+      arg.mutable_interfaces(0)->set_neighbor_gate(3);
+      arg.mutable_interfaces(1)->set_neighbor_gate(4);
+    }
+    ModuleHarness h;
+    Module *vif = h.Create("Vif", arg);
+    ASSERT_NE(nullptr, vif);
+    for (const auto &c : cases) {
+      for (const bool tagged : {true, false}) {
+        SCOPED_TRACE(std::string(c.what) + (tagged ? ", tagged" : "") +
+                     (given ? "" : ", no neighbor gate"));
+        gate_idx_t want = 0;
+        if (c.where != kDefault) {
+          want = tagged ? 1 : 2;
+          if (given && c.where == kNeighbor) {
+            want += 2;
+          }
+        }
+        auto out = h.Run(vif, 0, {tagged ? Tagged(c.frame, 5) : c.frame}, {0, 1, 2, 3, 4});
+        for (gate_idx_t g = 0; g <= 4; g++) {
+          EXPECT_EQ(g == want ? 1u : 0u, out[g].size()) << "gate " << g;
+        }
+      }
+    }
+  }
+}
+
+// The type is read in the first segment: a chain that ends before it is
+// traffic. A clone goes where its original would.
+TEST(VifSharedTest, TheNeighborGateReadsTheFirstSegment) {
+  VifArg arg = TwoInterfaces();
+  arg.mutable_interfaces(1)->set_neighbor_gate(4);
+  ModuleHarness h;
+  Module *vif = h.Create("Vif", arg);
+  ASSERT_NE(nullptr, vif);
+  const Bytes na = Ipv6To("02:00:00:00:00:10", 58, 136);
+  for (const auto &[split, gate] : {std::pair{size_t{54}, gate_idx_t{2}},
+                                    std::pair{size_t{55}, gate_idx_t{4}}}) {
+    auto out = h.RunPackets(vif, 0, {MakePacket(na, split)}, vif, {2, 4});
+    EXPECT_EQ(1U, out[gate].size()) << "split " << split;
+  }
+  bess::PacketHandle original = MakePacket(na);
+  auto out = h.RunPackets(vif, 0, {bess::PacketClone(original)}, vif, {2, 4});
+  EXPECT_EQ(1U, out[4].size());
+  bess::PacketFree(original);
 }
 
 // A clone of a frame Vif rewrites in place -- a tagged frame (the strip), an
