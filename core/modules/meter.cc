@@ -260,21 +260,10 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
     gates[i] = kGreenGate;
     alive[i] = true;
   }
-  // The packet's charge is level-independent, so it is measured once, for its
-  // first non-zero meter id; a packet the basis cannot measure is dropped
-  // there. A packet-rate meter charges one unit whatever the frame, so it does
-  // not consult the basis.
-  uint64_t measured = 0;
-  const auto cost_of = [&](int i) {
-    if ((measured >> i & 1) == 0) {
-      measured |= uint64_t{1} << i;
-      costs[i] = packets_ ? 1 : AccountedBytes(batch->packet(i));
-      if (costs[i] != kUnmeasured) {
-        costs[i] = std::max<int64_t>(0, costs[i] + byte_adjust_);
-      }
-    }
-    return costs[i];
-  };
+  // The packets' charges are level-independent, so the batch is measured once,
+  // for the first level that names a meter; a packet the basis cannot measure
+  // is dropped at its own first non-zero meter id. A packet-rate meter charges
+  // one unit whatever the frame, so it does not consult the basis.
   // One pass per level, over the packets the levels before it let live: a
   // packet a level marks red is not charged to the levels after it, so the
   // session's bucket is not billed for what the flow's dropped. Green and
@@ -296,6 +285,15 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
     }
     if (now == 0) {
       now = meter::MeterNow();
+      // In a loop of its own, so that the L3 and L4 bases' misses on packet
+      // headers overlap: a check between two of them (a shared meter's is a
+      // locked exchange) would make each wait for the last.
+      for (int i = 0; i < cnt; i++) {
+        costs[i] = packets_ ? 1 : AccountedBytes(batch->packet(i));
+        if (costs[i] != kUnmeasured) {
+          costs[i] = std::max<int64_t>(0, costs[i] + byte_adjust_);
+        }
+      }
     }
     set->Resolve(std::span<const meter::MeterId>(ids.data(), n),
                  std::span<meter::MeterState *>(states.data(), n));
@@ -306,8 +304,7 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
       if (ids[i].value() == 0) {
         continue;  // no meter at this level
       }
-      const int64_t charge = cost_of(i);
-      if (charge == kUnmeasured) {
+      if (costs[i] == kUnmeasured) {
         // The configured accounting cannot measure this packet (a short
         // frame, a non-IP one, a malformed header): dropping it is the only
         // answer that does not forward it unmetered.
@@ -323,7 +320,7 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
         alive[i] = false;
         continue;
       }
-      const auto cost = static_cast<uint32_t>(charge);
+      const auto cost = static_cast<uint32_t>(costs[i]);
       const meter::MeterColor color = state->CheckColorAware(
           now, cost, static_cast<meter::MeterColor>(gates[i]));
       // MeterColor's values are the output gates: green 0, yellow 1, red 2.
