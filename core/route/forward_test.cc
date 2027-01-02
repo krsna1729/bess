@@ -342,8 +342,22 @@ TEST_P(ForwardChainTest, TheBatchPathAgreesWithTheScalarPathOnEveryCombination) 
     }
     ResolveFrames(*router, kDefaultRouteDomainId, std::span(frames.data(), n),
                   std::span(lens.data(), n), std::span(batch.data(), n));
+    // The caller that wrote the headers gives the destinations itself.
+    std::array<uint32_t, Router::kMaxBatch> dsts;
+    std::array<FrameRoute, Router::kMaxBatch> written;
+    for (size_t k = 0; k < n; k++) {
+      dsts[k] = Ip(10, 0, static_cast<uint32_t>(begin + k), 7);
+    }
+    ResolveWrittenIpv4(*router, kDefaultRouteDomainId, std::span(dsts.data(), n),
+                       std::span(frames.data(), n), sizeof(Ethernet),
+                       std::span(written.data(), n));
     for (size_t k = 0; k < n; k++) {
       const size_t i = begin + k;
+      EXPECT_EQ(batch[k].verdict, written[k].verdict) << "combination " << i;
+      EXPECT_EQ(batch[k].family, written[k].family) << "combination " << i;
+      EXPECT_EQ(batch[k].egress, written[k].egress) << "combination " << i;
+      EXPECT_EQ(batch[k].hop, written[k].hop) << "combination " << i;
+      EXPECT_EQ(batch[k].l3_offset, written[k].l3_offset) << "combination " << i;
       const FrameRoute one =
           ResolveFrame(*router, kDefaultRouteDomainId, storage[i], storage[i].size());
       EXPECT_EQ(one.verdict, batch[k].verdict) << "combination " << i;
@@ -373,6 +387,66 @@ void RouteIpv6Kinds(Router &router) {
   ASSERT_TRUE(router.SetRoute(kDefaultRouteDomainId, P6("2001:db8:2::", 48), NextHopId(2)));
   ASSERT_TRUE(router.SetRoute(kDefaultRouteDomainId, P6("2001:db8:3::", 48), NextHopId(3)));
   ASSERT_TRUE(router.SetRoute(kDefaultRouteDomainId, P6("2001:db8:4::1", 128), NextHopId(4)));
+}
+
+// What is settled before or right after the lookup for a written header too:
+// the node's own address, and a router that does not serve IPv4.
+TEST_P(ForwardChainTest, AWrittenHeaderMeetsTheSameRefusals) {
+  const auto frame = Frame(Ip(203, 0, 113, 7));
+  const std::array<std::span<const uint8_t>, 1> frames{frame};
+  const std::array<uint32_t, 1> dst{Ip(203, 0, 113, 7)};
+  std::array<FrameRoute, 1> out;
+
+  auto local = MakeRouter();
+  RouteThrough(*local, NextHopId(1), LocalNextHop(), Ip(203, 0, 113, 7), 32);
+  ResolveWrittenIpv4(*local, kDefaultRouteDomainId, dst, frames, sizeof(Ethernet), out);
+  EXPECT_EQ(ForwardVerdict::kLocalDelivery, out[0].verdict);
+
+  auto ipv6_only = MakeRouter(/*ipv4=*/false, /*ipv6=*/true);
+  ResolveWrittenIpv4(*ipv6_only, kDefaultRouteDomainId, dst, frames, sizeof(Ethernet), out);
+  EXPECT_EQ(ForwardVerdict::kFamilyDisabled, out[0].verdict);
+}
+
+// A full batch at another header offset, into results that hold an earlier
+// batch's answers; then a domain the router does not have, and no frames.
+TEST_P(ForwardChainTest, AWrittenBatchUsesItsOffsetAndReplacesOldResults) {
+  auto router = MakeRouter();
+  NextHop hop;
+  hop.egress = dataplane::InterfaceId(2);
+  hop.neighbor = NeighborState::kResolved;
+  RouteThrough(*router, NextHopId(1), hop, Ip(203, 0, 113, 0), 24);
+
+  constexpr uint16_t kOffset = sizeof(Ethernet) + 4;
+  const auto plain = Frame(Ip(203, 0, 113, 7), 2);
+  std::array<uint8_t, 64> tagged{};
+  std::memcpy(tagged.data() + kOffset, plain.data() + sizeof(Ethernet),
+              plain.size() - sizeof(Ethernet));
+  std::array<std::span<const uint8_t>, Router::kMaxBatch> frames;
+  std::array<uint32_t, Router::kMaxBatch> dsts;
+  std::array<FrameRoute, Router::kMaxBatch> out;
+  for (size_t i = 0; i < frames.size(); i++) {
+    frames[i] = tagged;
+    dsts[i] = i % 2 == 0 ? Ip(203, 0, 113, 7) : Ip(203, 0, 114, 7);
+    out[i].verdict = ForwardVerdict::kUnresolved;
+    out[i].egress = dataplane::InterfaceId(9);
+  }
+  ResolveWrittenIpv4(*router, kDefaultRouteDomainId, dsts, frames, kOffset, out);
+  for (size_t i = 0; i < out.size(); i++) {
+    if (i % 2 == 0) {
+      EXPECT_EQ(ForwardVerdict::kForward, out[i].verdict) << i;
+      EXPECT_EQ(dataplane::InterfaceId(2), out[i].egress) << i;
+      EXPECT_EQ(kOffset, out[i].l3_offset) << i;
+    } else {
+      EXPECT_EQ(ForwardVerdict::kNoRoute, out[i].verdict) << i;
+      EXPECT_EQ(FrameRoute{}.egress, out[i].egress) << i;
+      EXPECT_EQ(nullptr, out[i].hop) << i;
+    }
+  }
+
+  ResolveWrittenIpv4(*router, RouteDomainId(5), std::span(dsts).first(1),
+                     std::span(frames).first(1), kOffset, std::span(out).first(1));
+  EXPECT_EQ(ForwardVerdict::kNoRoute, out[0].verdict);
+  ResolveWrittenIpv4(*router, kDefaultRouteDomainId, {}, {}, kOffset, {});
 }
 
 // IPv6 runs the same chain as IPv4, with the hop limit where the TTL is.

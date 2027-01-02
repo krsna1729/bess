@@ -372,6 +372,35 @@ inline void ResolveFrames(const Router &router, RouteDomainId domain,
   }
 }
 
+// ResolveFrames() for IPv4 frames whose header the caller has just written: the
+// caller gives each destination (host order) and the header's offset, and the
+// header is not parsed again. An encapsulation knows both, and a second parse
+// would only confirm what it wrote. Each frame must hold its whole IPv4 header
+// at `l3_offset`. `router` must hold no next-hop group
+// (Router::has_groups()): a group's member is chosen by a hash of fields this
+// call does not get. The checks after the lookup are ResolveFrames' own.
+inline void ResolveWrittenIpv4(const Router &router, RouteDomainId domain,
+                               std::span<const uint32_t> dsts,
+                               std::span<const std::span<const uint8_t>> frames,
+                               uint16_t l3_offset,
+                               std::span<FrameRoute> out) noexcept {
+  promise(dsts.size() == frames.size() && dsts.size() == out.size());
+  promise(dsts.size() <= Router::kMaxBatch);
+  const NextHop *hops[Router::kMaxBatch];
+  const uint64_t mask =
+      router.ResolveBatch(domain, dsts, std::span(hops, dsts.size()));
+  const bool enabled = router.has_ipv4();
+  for (size_t i = 0; i < dsts.size(); i++) {
+    out[i] = {};
+    if (!enabled) {
+      out[i].verdict = ForwardVerdict::kFamilyDisabled;
+      continue;
+    }
+    forward_internal::Settle((mask >> i & 1) != 0 ? hops[i] : nullptr, frames[i],
+                             l3_offset, out[i]);
+  }
+}
+
 }  // namespace bess::route
 
 #endif  // BESS_ROUTE_FORWARD_H_
