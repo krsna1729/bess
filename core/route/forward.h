@@ -375,7 +375,8 @@ inline void ResolveFrames(const Router &router, RouteDomainId domain,
 // ResolveFrames() for IPv4 frames whose header the caller has just written: the
 // caller gives each destination (host order) and the header's offset, and the
 // header is not parsed again. An encapsulation knows both, and a second parse
-// would only confirm what it wrote. `router` must hold no next-hop group
+// would only confirm what it wrote. Each frame must hold its whole IPv4 header
+// at `l3_offset`. `router` must hold no next-hop group
 // (Router::has_groups()): a group's member is chosen by a hash of fields this
 // call does not get. The checks after the lookup are ResolveFrames' own.
 inline void ResolveWrittenIpv4(const Router &router, RouteDomainId domain,

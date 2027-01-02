@@ -11253,6 +11253,8 @@ untouched and `group_id` is new; a oneof shape fails `FIELD_SAME_ONEOF` (verifie
 **Amended (2027-01-02):** `ResolveWrittenIpv4` is the batch read half for IPv4 headers the caller has just
 written. It takes the destinations and the header's offset and skips the parse; the lookup and every check
 after it are `ResolveFrames`' own. It is for a router without next-hop groups, since it has no fields to hash.
+Measured in the UPF's appliances (downlink, cycles per packet, one session, no NIC, 8 windows in 4 alternating
+passes): per-packet appliance 461 to 445, session-major 459 to 447.
 
 **Context.** R1's direct path (`RouterApp::Process`) and the Router module's destination mode were two
 implementations of one chain: both parsed the frame, hashed it, looked the destination up in a domain,

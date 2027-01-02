@@ -407,6 +407,48 @@ TEST_P(ForwardChainTest, AWrittenHeaderMeetsTheSameRefusals) {
   EXPECT_EQ(ForwardVerdict::kFamilyDisabled, out[0].verdict);
 }
 
+// A full batch at another header offset, into results that hold an earlier
+// batch's answers; then a domain the router does not have, and no frames.
+TEST_P(ForwardChainTest, AWrittenBatchUsesItsOffsetAndReplacesOldResults) {
+  auto router = MakeRouter();
+  NextHop hop;
+  hop.egress = dataplane::InterfaceId(2);
+  hop.neighbor = NeighborState::kResolved;
+  RouteThrough(*router, NextHopId(1), hop, Ip(203, 0, 113, 0), 24);
+
+  constexpr uint16_t kOffset = sizeof(Ethernet) + 4;
+  const auto plain = Frame(Ip(203, 0, 113, 7), 2);
+  std::array<uint8_t, 64> tagged{};
+  std::memcpy(tagged.data() + kOffset, plain.data() + sizeof(Ethernet),
+              plain.size() - sizeof(Ethernet));
+  std::array<std::span<const uint8_t>, Router::kMaxBatch> frames;
+  std::array<uint32_t, Router::kMaxBatch> dsts;
+  std::array<FrameRoute, Router::kMaxBatch> out;
+  for (size_t i = 0; i < frames.size(); i++) {
+    frames[i] = tagged;
+    dsts[i] = i % 2 == 0 ? Ip(203, 0, 113, 7) : Ip(203, 0, 114, 7);
+    out[i].verdict = ForwardVerdict::kUnresolved;
+    out[i].egress = dataplane::InterfaceId(9);
+  }
+  ResolveWrittenIpv4(*router, kDefaultRouteDomainId, dsts, frames, kOffset, out);
+  for (size_t i = 0; i < out.size(); i++) {
+    if (i % 2 == 0) {
+      EXPECT_EQ(ForwardVerdict::kForward, out[i].verdict) << i;
+      EXPECT_EQ(dataplane::InterfaceId(2), out[i].egress) << i;
+      EXPECT_EQ(kOffset, out[i].l3_offset) << i;
+    } else {
+      EXPECT_EQ(ForwardVerdict::kNoRoute, out[i].verdict) << i;
+      EXPECT_EQ(FrameRoute{}.egress, out[i].egress) << i;
+      EXPECT_EQ(nullptr, out[i].hop) << i;
+    }
+  }
+
+  ResolveWrittenIpv4(*router, RouteDomainId(5), std::span(dsts).first(1),
+                     std::span(frames).first(1), kOffset, std::span(out).first(1));
+  EXPECT_EQ(ForwardVerdict::kNoRoute, out[0].verdict);
+  ResolveWrittenIpv4(*router, kDefaultRouteDomainId, {}, {}, kOffset, {});
+}
+
 // IPv6 runs the same chain as IPv4, with the hop limit where the TTL is.
 TEST_P(ForwardChainTest, Ipv6VerdictsFollowTheSameChain) {
   auto router = MakeRouter(/*ipv4=*/false, /*ipv6=*/true);
