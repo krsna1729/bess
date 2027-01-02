@@ -11250,6 +11250,10 @@ untouched and `group_id` is new; a oneof shape fails `FIELD_SAME_ONEOF` (verifie
 
 **Status:** accepted (2026-10-19; the user: "make the router appliance and the module as good as what I pasted ... ideally the module should be thin").
 
+**Amended (2027-01-02):** `ResolveWrittenIpv4` is the batch read half for IPv4 headers the caller has just
+written. It takes the destinations and the header's offset and skips the parse; the lookup and every check
+after it are `ResolveFrames`' own. It is for a router without next-hop groups, since it has no fields to hash.
+
 **Context.** R1's direct path (`RouterApp::Process`) and the Router module's destination mode were two
 implementations of one chain: both parsed the frame, hashed it, looked the destination up in a domain,
 checked the neighbor, read the TTL, decremented it and wrote the hop's addresses. They were not the same
