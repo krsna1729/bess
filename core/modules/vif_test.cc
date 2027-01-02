@@ -6,8 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "dataplane/transaction_engine.h"
@@ -746,6 +748,55 @@ TEST(VifSharedTest, TheNeighborGateTakesArpAndNdOffTheTraffic) {
       }
     }
   }
+}
+
+// One burst, its frames for different interfaces: no frame takes the
+// interface of the one before it.
+TEST(VifSharedTest, AMixedBurstIsSteeredFrameByFrame) {
+  VifArg arg = TwoInterfaces();  // one MAC; VLAN 5: gate 1; untagged: gate 2
+  auto *third = arg.add_interfaces();
+  third->set_id(3);
+  third->set_mac_addr("02:00:00:00:00:11");
+  third->set_gate(3);
+  ModuleHarness h;
+  Module *vif = h.Create("Vif", arg);
+  ASSERT_NE(nullptr, vif);
+
+  Bytes other = Untagged(), nobody = Untagged();
+  other[5] = 0x11;
+  nobody[5] = 0x77;
+  const std::pair<Bytes, gate_idx_t> kinds[] = {
+      {Tagged(Untagged(), 5), 1}, {Untagged(), 2}, {other, 3},
+      {nobody, 0}, {Tagged(Untagged(), 6), 0}, {Tagged(other, 5), 0}};
+  // Every ordered pair of kinds occurs, each frame numbered in its last byte.
+  std::vector<Bytes> burst;
+  std::map<gate_idx_t, std::vector<uint8_t>> want;
+  const auto send = [&](const std::pair<Bytes, gate_idx_t> &kind) {
+    Bytes frame = kind.first;
+    frame.back() = static_cast<uint8_t>(burst.size());
+    want[kind.second].push_back(frame.back());
+    burst.push_back(std::move(frame));
+  };
+  const auto run = [&] {
+    auto out = h.Run(vif, 0, burst, {0, 1, 2, 3});
+    for (gate_idx_t g = 0; g <= 3; g++) {
+      std::vector<uint8_t> got;
+      for (const auto &frame : out[g]) got.push_back(frame.back());
+      EXPECT_EQ(want[g], got) << "gate " << g;
+    }
+    burst.clear();
+    want.clear();
+  };
+  for (size_t i = 0; i < std::size(kinds); i++) {
+    for (size_t j = 0; j < std::size(kinds); j++) {
+      if (burst.size() + 2 > bess::PacketBatch::kMaxBurst) {
+        run();
+      }
+      send(kinds[i]);
+      send(kinds[j]);
+    }
+  }
+  run();
 }
 
 // The type is read in the first segment: a chain that ends before it is

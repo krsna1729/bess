@@ -450,7 +450,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   // Every in-place write here -- the tag strip and the ARP and ND answers --
   // needs the payload to be this packet's alone: a clone's bytes are seen by
   // every holder. A shared one is copied first (D-153); the copy may replace
-  // the mbuf (EmitPacket sends whichever `pkt` names) and resegment it, so
+  // the mbuf (`send` puts the one `pkt` names in the batch) and resegment it, so
   // each caller re-reads the frame from the copy. False: the copy failed and
   // the packet is unchanged.
   const auto own = [](bess::PacketRef &pkt) {
@@ -466,9 +466,18 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     return true;
   };
 
-  for (bess::PacketRef pkt : batch->packets()) {
+  const int cnt = batch->cnt();
+  gate_idx_t ogates[bess::PacketBatch::kMaxBurst];
+  // A burst is mostly for one interface: the last match, tried first.
+  const Interface *last = nullptr;
+  for (int i = 0; i < cnt; i++) {
+    bess::PacketRef pkt = batch->packet(i);
+    const auto send = [&](gate_idx_t ogate) {
+      batch->handles()[i] = pkt.handle();  // own() may have replaced it
+      ogates[i] = ogate;
+    };
     if (unlikely(pkt.head_len() < sizeof(Ethernet))) {
-      EmitPacket(ctx, pkt, default_gate_);
+      send(default_gate_);
       continue;
     }
 
@@ -488,11 +497,11 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       // steered as VLAN 0 with its tag still on.
       constexpr size_t kTagged = sizeof(Ethernet) + sizeof(Vlan);
       if (unlikely(pkt.head_len() < kTagged)) {
-        EmitPacket(ctx, pkt, default_gate_);
+        send(default_gate_);
         continue;
       }
       if (unlikely(!own(pkt) || pkt.head_len() < kTagged)) {
-        EmitPacket(ctx, pkt, DROP_GATE);
+        send(DROP_GATE);
         continue;
       }
       char *head = pkt.head_data<char *>();
@@ -526,7 +535,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
         const Interface *iface = LookupByIp(vlan, arp->target_ip);
         if (iface != nullptr) {
           if (unlikely(!own(pkt))) {
-            EmitPacket(ctx, pkt, DROP_GATE);
+            send(DROP_GATE);
             continue;
           }
           const std::span<uint8_t> frame(pkt.head_data<uint8_t *>(),
@@ -541,7 +550,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
               _set_attr_with_offset<be32_t>(domain_offset, pkt,
                                             be32_t(iface->route_domain));
             }
-            EmitPacket(ctx, pkt, iface->neighbor_gate);
+            send(iface->neighbor_gate);
             continue;
           }
         }
@@ -553,15 +562,15 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     // answer always carries the target link-layer option (RFC 4861 7.2.4),
     // so it is kNdFrameSize even for a DAD solicitation that had no option:
     // the packet grows into its tailroom.
-    if (ether_type == be16_t(Ethernet::Type::kIpv6)) {
-      neighbor = IsNeighborDiscovery(pkt);
+    if (ether_type == be16_t(Ethernet::Type::kIpv6) && IsNeighborDiscovery(pkt)) {
+      neighbor = true;
       const std::optional<bess::route::NdMessage> nd =
           bess::route::ParseNeighborDiscovery(std::span<const uint8_t>(
               pkt.head_data<const uint8_t *>(), pkt.head_len()));
       if (nd && nd->type == bess::route::NdType::kNeighborSolicitation) {
         const Interface *iface = LookupByIpv6(vlan, nd->target_ip);
         if (iface != nullptr && unlikely(!own(pkt))) {
-          EmitPacket(ctx, pkt, DROP_GATE);
+          send(DROP_GATE);
           continue;
         }
         // The answer is always kNdFrameSize. A linear packet grows into its
@@ -592,7 +601,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
               pkt.set_data_len(static_cast<uint16_t>(answered));
               pkt.set_total_len(static_cast<uint32_t>(answered));
             }
-            EmitPacket(ctx, pkt, iface->neighbor_gate);
+            send(iface->neighbor_gate);
             continue;
           }
         }
@@ -604,8 +613,13 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     const Ethernet *eth = pkt.head_data<const Ethernet *>();
 
     // Lookup destination VIF by (vlan, dmac)
-    const Interface *iface = Lookup(vlan, eth->dst_addr);
+    const Interface *iface = last;
+    if (iface == nullptr || iface->vlan != vlan ||
+        std::memcmp(&iface->mac_addr, &eth->dst_addr, sizeof(eth->dst_addr)) != 0) {
+      iface = Lookup(vlan, eth->dst_addr);
+    }
     if (iface != nullptr) {
+      last = iface;
       if (write_vif) {
         _set_attr_with_offset<be32_t>(vif_offset, pkt, be32_t(iface->id));
       }
@@ -613,7 +627,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
         _set_attr_with_offset<be32_t>(domain_offset, pkt,
                                       be32_t(iface->route_domain));
       }
-      EmitPacket(ctx, pkt, neighbor ? iface->neighbor_gate : iface->gate);
+      send(neighbor ? iface->neighbor_gate : iface->gate);
     } else {
       // No interface's: it leaves as it came. Without its tag, a frame of one
       // VLAN would pass for another's. The strip left the room it needs. VLAN 0
@@ -621,9 +635,10 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       if (vlan != 0) {
         bess::arch::InsertVlanTag(pkt.prepend(sizeof(tag)), tag);
       }
-      EmitPacket(ctx, pkt, default_gate_);
+      send(default_gate_);
     }
   }
+  EmitBatch(ctx, batch, ogates);
 }
 
 std::string Vif::GetDesc() const {
