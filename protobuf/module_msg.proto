@@ -1937,9 +1937,10 @@ message HostPuntArg {
  * traffic (D-236), so that no module after the Vif reads the EtherType again:
  * its own ARP and ND answers, and the frames addressed to its MAC that are ARP
  * or an IPv6 Neighbor Solicitation or Advertisement (the ICMPv6 header directly
- * after the IPv6 header; the message is not validated). A broadcast or
- * multicast one that is not answered is no interface's and leaves on the
- * default gate.
+ * after the IPv6 header, its type in the first segment; the message is not
+ * validated). A broadcast or multicast one that is not answered is no
+ * interface's and leaves on the default gate, without the metadata: a reader
+ * behind that gate needs a writer of its own there.
  *
  * __Input Gates__: 1
  * __Output Gates__: many

@@ -16320,5 +16320,8 @@ frames that are almost never there.
 - **An unanswered broadcast or multicast stays on the default gate.** It names
   no interface, and with two interfaces in one VLAN there is no right one.
 
-**Evidence.** `VifSharedTest.TheNeighborGateTakesArpAndNdOffTheTraffic`,
+**Evidence.** The UPF's session graph with its production ingress, cycles per
+packet, one session, no NIC, 8 windows in 4 alternating passes: downlink 449 to
+380, uplink 491 to 432. `VifSharedTest.TheNeighborGateTakesArpAndNdOffTheTraffic`,
+`TheNeighborGateReadsTheFirstSegment`,
 `VifResourceTest.TheNeighborGateReadsBackWhereItDiffers`.

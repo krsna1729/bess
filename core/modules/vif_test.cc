@@ -585,6 +585,8 @@ TEST(VifResourceTest, TheNeighborGateReadsBackWhereItDiffers) {
   second.clear_neighbor_gate();
   EXPECT_EQ("", h.ReadBackDiffers(interfaces, {{&first_key, &first}, {&second_key, &second}}));
 
+  second.set_neighbor_gate(DROP_GATE);
+  EXPECT_EQ("", h.UpsertResource(interfaces, second_key, second));
   second.set_neighbor_gate(DROP_GATE + 1);
   EXPECT_NE("", h.UpsertResource(interfaces, second_key, second));
   init->set_neighbor_gate(DROP_GATE + 1);
@@ -714,6 +716,7 @@ TEST(VifSharedTest, TheNeighborGateTakesArpAndNdOffTheTraffic) {
       {"UDP with an NS type byte", Ipv6To(kMac, 17, 135), kTraffic},
       {"IPv6 that ends before the type", Ipv6To(kMac, 58, 0, 54), kTraffic},
       {"IPv6 that ends at the type", Ipv6To(kMac, 58, 136, 55), kNeighbor},
+      {"ARP, cut short", [&] { Bytes f = arp(kMac, 2, 10); f.resize(20); return f; }(), kNeighbor},
       {"NA to another MAC", Ipv6To("02:00:00:00:00:77", 58, 136), kDefault},
   };
   for (const bool given : {true, false}) {
@@ -743,6 +746,26 @@ TEST(VifSharedTest, TheNeighborGateTakesArpAndNdOffTheTraffic) {
       }
     }
   }
+}
+
+// The type is read in the first segment: a chain that ends before it is
+// traffic. A clone goes where its original would.
+TEST(VifSharedTest, TheNeighborGateReadsTheFirstSegment) {
+  VifArg arg = TwoInterfaces();
+  arg.mutable_interfaces(1)->set_neighbor_gate(4);
+  ModuleHarness h;
+  Module *vif = h.Create("Vif", arg);
+  ASSERT_NE(nullptr, vif);
+  const Bytes na = Ipv6To("02:00:00:00:00:10", 58, 136);
+  for (const auto &[split, gate] : {std::pair{size_t{54}, gate_idx_t{2}},
+                                    std::pair{size_t{55}, gate_idx_t{4}}}) {
+    auto out = h.RunPackets(vif, 0, {MakePacket(na, split)}, vif, {2, 4});
+    EXPECT_EQ(1U, out[gate].size()) << "split " << split;
+  }
+  bess::PacketHandle original = MakePacket(na);
+  auto out = h.RunPackets(vif, 0, {bess::PacketClone(original)}, vif, {2, 4});
+  EXPECT_EQ(1U, out[4].size());
+  bess::PacketFree(original);
 }
 
 // A clone of a frame Vif rewrites in place -- a tagged frame (the strip), an
