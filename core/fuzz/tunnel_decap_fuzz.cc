@@ -382,8 +382,8 @@ void RunRaw(FuzzInput &in) {
 // -- stage B: round trip -------------------------------------------------------------
 
 // FlowEntropyPort is in the dynamic range and a function of the bytes it
-// hashes only: the MACs of a non-IPv4 frame; else the protocol, addresses and
-// (TCP/UDP, unfragmented) ports. Every other byte is scrambled here.
+// hashes only: the MACs of a frame that is not IP; else the protocol, addresses
+// and (TCP/UDP, unfragmented) ports. Every other byte is scrambled here.
 void CheckEntropyPort(std::span<const uint8_t> inner) {
   const uint16_t port = FlowEntropyPort(inner);
   FUZZ_CHECK(port >= 0xc000);
@@ -394,7 +394,12 @@ void CheckEntropyPort(std::span<const uint8_t> inner) {
   std::vector<uint8_t> keep(inner.size(), 0);
   const bool ipv4 = inner.size() >= 34 && Get16(inner.data() + 12) == 0x0800;
   for (size_t i = 12; i < 14 && i < inner.size(); i++) keep[i] = 1;
-  if (!ipv4) {
+  const bool ipv6 = inner.size() >= 54 && Get16(inner.data() + 12) == 0x86dd;
+  if (ipv6) {
+    keep[20] = 1;
+    std::fill(keep.begin() + 22, keep.begin() + 54, 1);
+    for (size_t i = 54; i < 58 && i < inner.size(); i++) keep[i] = 1;
+  } else if (!ipv4) {
     std::fill(keep.begin(), keep.begin() + 12, 1);
   } else {
     for (size_t i : {14u, 20u, 21u, 23u}) keep[i] = 1;
