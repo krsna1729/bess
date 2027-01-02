@@ -450,7 +450,7 @@ void Vif::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   // Every in-place write here -- the tag strip and the ARP and ND answers --
   // needs the payload to be this packet's alone: a clone's bytes are seen by
   // every holder. A shared one is copied first (D-153); the copy may replace
-  // the mbuf (EmitPacket sends whichever `pkt` names) and resegment it, so
+  // the mbuf (`send` puts the one `pkt` names in the batch) and resegment it, so
   // each caller re-reads the frame from the copy. False: the copy failed and
   // the packet is unchanged.
   const auto own = [](bess::PacketRef &pkt) {

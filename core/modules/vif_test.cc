@@ -750,8 +750,6 @@ TEST(VifSharedTest, TheNeighborGateTakesArpAndNdOffTheTraffic) {
   }
 }
 
-// The type is read in the first segment: a chain that ends before it is
-// traffic. A clone goes where its original would.
 // One burst, its frames for different interfaces: no frame takes the
 // interface of the one before it.
 TEST(VifSharedTest, AMixedBurstIsSteeredFrameByFrame) {
@@ -801,6 +799,8 @@ TEST(VifSharedTest, AMixedBurstIsSteeredFrameByFrame) {
   run();
 }
 
+// The type is read in the first segment: a chain that ends before it is
+// traffic. A clone goes where its original would.
 TEST(VifSharedTest, TheNeighborGateReadsTheFirstSegment) {
   VifArg arg = TwoInterfaces();
   arg.mutable_interfaces(1)->set_neighbor_gate(4);
