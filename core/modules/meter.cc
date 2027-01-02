@@ -285,9 +285,9 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
     }
     if (now == 0) {
       now = meter::MeterNow();
-      // In a loop of its own, so that the misses on packet headers overlap: a
-      // check between two of them (a shared meter's is a locked exchange)
-      // would make each wait for the last.
+      // In a loop of its own, so that the L3 and L4 bases' misses on packet
+      // headers overlap: a check between two of them (a shared meter's is a
+      // locked exchange) would make each wait for the last.
       for (int i = 0; i < cnt; i++) {
         costs[i] = packets_ ? 1 : AccountedBytes(batch->packet(i));
         if (costs[i] != kUnmeasured) {
