@@ -16270,17 +16270,19 @@ Not tried on a physical NIC.
 
 **Problem.** A rate is a rate of something. RFC 2697 and RFC 2698 count IP
 packets with "the IP header, but not link specific headers"; MEF 10.4 counts
-the Ethernet service frame; a broadband gateway rates a subscriber line whose
-encapsulation is added after it (TR-101 issue 2, section 3.9.5).
-`byte_basis` gives the first two. Nothing gave the third, because the bytes
-are not in the packet.
+the Ethernet service frame through its FCS; a broadband gateway rates a
+subscriber line whose encapsulation is added after it (TR-101 issue 2, section
+3.9.5). `byte_basis` gives the first. Nothing gave the others, because the
+bytes are not in the packet: a port strips the FCS, so a MEF rate is the L2
+basis plus 4.
 
 **Decision.**
 - **One signed number, added to the basis**, set when the module is created.
   A charge stops at 0. It applies to every meter of the module, as the basis
-  does: both describe the link, not the subscriber.
+  does, so lines with different encapsulations need a `Meter` each.
 - **-255 to 255**, which covers the framing of any link that adds a fixed
-  number of bytes. ATM's cell padding depends on the length and is not covered.
+  number of bytes. Padding depends on the length and is not covered: ATM's
+  cells, and Ethernet's minimum frame for an IP packet under 46 bytes.
 - **Refused with `METER_COST_PACKETS`**, where it has no meaning.
 - **An unmeasurable packet is still dropped.** The adjustment does not make it
   measurable.

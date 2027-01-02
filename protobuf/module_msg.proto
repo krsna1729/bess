@@ -1746,7 +1746,8 @@ message MeterArg {
   // never charged less than 0. It stands for framing the packet does not have
   // here but has on the rated link: with the L3 basis, 14 charges an untagged
   // Ethernet header and 38 charges Ethernet's whole use of the wire (header
-  // 14, FCS 4, preamble 8, gap 12). Must be 0 with METER_COST_PACKETS.
+  // 14, FCS 4, preamble 8, gap 12) for a packet that needs no padding (46
+  // bytes or more). Must be 0 with METER_COST_PACKETS.
   int32 byte_adjust = 8;
 }
 
