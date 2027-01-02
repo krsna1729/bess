@@ -193,6 +193,64 @@ TEST(MeterStatusTest, ReadsSaturatedAndOverLimitBuckets) {
   EXPECT_GT(status.meters(0).last_update_tsc(), 0u);
 }
 
+// One batch whose packets name different meters at different levels: each
+// packet is checked and charged as if it were alone.
+TEST(MeterStatusTest, AMixedBatchChargesEachPacketForItsOwnMeters) {
+  ModuleHarness h;
+  bess::pb::MeterArg arg;
+  arg.set_levels(2);
+  arg.set_byte_basis(bess::pb::METER_BYTE_BASIS_L3);
+  arg.set_byte_offset(14);
+  Meter *m = static_cast<Meter *>(h.Create("Meter", arg, "mt"));
+  ASSERT_NE(nullptr, m);
+  ASSERT_EQ("", h.UpsertResource("mt/meters", Key(1), TrTcmPolicy(1, 1000, 1, 1000)));
+  ASSERT_EQ("", h.UpsertResource("mt/meters", Key(2), TrTcmPolicy(1, 1000, 1, 1000)));
+  ASSERT_EQ("", h.UpsertResource("mt/meters", Key(3), TrTcmPolicy(1, 1, 1, 1)));
+  m->set_attr_offset(0, 0);
+
+  struct Case {
+    uint32_t first, second;
+    bool ip;
+    gate_idx_t gate;
+  };
+  const std::array<Case, 8> cases = {{
+      {1, 2, true, Meter::kGreenGate},
+      {0, 2, true, Meter::kGreenGate},
+      {0, 0, true, Meter::kGreenGate},
+      {99, 2, true, DROP_GATE},         // no such meter: the next is not charged
+      {3, 2, true, Meter::kRedGate},    // red: the next is not charged
+      {0, 2, false, DROP_GATE},         // names a meter and cannot be measured
+      {0, 0, false, Meter::kGreenGate}, // names none: nothing to measure
+      {1, 0, true, Meter::kGreenGate},  // last: no second meter
+  }};
+  Packets packets(cases.size());
+  bess::PacketBatch batch = packets.Batch(cases.size());
+  for (size_t i = 0; i < cases.size(); i++) {
+    bess::PacketRef pkt = batch.packet(i);
+    const bess::utils::be32_t ids[2] = {bess::utils::be32_t(cases[i].first),
+                                        bess::utils::be32_t(cases[i].second)};
+    std::memcpy(pkt.metadata<char *>(), ids, sizeof(ids));
+    uint8_t *ip = pkt.head_data<uint8_t *>() + 14;
+    std::memset(ip, 0, 20);
+    if (cases[i].ip) {
+      ip[0] = 0x45;
+      ip[3] = 50;  // IPv4 total length
+    }
+  }
+  std::array<gate_idx_t, 8> gates;
+  m->MeterBatch(&batch, gates.data());
+  for (size_t i = 0; i < cases.size(); i++) {
+    EXPECT_EQ(cases[i].gate, gates[i]) << "packet " << i;
+  }
+  const bess::pb::MeterCommandGetStatusResponse status = GetStatus(h, m, {1, 2});
+  ASSERT_EQ(2, status.meters_size());
+  for (const auto &meter : status.meters()) {
+    const auto *peak = Bucket(meter, bess::pb::METER_BUCKET_PEAK);
+    ASSERT_NE(nullptr, peak);
+    EXPECT_EQ(900u, peak->tokens()) << "meter " << meter.meter_id() << ": two packets of 50";
+  }
+}
+
 // worker_exclusive meters colour as shared ones do on one worker, and their
 // status names the policy only: the buckets are the owning worker's.
 TEST(MeterStatusTest, AWorkerExclusiveMeterMetersAlikeAndReportsItsPolicyOnly) {
