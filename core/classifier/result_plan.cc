@@ -31,13 +31,6 @@ namespace {
   }
 }
 
-// Bucket order: destination, then unmasked before masked, then size class. The
-// sort makes each bucket a contiguous run of ops_ with the same copy shape.
-[[gnu::always_inline]] inline size_t Rank(const PackedOp &op) {
-  return (static_cast<size_t>(op.destination) * 2 + op.masked) * 7 +
-         SizeClass(op.size);
-}
-
 // The control-plane form used while compiling; the packet path uses PackedOp.
 struct CoalescedOp {
   BufferKind destination = BufferKind::kMetadata;
@@ -126,19 +119,15 @@ template <size_t Size>
 }
 
 template <size_t Size>
-[[gnu::always_inline]] inline void ScatterBucket(
-    const PackedOp *ops, uint32_t count, BufferKind destination,
-    ConstBytes value, const DestinationView &view) noexcept {
-  std::byte *base = Base(view, destination);
-  for (uint32_t j = 0; j < count; j++) {
-    const PackedOp &op = ops[j];
-    const std::byte *src = value.data() + op.value_offset;
-    std::byte *dst = base + op.destination_offset;
-    if constexpr (Size != 0) {
-      CopyBytes(dst, src, Size);
-    } else {
-      CopyBytes(dst, src, op.size);
-    }
+void PlaceColumn(const PackedOp &op, std::span<const ConstBytes> values,
+                 std::span<const DestinationView> destinations) noexcept {
+  const auto destination = static_cast<BufferKind>(op.destination);
+  const size_t from = op.value_offset;
+  const size_t to = op.destination_offset;
+  const size_t size = Size != 0 ? Size : op.size;
+  for (size_t i = 0; i < values.size(); i++) {
+    CopyBytes(Base(destinations[i], destination) + to, values[i].data() + from,
+              size);
   }
 }
 
@@ -209,27 +198,6 @@ ClassifierResult<ResultPlan> ResultPlan::Compile(
     }
   }
 
-  std::stable_sort(packed.begin(), packed.end(),
-                   [](const PackedOp &lhs, const PackedOp &rhs) {
-                     return Rank(lhs) < Rank(rhs);
-                   });
-
-  std::array<Bucket, 28> buckets{};
-  size_t bucket_count = 0;
-  for (size_t i = 0; i < packed.size();) {
-    const size_t rank = Rank(packed[i]);
-    size_t end = i + 1;
-    while (end < packed.size() && Rank(packed[end]) == rank) {
-      end++;
-    }
-    buckets[bucket_count++] =
-        Bucket{static_cast<uint32_t>(i), static_cast<uint32_t>(end),
-               packed[i].destination,
-               static_cast<uint8_t>(SizeClass(packed[i].size)),
-               packed[i].masked != 0};
-    i = end;
-  }
-
   ResultBatchFn kernel = &ResultPlan::ApplyGeneric;
   ResultKernel kind = ResultKernel::kGeneric;
   if (packed.size() == 1) {
@@ -241,8 +209,7 @@ ClassifierResult<ResultPlan> ResultPlan::Compile(
   }
 
   return ResultPlan(schema.value_size, std::move(packed), std::move(masks),
-                    buckets, bucket_count, kernel, kind, required_packet,
-                    required_metadata);
+                    kernel, kind, required_packet, required_metadata);
 }
 
 [[gnu::always_inline]] inline bool ResultPlan::Fits(
@@ -358,60 +325,28 @@ bool ResultPlan::ApplyTwoOps(const ResultPlan &plan,
 bool ResultPlan::ApplyGeneric(const ResultPlan &plan,
                               std::span<const ConstBytes> values,
                               std::span<const DestinationView> destinations) noexcept {
-  const std::byte *masks = plan.masks_.data();
   for (size_t i = 0; i < values.size(); i++) {
     if (!plan.Fits(values[i], destinations[i])) {
       return false;
     }
-    const DestinationView &view = destinations[i];
-    const ConstBytes value = values[i];
-    for (size_t b = 0; b < plan.bucket_count_; b++) {
-      const Bucket &bucket = plan.buckets_[b];
-      const PackedOp *begin = plan.ops_.data() + bucket.begin;
-      const uint32_t count = bucket.end - bucket.begin;
-      if (bucket.masked) {
-        for (uint32_t j = 0; j < count; j++) {
-          Place(begin[j], masks, value, view);
-        }
-        continue;
+  }
+  // One op over every row: its width is chosen once per batch.
+  const std::byte *masks = plan.masks_.data();
+  for (const PackedOp &op : plan.ops_) {
+    if (op.masked != 0) {
+      for (size_t i = 0; i < values.size(); i++) {
+        Place(op, masks, values[i], destinations[i]);
       }
-      switch (bucket.size_class) {
-        case 0:
-          ScatterBucket<1>(begin, count,
-                           static_cast<BufferKind>(bucket.destination),
-                           value, view);
-          break;
-        case 1:
-          ScatterBucket<2>(begin, count,
-                           static_cast<BufferKind>(bucket.destination),
-                           value, view);
-          break;
-        case 2:
-          ScatterBucket<4>(begin, count,
-                           static_cast<BufferKind>(bucket.destination),
-                           value, view);
-          break;
-        case 3:
-          ScatterBucket<8>(begin, count,
-                           static_cast<BufferKind>(bucket.destination),
-                           value, view);
-          break;
-        case 4:
-          ScatterBucket<16>(begin, count,
-                            static_cast<BufferKind>(bucket.destination),
-                            value, view);
-          break;
-        case 5:
-          ScatterBucket<32>(begin, count,
-                            static_cast<BufferKind>(bucket.destination),
-                            value, view);
-          break;
-        default:
-          ScatterBucket<0>(begin, count,
-                           static_cast<BufferKind>(bucket.destination),
-                           value, view);
-          break;
-      }
+      continue;
+    }
+    switch (SizeClass(op.size)) {
+      case 0: PlaceColumn<1>(op, values, destinations); break;
+      case 1: PlaceColumn<2>(op, values, destinations); break;
+      case 2: PlaceColumn<4>(op, values, destinations); break;
+      case 3: PlaceColumn<8>(op, values, destinations); break;
+      case 4: PlaceColumn<16>(op, values, destinations); break;
+      case 5: PlaceColumn<32>(op, values, destinations); break;
+      default: PlaceColumn<0>(op, values, destinations); break;
     }
   }
   return true;
