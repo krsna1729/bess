@@ -1802,6 +1802,49 @@ TEST_F(SessionPipelineTest, ZeroIdsPassAtEveryLevel) {
   EXPECT_TRUE(out[2].empty());
 }
 
+// A level no packet names is skipped; the next one still charges each packet,
+// once. A packet that names no meter needs no charge, so one the basis cannot
+// measure passes.
+TEST_F(SessionPipelineTest, ALevelWithoutMetersLeavesTheNextOneWhole) {
+  bess::testing::ModuleHarness h;
+  const auto writer = [&](const std::string &name, const std::string &ids, Meter *mt) {
+    bess::pb::SetMetadataArg md_arg;
+    auto *attr = md_arg.add_attrs();
+    attr->set_name("meter_id");
+    attr->set_size(8);
+    attr->set_value_bin(ids);
+    Module *md = Create("SetMetadata", name, Pack(md_arg));
+    EXPECT_NE(nullptr, md);
+    EXPECT_EQ(0, ModuleGraph::ConnectModules(md, 0, mt, 0, true));
+    return md;
+  };
+  std::random_device rd;
+  std::mt19937 rng{rd()};
+  const Bytes packet = SessionPacket("10.1.2.3", 1234, rng);
+
+  Meter *mt = CreateMeterModule("mt_second", 64, "", 2);
+  ASSERT_NE(nullptr, mt);
+  auto r = Apply({Op::Upsert("mt_second/meters", bess::dataplane::EncodeKey(MeterId(1)),
+                             std::any(bess::meter::MeterProfileSpec{
+                                 SlowMeter(static_cast<uint32_t>(2 * packet.size()))}))});
+  ASSERT_EQ(Outcome::kApplied, r.outcome)
+      << (r.ops.empty() ? "" : r.ops[0].error);
+  Module *second = writer("md_second", std::string("\0\0\0\0\0\0\0\x01", 8), mt);
+  auto out = h.RunPipeline(second, 0, {packet, packet, packet}, mt, {0, 1, 2});
+  EXPECT_EQ(2u, out[0].size()) << "a burst of two packets admits two";
+  EXPECT_EQ(3u, out[0].size() + out[1].size() + out[2].size());
+
+  bess::pb::MeterArg l3;
+  l3.set_levels(2);
+  l3.set_byte_basis(bess::pb::METER_BYTE_BASIS_L3);
+  l3.set_byte_offset(14);
+  Meter *none = static_cast<Meter *>(Create("Meter", "mt_none", Pack(l3)));
+  ASSERT_NE(nullptr, none);
+  Module *zero = writer("md_none", std::string(8, '\0'), none);
+  auto passed = h.RunPipeline(zero, 0, {Bytes(64, 0)}, none, {0, 1, 2});
+  EXPECT_EQ(1u, passed[0].size()) << "no meter, so nothing to measure";
+}
+
 TEST_F(SessionPipelineTest, AnUnknownIdAboveLevelZeroDropsThePacket) {
   bess::testing::ModuleHarness h;
   Meter *mt = CreateMeterModule("mt_unknown", 64, "", 2);
