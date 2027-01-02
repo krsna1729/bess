@@ -253,6 +253,7 @@ file is the reasoning.
 | D-233 | A TAP's carrier follows the link of the port it stands for | accepted (2027-01-01) |
 | D-234 | A port asks its device to put chosen frames on a receive queue of their own | accepted (2027-01-01) |
 | D-235 | A meter's byte count takes a fixed per-packet adjustment | accepted (2027-01-02) |
+| D-236 | A Vif interface can send its ARP and ND frames to a gate of their own | accepted (2027-01-02) |
 
 
 ---
@@ -16295,3 +16296,29 @@ basis plus 4.
 
 **Evidence.** `SessionPipelineTest.TheAccountingBasisChoosesTheChargedBytes`,
 `TheAccountingBasisIsValidated`.
+
+## D-236 A Vif interface can send its ARP and ND frames to a gate of their own
+
+**Status:** accepted (2027-01-02).
+**Code:** `VifArg.Interface.neighbor_gate`, `Vif::ProcessBatch`.
+
+**Problem.** A Vif reads each frame's EtherType, to strip a tag and to answer
+ARP and ND. It then sent every frame of an interface, its own answers included,
+to one gate. A graph that forwards IP had to sort the types again behind it:
+the UPF's graphs look every packet up in one or two `ExactMatch` tables for
+frames that are almost never there.
+
+**Decision.**
+- **One optional gate per interface.** Without it nothing changes.
+- **It takes what neighbor resolution needs:** the interface's own answers, and
+  ARP, Neighbor Solicitations and Advertisements sent to its MAC. The graph
+  sorts those (own answer, peer's reply, request) there, off the traffic.
+- **By type bytes alone.** A malformed message is for the resolver to refuse;
+  sent with the traffic it would reach a module that expects user packets.
+  ICMPv6 behind an extension header is traffic: the Router's resolver
+  (`ParseNeighborDiscovery`) does not read it either.
+- **An unanswered broadcast or multicast stays on the default gate.** It names
+  no interface, and with two interfaces in one VLAN there is no right one.
+
+**Evidence.** `VifSharedTest.TheNeighborGateTakesArpAndNdOffTheTraffic`,
+`VifResourceTest.TheNeighborGateReadsBackWhereItDiffers`.

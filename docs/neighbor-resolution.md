@@ -315,7 +315,9 @@ it runs while workers run.
   interface's data gate, the same gate that feeds the Router. Divert them to
   the port before the Router, e.g. with an `ExactMatch` on the Ethernet source
   MAC (an answer carries the interface's own MAC). Otherwise the Router takes
-  them as input and drops them.
+  them as input and drops them. With the interface's `neighbor_gate` set
+  (D-236), the answers and the peers' ARP, NS and NA leave there instead: put
+  the `ExactMatch` on that gate and the traffic passes no extra table.
 
 ### Examples
 
