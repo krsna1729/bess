@@ -71,8 +71,8 @@ inline uint32_t Get32(const uint8_t *p) noexcept {
   return uint32_t{Get16(p)} << 16 | Get16(p + 2);
 }
 // The CRC32C of 4 or 8 bytes at any alignment. rte_hash_crc gives the same
-// value, but takes one byte at a time up to an 8-byte boundary, and an IP
-// header behind an Ethernet header is never on one.
+// value, but takes one byte at a time up to an 8-byte boundary, and in a frame
+// that starts on one neither the addresses nor the ports do.
 inline uint32_t Crc4(const uint8_t *p, uint32_t h) noexcept {
   uint32_t word;
   std::memcpy(&word, p, sizeof(word));
