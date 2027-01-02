@@ -252,21 +252,29 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
     return get_attr_with_offset<bess::utils::be32_t>(slot, batch->packet(i)).value();
   };
   const meter::MeterSet *set = published_.Read();
-  const uint64_t now = meter::MeterNow();
+  uint64_t now = 0;  // read for the first level that names a meter
   const size_t levels = levels_;
   std::array<bool, bess::PacketBatch::kMaxBurst> alive;
   std::array<int64_t, bess::PacketBatch::kMaxBurst> costs;
   for (int i = 0; i < cnt; i++) {
     gates[i] = kGreenGate;
     alive[i] = true;
-    // The packet's charge is level-independent; a packet the basis cannot
-    // measure is dropped at its first non-zero meter id. A packet-rate meter
-    // charges one unit whatever the frame, so it does not consult the basis.
-    costs[i] = packets_ ? 1 : AccountedBytes(batch->packet(i));
-    if (costs[i] != kUnmeasured) {
-      costs[i] = std::max<int64_t>(0, costs[i] + byte_adjust_);
-    }
   }
+  // The packet's charge is level-independent, so it is measured once, for its
+  // first non-zero meter id; a packet the basis cannot measure is dropped
+  // there. A packet-rate meter charges one unit whatever the frame, so it does
+  // not consult the basis.
+  uint64_t measured = 0;
+  const auto cost_of = [&](int i) {
+    if ((measured >> i & 1) == 0) {
+      measured |= uint64_t{1} << i;
+      costs[i] = packets_ ? 1 : AccountedBytes(batch->packet(i));
+      if (costs[i] != kUnmeasured) {
+        costs[i] = std::max<int64_t>(0, costs[i] + byte_adjust_);
+      }
+    }
+    return costs[i];
+  };
   // One pass per level, over the packets the levels before it let live: a
   // packet a level marks red is not charged to the levels after it, so the
   // session's bucket is not billed for what the flow's dropped. Green and
@@ -278,8 +286,16 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
   std::array<meter::MeterState *, bess::PacketBatch::kMaxBurst> states;
   const auto n = static_cast<size_t>(cnt);
   for (size_t l = 0; l < levels; l++) {
+    uint32_t any = 0;
     for (int i = 0; i < cnt; i++) {
       ids[i] = alive[i] ? meter::MeterId(id_at(l, i)) : meter::kInvalidMeterId;
+      any |= ids[i].value();
+    }
+    if (any == 0) {
+      continue;  // the batch names no meter at this level
+    }
+    if (now == 0) {
+      now = meter::MeterNow();
     }
     set->Resolve(std::span<const meter::MeterId>(ids.data(), n),
                  std::span<meter::MeterState *>(states.data(), n));
@@ -290,7 +306,8 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
       if (ids[i].value() == 0) {
         continue;  // no meter at this level
       }
-      if (costs[i] == kUnmeasured) {
+      const int64_t charge = cost_of(i);
+      if (charge == kUnmeasured) {
         // The configured accounting cannot measure this packet (a short
         // frame, a non-IP one, a malformed header): dropping it is the only
         // answer that does not forward it unmetered.
@@ -306,7 +323,7 @@ void Meter::MeterBatch(bess::PacketBatch *batch, gate_idx_t *gates) const {
         alive[i] = false;
         continue;
       }
-      const auto cost = static_cast<uint32_t>(costs[i]);
+      const auto cost = static_cast<uint32_t>(charge);
       const meter::MeterColor color = state->CheckColorAware(
           now, cost, static_cast<meter::MeterColor>(gates[i]));
       // MeterColor's values are the output gates: green 0, yellow 1, red 2.
