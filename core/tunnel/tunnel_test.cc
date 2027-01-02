@@ -253,6 +253,29 @@ TEST(TunnelTest, EntropyPortSpreadsIpv6Flows) {
   EXPECT_NE(cut(1000, 58), cut(2001, 58));
 }
 
+// The port is the CRC32C of the flow's bytes, whatever the frame's alignment: a
+// flow keeps its path when the code that hashes it changes.
+TEST(TunnelTest, EntropyPortIsTheCrcOfTheFlowAtAnyAlignment) {
+  const auto v4 = Inner(0x0a2d0001, 40000, 0x08080808, 443);
+  std::vector<uint8_t> v6(14 + 40 + 4);
+  for (size_t i = 0; i < v6.size(); i++) v6[i] = static_cast<uint8_t>(i * 37 + 11);
+  detail::Put16(v6.data() + 12, 0x86dd);
+  v6[20] = 6;
+  const auto expect = [](const std::vector<uint8_t> &f, size_t l4, size_t addresses, size_t n) {
+    uint32_t h = f[addresses == 26 ? 23 : 20];
+    h = rte_hash_crc(f.data() + l4, 4, h);
+    return static_cast<uint16_t>(rte_hash_crc(f.data() + addresses, n, h) | 0xc000);
+  };
+  for (size_t shift = 0; shift < 8; shift++) {
+    std::vector<uint8_t> at(shift, 0);
+    at.insert(at.end(), v4.begin(), v4.end());
+    EXPECT_EQ(expect(v4, 34, 26, 8), FlowEntropyPort(std::span<const uint8_t>(at).subspan(shift)));
+    at.assign(shift, 0);
+    at.insert(at.end(), v6.begin(), v6.end());
+    EXPECT_EQ(expect(v6, 54, 22, 32), FlowEntropyPort(std::span<const uint8_t>(at).subspan(shift)));
+  }
+}
+
 TEST(TunnelTest, GeneveOptionsAndCriticalBit) {
   const auto inner = Inner(1, 1, 2, 2);
   std::vector<uint8_t> g(8 + 8, 0);
