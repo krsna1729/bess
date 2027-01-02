@@ -70,6 +70,19 @@ inline uint16_t Get16(const uint8_t *p) noexcept { return static_cast<uint16_t>(
 inline uint32_t Get32(const uint8_t *p) noexcept {
   return uint32_t{Get16(p)} << 16 | Get16(p + 2);
 }
+// The CRC32C of 4 or 8 bytes at any alignment. rte_hash_crc gives the same
+// value, but takes one byte at a time up to an 8-byte boundary, and an IP
+// header behind an Ethernet header is never on one.
+inline uint32_t Crc4(const uint8_t *p, uint32_t h) noexcept {
+  uint32_t word;
+  std::memcpy(&word, p, sizeof(word));
+  return rte_hash_crc_4byte(word, h);
+}
+inline uint32_t Crc8(const uint8_t *p, uint32_t h) noexcept {
+  uint64_t word;
+  std::memcpy(&word, p, sizeof(word));
+  return rte_hash_crc_8byte(word, h);
+}
 }  // namespace detail
 
 // The UDP source port for a tunnel packet: a hash of the inner flow, in the
@@ -96,9 +109,11 @@ inline uint16_t FlowEntropyPort(std::span<const uint8_t> inner) noexcept {
     const size_t l4 = kEthernetBytes + kIpv6Bytes;
     h = ip[6];
     if ((ip[6] == 6 || ip[6] == 17) && inner.size() >= l4 + 4) {
-      h = rte_hash_crc(inner.data() + l4, 4, h);
+      h = detail::Crc4(inner.data() + l4, h);
     }
-    h = rte_hash_crc(ip + 8, 32, h);
+    for (size_t i = 8; i < kIpv6Bytes; i += 8) {
+      h = detail::Crc8(ip + i, h);
+    }
   } else if (!ipv4) {
     h = rte_hash_crc(inner.data(), 12, UINT32_MAX);
   } else {
@@ -110,9 +125,9 @@ inline uint16_t FlowEntropyPort(std::span<const uint8_t> inner) noexcept {
     // payload (or absent), and a datagram's fragments must share one path.
     const bool fragment = (detail::Get16(ip + 6) & 0x3fff) != 0;
     if ((ip[9] == 6 || ip[9] == 17) && !fragment && inner.size() >= l4 + 4) {
-      h = rte_hash_crc(inner.data() + l4, 4, h);
+      h = detail::Crc4(inner.data() + l4, h);
     }
-    h = rte_hash_crc(ip + 12, 8, h);
+    h = detail::Crc8(ip + 12, h);
   }
   return static_cast<uint16_t>(h | 0xc000);
 }
