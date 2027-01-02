@@ -398,14 +398,19 @@ void CheckEntropyPort(std::span<const uint8_t> inner) {
   if (ipv6) {
     keep[20] = 1;
     std::fill(keep.begin() + 22, keep.begin() + 54, 1);
-    for (size_t i = 54; i < 58 && i < inner.size(); i++) keep[i] = 1;
+    if ((inner[20] == 6 || inner[20] == 17) && inner.size() >= 58) {
+      std::fill(keep.begin() + 54, keep.begin() + 58, 1);
+    }
   } else if (!ipv4) {
     std::fill(keep.begin(), keep.begin() + 12, 1);
   } else {
     for (size_t i : {14u, 20u, 21u, 23u}) keep[i] = 1;
     std::fill(keep.begin() + 26, keep.begin() + 34, 1);
     const size_t l4 = 14 + size_t{inner[14] & 0x0fu} * 4;
-    for (size_t i = l4; i < l4 + 4 && i < inner.size(); i++) keep[i] = 1;
+    const bool fragment = (Get16(inner.data() + 20) & 0x3fff) != 0;
+    if ((inner[23] == 6 || inner[23] == 17) && !fragment && inner.size() >= l4 + 4) {
+      std::fill(keep.begin() + l4, keep.begin() + l4 + 4, 1);
+    }
   }
   std::vector<uint8_t> scrambled(inner.begin(), inner.end());
   for (size_t i = 0; i < scrambled.size(); i++) {

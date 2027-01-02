@@ -16334,18 +16334,19 @@ packet, one session, no NIC, 8 windows in 4 alternating passes: downlink 449 to
 
 **Problem.** The function hashed an inner IPv4 packet's flow, but of an inner IPv6
 packet only the two MAC addresses. In a GTP-U tunnel those are the link's, the
-same for every packet: all IPv6 flows got one source port, and the underlay put
-them on one path. TS 29.281 4.4.2.0 says the source port "should be set
+same for every packet: all IPv6 flows between two tunnel endpoints got one source
+port, and the underlay put them on one path. TS 29.281 4.4.2.0 says the source port "should be set
 dynamically by the sending GTP-U entity to help balancing the load in the
-transport network".
+transport network", or the outer Flow Label, which these tunnels leave at 0.
 
 **Decision.** An inner IPv6 packet hashes its Next Header, its addresses and, when
 TCP or UDP follows the IPv6 header directly, its ports. Extension headers are not
 walked: a packet with one spreads by its addresses. A fragment has one in every
 piece, so a datagram's fragments keep one port, as they do for IPv4.
 
-**Changes for users.** The source port of VXLAN and GTP-U packets with IPv6 inside.
-IPv4 and frames that are not IP keep the ports they had.
+**Changes for users.** The source port of VXLAN and GTP-U packets with untagged IPv6
+inside. IPv4, VLAN-tagged inner frames and frames that are not IP keep the ports they
+had.
 
 **Evidence.** `TunnelTest.EntropyPortSpreadsIpv6Flows`; the fuzzer's
 `CheckEntropyPort` states which bytes may change the port.

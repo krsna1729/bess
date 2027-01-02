@@ -241,12 +241,16 @@ TEST(TunnelTest, EntropyPortSpreadsIpv6Flows) {
   // A datagram's fragments share the port: what follows the IPv6 header is a
   // Fragment header, whose bytes differ in each.
   EXPECT_EQ(FlowEntropyPort(inner6(1, 0x1100, 44)), FlowEntropyPort(inner6(1, 0x1101, 44)));
-  // Cut inside the ports, then inside the addresses.
-  auto cut = inner6(1, 1000);
-  cut.resize(56);
-  EXPECT_GE(FlowEntropyPort(cut), 0xc000);
-  cut.resize(53);
-  EXPECT_GE(FlowEntropyPort(cut), 0xc000);
+  // Cut anywhere, each in an allocation of its own size: bytes past the cut are
+  // not read (the sanitizer lane), and ports count only when all four are there.
+  const auto cut = [&](uint16_t sport, size_t n) {
+    const auto whole = inner6(1, sport);
+    return FlowEntropyPort(std::vector<uint8_t>(whole.begin(), whole.begin() + n));
+  };
+  for (size_t n = 0; n < 58; n++) {
+    EXPECT_EQ(cut(1000, n), cut(2001, n)) << n;
+  }
+  EXPECT_NE(cut(1000, 58), cut(2001, 58));
 }
 
 TEST(TunnelTest, GeneveOptionsAndCriticalBit) {
