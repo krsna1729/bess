@@ -947,7 +947,7 @@ under `sudo`.
 #### Final EM/WM placement comparison
 
 The final implementation uses DPDK-backed `RecordArena` storage, inline
-accessors, and the existing bucketed `ResultPlan` kernels. The matrix varies:
+accessors, and the bucketed `ResultPlan` kernels of that time (D-169 is amended). The matrix varies:
 
 - Rule-table size N: 1,024 or 65,536.
 - Uniform result size M: 1–8 four-byte fields (4–32 bytes).

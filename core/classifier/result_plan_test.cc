@@ -180,8 +180,10 @@ TEST(ResultPlanTest, ManyOpPlansPlaceEveryRowsOwnRecord) {
                         field(BufferKind::kMetadata, 63, 30, 5)}};
   for (const bool masked : {false, true}) {
     if (masked) {
-      for (auto &f : schema.result_fields) {
-        f.normalization.mask.assign(f.size, Byte(0x5a));
+      // A mask of its own for each field.
+      for (size_t k = 0; k < schema.result_fields.size(); k++) {
+        auto &f = schema.result_fields[k];
+        f.normalization.mask.assign(f.size, Byte(0x35 + 0x1d * k));
       }
     }
     auto compiled = ResultPlan::Compile(schema);
@@ -214,11 +216,25 @@ TEST(ResultPlanTest, ManyOpPlansPlaceEveryRowsOwnRecord) {
         Buffer &to = f.destination == BufferKind::kPacket ? want_packet : want_metadata;
         for (size_t b = 0; b < f.size; b++) {
           const std::byte v = records[i][f.value_offset + b];
-          to[f.destination_offset + b] = masked ? v & Byte(0x5a) : v;
+          to[f.destination_offset + b] = masked ? v & f.normalization.mask[b] : v;
         }
       }
       EXPECT_EQ(want_packet, packets[i]) << "row " << i << " masked " << masked;
       EXPECT_EQ(want_metadata, metadata[i]) << "row " << i << " masked " << masked;
+    }
+
+    // One row too short fails the batch before any row is written.
+    for (size_t i = 0; i < kRows; i++) {
+      packets[i].fill(Byte(0xEE));
+      metadata[i].fill(Byte(0xEE));
+    }
+    destinations.back().metadata = MutableBytes(metadata.back()).first(34);
+    EXPECT_FALSE(compiled->ApplyBatch(values, destinations));
+    Buffer untouched;
+    untouched.fill(Byte(0xEE));
+    for (size_t i = 0; i < kRows; i++) {
+      EXPECT_EQ(untouched, packets[i]) << i;
+      EXPECT_EQ(untouched, metadata[i]) << i;
     }
   }
 }

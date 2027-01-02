@@ -510,8 +510,6 @@ TEST(ExtractPlanTest, SingleOpKernelsMatchTheGenericPath) {
   }
 }
 
-// Compile keeps the single-op kernels for single-op plans: two ops that do
-// not coalesce take the two-op kernel, three the generic one.
 // The plan of three or more ops copies field by field over the batch: every
 // width, masked and not, from both sources, with too-short rows among the
 // others, gives what a row-by-row copy gives.
@@ -528,8 +526,10 @@ TEST(ExtractPlanTest, ManyOpPlansMatchTheReferenceRowByRow) {
                      {SourceKind::kPacket, 30, 63, 5}}};
   for (const bool masked : {false, true}) {
     if (masked) {
-      for (auto &field : schema.key_fields) {
-        field.normalization.mask.assign(field.size, Byte(0x5a));
+      // A mask of its own for each field.
+      for (size_t f = 0; f < schema.key_fields.size(); f++) {
+        auto &field = schema.key_fields[f];
+        field.normalization.mask.assign(field.size, Byte(0x35 + 0x1d * f));
       }
     }
     auto compiled = ExtractPlan::Compile(schema);
@@ -559,8 +559,10 @@ TEST(ExtractPlanTest, ManyOpPlansMatchTheReferenceRowByRow) {
       }
       const MutableBytes key = MutableBytes(want).subspan(i * kStride, schema.key_size);
       ASSERT_TRUE(ReferenceExtract(schema, sources[i], key));
-      for (std::byte &b : key) {
-        b = masked ? b & Byte(0x5a) : b;
+      for (const auto &field : schema.key_fields) {
+        for (size_t b = 0; b < field.normalization.mask.size(); b++) {
+          key[field.key_offset + b] &= field.normalization.mask[b];
+        }
       }
       want_valid |= uint64_t{1} << i;
     }
@@ -569,6 +571,8 @@ TEST(ExtractPlanTest, ManyOpPlansMatchTheReferenceRowByRow) {
   }
 }
 
+// Compile keeps the single-op kernels for single-op plans: two ops that do
+// not coalesce take the two-op kernel, three the generic one.
 TEST(ExtractPlanTest, MultiOpPlansDoNotTakeASingleOpKernel) {
   auto two = ExtractPlan::Compile(
       RuntimeClassifierSchema{.key_size = 6,

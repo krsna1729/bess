@@ -53,6 +53,9 @@ class ResultPlan {
   [[nodiscard]] bool Apply(ConstBytes value,
                            const DestinationView &destination) const noexcept;
 
+  // False when a record or a destination is too short for the plan. Plans of
+  // three or more ops have then written nothing; the shorter plans may have
+  // written the rows before it.
   [[nodiscard]] bool ApplyBatch(
       std::span<const ConstBytes> values,
       std::span<const DestinationView> destinations) const noexcept;

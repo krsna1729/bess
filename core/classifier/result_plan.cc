@@ -118,16 +118,45 @@ template <size_t Size>
   }
 }
 
-template <size_t Size>
-void PlaceColumn(const PackedOp &op, std::span<const ConstBytes> values,
+// One op over every row.
+template <size_t Size, bool Masked>
+void PlaceColumn(const PackedOp &op, const std::byte *mask,
+                 std::span<const ConstBytes> values,
                  std::span<const DestinationView> destinations) noexcept {
   const auto destination = static_cast<BufferKind>(op.destination);
   const size_t from = op.value_offset;
   const size_t to = op.destination_offset;
   const size_t size = Size != 0 ? Size : op.size;
   for (size_t i = 0; i < values.size(); i++) {
-    CopyBytes(Base(destinations[i], destination) + to, values[i].data() + from,
-              size);
+    std::byte *dst = Base(destinations[i], destination) + to;
+    const std::byte *src = values[i].data() + from;
+    if constexpr (Masked) {
+      CopyMasked(dst, src, size, mask);
+    } else {
+      CopyBytes(dst, src, size);
+    }
+  }
+}
+
+template <bool Masked>
+void PlaceColumnOf(const PackedOp &op, const std::byte *mask,
+                   std::span<const ConstBytes> values,
+                   std::span<const DestinationView> destinations) noexcept {
+  switch (SizeClass(op.size)) {
+    case 0:
+      return PlaceColumn<1, Masked>(op, mask, values, destinations);
+    case 1:
+      return PlaceColumn<2, Masked>(op, mask, values, destinations);
+    case 2:
+      return PlaceColumn<4, Masked>(op, mask, values, destinations);
+    case 3:
+      return PlaceColumn<8, Masked>(op, mask, values, destinations);
+    case 4:
+      return PlaceColumn<16, Masked>(op, mask, values, destinations);
+    case 5:
+      return PlaceColumn<32, Masked>(op, mask, values, destinations);
+    default:
+      return PlaceColumn<0, Masked>(op, mask, values, destinations);
   }
 }
 
@@ -330,23 +359,13 @@ bool ResultPlan::ApplyGeneric(const ResultPlan &plan,
       return false;
     }
   }
-  // One op over every row: its width is chosen once per batch.
-  const std::byte *masks = plan.masks_.data();
+  // The width and the mask state are chosen once per op and batch.
   for (const PackedOp &op : plan.ops_) {
     if (op.masked != 0) {
-      for (size_t i = 0; i < values.size(); i++) {
-        Place(op, masks, values[i], destinations[i]);
-      }
-      continue;
-    }
-    switch (SizeClass(op.size)) {
-      case 0: PlaceColumn<1>(op, values, destinations); break;
-      case 1: PlaceColumn<2>(op, values, destinations); break;
-      case 2: PlaceColumn<4>(op, values, destinations); break;
-      case 3: PlaceColumn<8>(op, values, destinations); break;
-      case 4: PlaceColumn<16>(op, values, destinations); break;
-      case 5: PlaceColumn<32>(op, values, destinations); break;
-      default: PlaceColumn<0>(op, values, destinations); break;
+      PlaceColumnOf<true>(op, plan.masks_.data() + op.mask_offset, values,
+                          destinations);
+    } else {
+      PlaceColumnOf<false>(op, nullptr, values, destinations);
     }
   }
   return true;

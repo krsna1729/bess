@@ -110,8 +110,6 @@ TEST(TunnelTest, VxlanEncapDecapRoundTrip) {
   EXPECT_EQ(0, hdr[15]);
 }
 
-// A chained packet: the outer and VXLAN headers in the first segment, the
-// inner frame continuing past it.
 // The IPv4 header's fields and its checksum, over random fields and the ones
 // whose sum carries most and least.
 TEST(TunnelTest, Ipv4HeaderFieldsAndChecksum) {
@@ -141,6 +139,8 @@ TEST(TunnelTest, Ipv4HeaderFieldsAndChecksum) {
   }
 }
 
+// A chained packet: the outer and VXLAN headers in the first segment, the
+// inner frame continuing past it.
 TEST(TunnelTest, VxlanDecapFromTheFirstSegment) {
   const auto inner = Inner(1, 1, 2, 2, 1, 400);
   const auto frame = OuterUdp(kVxlanPort, VxlanHeader(9), inner);
