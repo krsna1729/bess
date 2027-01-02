@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <expected>
 #include <random>
+#include <set>
 #include <vector>
 
 namespace bess::tunnel {
@@ -201,7 +202,7 @@ TEST(TunnelTest, EntropyPortIsPerFlowAndInTheDynamicRange) {
   auto later = Inner(1, 0x4142, 2, 0x4344);   // payload bytes where ports would be
   detail::Put16(later.data() + 20, 0x00b9);  // offset 185 * 8
   EXPECT_EQ(FlowEntropyPort(first), FlowEntropyPort(later));
-  // Non-IPv4 frames hash their MACs; short frames do not read past the end.
+  // Frames that are not IP hash their MACs; short frames do not read past the end.
   std::vector<uint8_t> arp(42, 0);
   detail::Put16(arp.data() + 12, 0x0806);
   EXPECT_GE(FlowEntropyPort(arp), 0xc000);
@@ -209,6 +210,47 @@ TEST(TunnelTest, EntropyPortIsPerFlowAndInTheDynamicRange) {
   const auto whole = Inner(1, 1, 2, 2);
   const auto shortip = std::vector<uint8_t>(whole.begin(), whole.begin() + 36);
   EXPECT_GE(FlowEntropyPort(shortip), 0xc000);
+}
+
+TEST(TunnelTest, EntropyPortSpreadsIpv6Flows) {
+  // One link: every frame has the same MACs.
+  const auto inner6 = [](uint8_t host, uint16_t sport, uint8_t next_header = 17) {
+    std::vector<uint8_t> f(14 + 40 + 8 + 8, 0);
+    f[5] = 1, f[11] = 2;
+    detail::Put16(f.data() + 12, 0x86dd);
+    f[14] = 0x60, f[19] = 16, f[20] = next_header, f[21] = 64;
+    f[22] = 0x20, f[37] = 1;
+    f[38] = 0x20, f[53] = host;
+    detail::Put16(f.data() + 54, sport);
+    detail::Put16(f.data() + 56, 443);
+    return f;
+  };
+  std::set<uint16_t> by_port, by_host;
+  for (int i = 0; i < 64; i++) {
+    by_port.insert(FlowEntropyPort(inner6(1, static_cast<uint16_t>(1000 + i))));
+    by_host.insert(FlowEntropyPort(inner6(static_cast<uint8_t>(i), 1000)));
+  }
+  EXPECT_GT(by_port.size(), 50u);
+  EXPECT_GT(by_host.size(), 50u);
+  EXPECT_GE(*by_port.begin(), 0xc000);
+  // The same flow keeps its port whatever its hop limit, traffic class, flow
+  // label and payload are.
+  auto same = inner6(1, 1000);
+  same[14] = 0x6f, same[15] = 0xff, same[17] = 9, same[21] = 3, same.back() = 7;
+  EXPECT_EQ(FlowEntropyPort(inner6(1, 1000)), FlowEntropyPort(same));
+  // A datagram's fragments share the port: what follows the IPv6 header is a
+  // Fragment header, whose bytes differ in each.
+  EXPECT_EQ(FlowEntropyPort(inner6(1, 0x1100, 44)), FlowEntropyPort(inner6(1, 0x1101, 44)));
+  // Cut anywhere, each in an allocation of its own size: bytes past the cut are
+  // not read (the sanitizer lane), and ports count only when all four are there.
+  const auto cut = [&](uint16_t sport, size_t n) {
+    const auto whole = inner6(1, sport);
+    return FlowEntropyPort(std::vector<uint8_t>(whole.begin(), whole.begin() + n));
+  };
+  for (size_t n = 0; n < 58; n++) {
+    EXPECT_EQ(cut(1000, n), cut(2001, n)) << n;
+  }
+  EXPECT_NE(cut(1000, 58), cut(2001, 58));
 }
 
 TEST(TunnelTest, GeneveOptionsAndCriticalBit) {

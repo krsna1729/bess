@@ -76,8 +76,10 @@ inline uint32_t Get32(const uint8_t *p) noexcept {
 // dynamic range 0xc000-0xffff (RFC 7348 section 5; RFC 6335), so the
 // underlay's ECMP spreads tunnels by inner flow and keeps a flow on one path.
 // The legacy VXLANEncap's function with bounds checks and one fix (D-069): an
-// inner IPv4 TCP/UDP packet hashes its protocol, ports and addresses; other
-// IPv4 its protocol and addresses; any other frame its two MAC addresses. (The
+// inner IPv4 or IPv6 TCP/UDP packet hashes its protocol, ports and addresses;
+// other IP its protocol and addresses; any other frame its two MAC addresses.
+// An IPv6 extension header counts as the protocol and hides the ports (D-237):
+// every fragment of a datagram has one, so its fragments share a path. (The
 // legacy code added the header length in words, not bytes, so it hashed IP
 // header bytes 5-8 -- identification, fragment, TTL -- instead of the ports:
 // the port changed per packet and the underlay could reorder a flow.) A frame
@@ -88,7 +90,16 @@ inline uint16_t FlowEntropyPort(std::span<const uint8_t> inner) noexcept {
     return 0xc000;
   }
   const bool ipv4 = inner.size() >= kEthernetBytes + kIpv4Bytes && detail::Get16(inner.data() + 12) == 0x0800;
-  if (!ipv4) {
+  const bool ipv6 = inner.size() >= kEthernetBytes + kIpv6Bytes && detail::Get16(inner.data() + 12) == 0x86dd;
+  if (ipv6) {
+    const uint8_t *ip = inner.data() + kEthernetBytes;
+    const size_t l4 = kEthernetBytes + kIpv6Bytes;
+    h = ip[6];
+    if ((ip[6] == 6 || ip[6] == 17) && inner.size() >= l4 + 4) {
+      h = rte_hash_crc(inner.data() + l4, 4, h);
+    }
+    h = rte_hash_crc(ip + 8, 32, h);
+  } else if (!ipv4) {
     h = rte_hash_crc(inner.data(), 12, UINT32_MAX);
   } else {
     const uint8_t *ip = inner.data() + kEthernetBytes;

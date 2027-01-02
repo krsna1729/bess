@@ -123,12 +123,17 @@ def stage_a():
 
 def stage_b():
     small = INNER[:10]
+    inner6 = P.eth_ipv6_udp(b"inner payload", 1000, 2000)
+    fragment6 = P.eth(P.ipv6(b"\x11\0\x00\x01\0\0\0\x07" + b"\x03\xe8\x07\xd0" + bytes(12), 44), 0x86DD)
     return {
         "b_vxlan4": round_trip(0, INNER, ident=0x123456, cut=60),
         "b_vxlan6_vlan_any_port": round_trip(0, INNER, v6=True, vlan=True, port_mode=3,
                                              dst_port=8472, ident=0xFF000001, cut=40),
         "b_vxlan4_wrong_port": round_trip(0, INNER, port_mode=1, dst_port=8472),
         "b_vxlan4_short_inner": round_trip(0, small),
+        "b_vxlan4_ipv6_inner": round_trip(0, inner6),
+        "b_vxlan4_ipv6_inner_cut_in_ports": round_trip(0, inner6[:56]),
+        "b_vxlan4_ipv6_inner_fragment": round_trip(0, fragment6),
         "b_geneve4_options": round_trip(1, INNER, ident=0x42, p1=8, p2=(1 << 2) | 2,
                                         extra=b"\x01\x02\x80\x01\xde\xad\xbe\xef", cut=70),
         "b_geneve6_ipv4": round_trip(1, INNER_IP, v6=True, p1=0, p2=(2 << 2) | 1, cut=100),
